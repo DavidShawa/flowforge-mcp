@@ -49,6 +49,7 @@ from flowforge.store import (
     load_instance,
     load_process,
     next_instance_id,
+    process_names,
     publish_draft,
     replace_draft,
     save_instance,
@@ -210,12 +211,13 @@ def update_process_draft(
         raise DomainError(
             ErrorCode.INVALID_INPUT, message, {"issues": [{"path": ["key"], "message": message}]}
         )
+    _visible_process(tx, principal, process_key)
     return _saved_draft(tx, replace_draft(tx, parsed))
 
 
 def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[ValidationReport]:
     """Validates the draft."""
-    draft = _draft_of(load_process(tx, process_key))
+    draft = _draft_of(_visible_process(tx, principal, process_key))
     report = _report(draft.definition, load_directory(tx))
     detail = {"version_no": draft.version_no, "valid": report.valid}
     return Done(report, "process", process_key, detail)
@@ -223,7 +225,7 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
 
 def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
     """VALIDATION_FAILED carries `details.issues`."""
-    process = load_process(tx, process_key)
+    process = _visible_process(tx, principal, process_key)
     report = _report(_draft_of(process).definition, load_directory(tx))
     if not report.valid:
         raise DomainError(
@@ -250,7 +252,7 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
 
 
 def create_draft_from_published(tx: Tx, principal: Principal, process_key: str) -> Done[DraftView]:
-    current = load_process(tx, process_key).current
+    current = _visible_process(tx, principal, process_key).current
     if current is None:
         raise _nothing_published(process_key)
     return _saved_draft(tx, insert_draft(tx, current.definition))
@@ -258,15 +260,14 @@ def create_draft_from_published(tx: Tx, principal: Principal, process_key: str) 
 
 def get_process(tx: Tx, principal: Principal, process_key: str) -> Done[ProcessView]:
     """A process that has only a draft is NOT_FOUND for anyone but an admin."""
-    process = load_process(tx, process_key)
-    is_admin = Role.ADMIN in principal.roles
-    if process.current is None and not is_admin:
-        raise _no_process(process_key)
+    process = _visible_process(tx, principal, process_key)
     view = ProcessView(
         key=process.key,
         name=process.name,
         current=_version_view(process.current) if process.current else None,
-        draft=_version_view(process.draft) if process.draft and is_admin else None,
+        draft=_version_view(process.draft)
+        if process.draft and Role.ADMIN in principal.roles
+        else None,
     )
     return Done(view, "process", process_key)
 
@@ -284,10 +285,9 @@ def get_definition_schema(tx: Tx, principal: Principal) -> Done[DefinitionSchema
 def start_process_instance(
     tx: Tx, principal: Principal, process_key: str, form: Mapping[str, Any]
 ) -> Done[InstanceView]:
-    version = load_process(tx, process_key).current
+    version = _visible_process(tx, principal, process_key).current
     if version is None:
-        is_admin = Role.ADMIN in principal.roles
-        raise _nothing_published(process_key) if is_admin else _no_process(process_key)
+        raise _nothing_published(process_key)
     # Being published is the proof that the definition is valid.
     defn = ValidatedDefinition(version.definition)
     directory = load_directory(tx)
@@ -376,9 +376,18 @@ def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[Instanc
     return Done(_instance_view(record, load_directory(tx)), "instance", instance_id)
 
 
-def _no_process(key: str) -> DomainError:
-    """The same words as the store uses for a key that does not exist."""
-    return DomainError(ErrorCode.NOT_FOUND, f"No process with key '{key}'.")
+def _visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
+    """NOT_FOUND lists what the caller can see. For anyone but an admin, a process that has only a
+    draft is not in that list, so it cannot be told from one that does not exist."""
+    known = process_names(tx, unpublished=Role.ADMIN in principal.roles)
+    if key not in known:
+        hint = f"The known keys are: {', '.join(known)}." if known else "None is published yet."
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"No process with key '{key}'. {hint}",
+            {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
+        )
+    return load_process(tx, key)
 
 
 def _nothing_published(key: str) -> DomainError:

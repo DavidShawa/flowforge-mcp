@@ -421,6 +421,50 @@ def test_drafts_are_visible_to_admins_only(store: Store) -> None:
     assert for_dana.draft is None
 
 
+def test_a_process_has_the_name_of_its_draft_until_it_is_published(store: Store) -> None:
+    key = "purchase_approval"
+    call(store, "alice", create_process, purchase())
+    call(store, "alice", update_process_draft, key, purchase() | {"name": "Buying"})
+    assert call(store, "alice", get_process, key).name == "Buying"
+
+    call(store, "alice", publish_process, key)
+    call(store, "alice", create_draft_from_published, key)
+    call(store, "alice", update_process_draft, key, purchase() | {"name": "Procurement"})
+    assert call(store, "alice", get_process, key).name == "Buying"
+
+
+def test_an_unknown_process_key_comes_back_with_the_keys_that_exist(store: Store) -> None:
+    form = {"item": "Desk", "amount": 100}
+
+    def known(user_id: str, usecase: UseCase, *args: Any) -> Any:
+        error = refused(store, user_id, usecase, "purchase", *args)
+        assert error.code == ErrorCode.NOT_FOUND and error.details
+        processes = error.details["known_processes"]
+        assert all(process["key"] in error.message for process in processes)
+        return processes
+
+    assert known("dana", get_process) == known("alice", get_process) == []
+
+    publish(store, purchase())
+    call(store, "alice", create_process, load_example("equipment_request") | {"name": "Gear"})
+    purchases = {"key": "purchase_approval", "name": "Purchase Approval"}
+    assert known("dana", get_process) == known("dana", start_process_instance, form) == [purchases]
+    missing = refused(store, "dana", get_process, "purchase")
+    hidden = refused(store, "dana", get_process, "equipment_request")
+    assert hidden.message == missing.message.replace("'purchase'", "'equipment_request'")
+    assert hidden.details == missing.details
+    everything = [{"key": "equipment_request", "name": "Gear"}, purchases]
+    for usecase, *args in (
+        (get_process,),
+        (start_process_instance, form),
+        (update_process_draft, purchase() | {"key": "purchase"}),
+        (validate_process,),
+        (publish_process,),
+        (create_draft_from_published,),
+    ):
+        assert known("alice", usecase, *args) == everything
+
+
 def test_pending_approvals_are_oldest_first(store: Store) -> None:
     publish(store, purchase())
     for applicant in ("dana", "evan", "dana"):

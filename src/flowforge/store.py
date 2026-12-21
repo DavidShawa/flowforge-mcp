@@ -376,6 +376,14 @@ def _find_version(tx: Tx, *where: ColumnElement[bool]) -> VersionRecord | None:
     return _version(row) if row else None
 
 
+def process_names(tx: Tx, *, unpublished: bool) -> dict[str, str]:
+    """Names by key, in the order of the keys. Processes that only have a draft are optional."""
+    query = select(processes.c.key, processes.c.name).order_by(processes.c.key)
+    if not unpublished:
+        query = query.where(processes.c.current_version_id.is_not(None))
+    return {row.key: row.name for row in tx.execute(query)}
+
+
 def load_process(tx: Tx, key: str) -> ProcessRecord:
     """Raises NOT_FOUND."""
     row = tx.execute(select(processes).where(processes.c.key == key)).one_or_none()
@@ -431,8 +439,16 @@ def insert_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
 
 
 def replace_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
-    """Raises NOT_FOUND without a process, INVALID_STATE without a draft."""
+    """An unpublished process takes the name of its draft.
+
+    Raises NOT_FOUND without a process, INVALID_STATE without a draft.
+    """
     draft = _load_draft(tx, definition.key)
+    tx.execute(
+        update(processes)
+        .where(processes.c.key == definition.key, processes.c.current_version_id.is_(None))
+        .values(name=definition.name)
+    )
     row = tx.execute(
         update(process_versions)
         .where(process_versions.c.id == draft.id)
