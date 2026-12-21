@@ -19,7 +19,18 @@ from pydantic import (
 
 from flowforge.core.errors import DomainError, ErrorCode
 
+MAX_NODES = 200
+MAX_FLOWS = 400
+MAX_FORM_FIELDS = 100
+MAX_CHOICES = 100  # options of a field, and values of an `in` condition
+MAX_TEXT_LENGTH = 100
+MAX_REPORTED = 100
+
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr
+Text = Annotated[str, Field(max_length=MAX_TEXT_LENGTH)]
+Operand = (
+    StrictBool | StrictInt | StrictFloat | Annotated[StrictStr, Field(max_length=MAX_TEXT_LENGTH)]
+)
 
 
 class Model(BaseModel):
@@ -27,10 +38,10 @@ class Model(BaseModel):
 
 
 class FormField(Model):
-    name: str = Field(min_length=1)
+    name: Text = Field(min_length=1)
     type: Literal["string", "number", "boolean", "date", "enum"]
     required: bool = True
-    options: list[str] | None = Field(
+    options: Annotated[list[Text], Field(max_length=MAX_CHOICES)] | None = Field(
         None, validate_default=True, description="Allowed values. Only for type enum."
     )
 
@@ -52,9 +63,11 @@ class FormField(Model):
 
 
 class Condition(Model):
-    field: str
+    field: Text
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in"]
-    value: Scalar | list[Scalar] = Field(description="A list only when op is 'in'.")
+    value: Operand | Annotated[list[Operand], Field(max_length=MAX_CHOICES)] = Field(
+        description="A list only when op is 'in'."
+    )
 
     @field_validator("value", mode="before")
     @classmethod
@@ -63,6 +76,10 @@ class Condition(Model):
         items = value if isinstance(value, list) else [value]
         if not all(isinstance(item, bool | int | float | str) for item in items):
             raise ValueError("must be a string, number or boolean, or a list of those")
+        if len(items) > MAX_CHOICES:
+            raise ValueError(f"at most {MAX_CHOICES} values, not {len(items)}")
+        if any(isinstance(item, str) and len(item) > MAX_TEXT_LENGTH for item in items):
+            raise ValueError(f"at most {MAX_TEXT_LENGTH} characters in a string")
         return value
 
     @field_validator("value")
@@ -83,12 +100,12 @@ class ApplicantManager(Model):
 
 class RoleRule(Model):
     kind: Literal["role"]
-    role: str
+    role: Text
 
 
 class UserRule(Model):
     kind: Literal["user"]
-    user_id: str
+    user_id: Text
 
 
 AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
@@ -96,43 +113,43 @@ AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discrimin
 
 class StartEvent(Model):
     type: Literal["startEvent"]
-    id: str
-    name: str
+    id: Text
+    name: Text
 
 
 class UserTask(Model):
     type: Literal["userTask"]
-    id: str
-    name: str
+    id: Text
+    name: Text
     assignee: AssigneeRule
 
 
 class ExclusiveGateway(Model):
     type: Literal["exclusiveGateway"]
-    id: str
-    name: str
-    default_flow: str = Field(description="Id of the outgoing flow taken when no condition holds.")
+    id: Text
+    name: Text
+    default_flow: Text = Field(description="Id of the outgoing flow taken when no condition holds.")
 
 
 class ParallelGateway(Model):
     """One incoming and many outgoing flows is a fork. Many incoming and one outgoing is a join."""
 
     type: Literal["parallelGateway"]
-    id: str
-    name: str
+    id: Text
+    name: Text
 
 
 class SendTask(Model):
     type: Literal["sendTask"]
-    id: str
-    name: str
+    id: Text
+    name: Text
     recipients: AssigneeRule
 
 
 class EndEvent(Model):
     type: Literal["endEvent"]
-    id: str
-    name: str
+    id: Text
+    name: Text
 
 
 Node = Annotated[
@@ -142,18 +159,18 @@ Node = Annotated[
 
 
 class SequenceFlow(Model):
-    id: str
-    source: str
-    target: str
+    id: Text
+    source: Text
+    target: Text
     condition: Condition | None = None
 
 
 class ProcessDefinition(Model):
-    key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
-    name: str = Field(min_length=1)
-    form_fields: list[FormField]
-    nodes: list[Node]
-    flows: list[SequenceFlow]
+    key: Text = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    name: Text = Field(min_length=1)
+    form_fields: list[FormField] = Field(max_length=MAX_FORM_FIELDS)
+    nodes: list[Node] = Field(max_length=MAX_NODES)
+    flows: list[SequenceFlow] = Field(max_length=MAX_FLOWS)
 
     @field_validator("form_fields")
     @classmethod
@@ -196,16 +213,18 @@ def parse_definition(raw: Mapping[str, Any]) -> ProcessDefinition:
     try:
         return ProcessDefinition.model_validate(raw)
     except ValidationError as error:
+        count = error.error_count()
         issues = [
             {
                 "path": _input_path(e["loc"], e.get("ctx", {}).get("discriminator")),
                 "message": e["msg"].removeprefix("Value error, "),
             }
-            for e in error.errors()
+            for e in error.errors()[:MAX_REPORTED]
         ]
     raise DomainError(
         ErrorCode.INVALID_INPUT,
-        f"The process definition is malformed in {len(issues)} place(s).",
+        f"The process definition is malformed in {count} place(s)."
+        + (f" The first {MAX_REPORTED} are listed." if count > MAX_REPORTED else ""),
         {"issues": issues},
     )
 

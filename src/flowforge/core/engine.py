@@ -1,4 +1,4 @@
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, NewType
@@ -134,6 +134,7 @@ def advance(
     """
     moving: deque[Token] = deque()
     resting: list[Token] = []
+    at_joins: defaultdict[str, dict[str | None, Token]] = defaultdict(dict)  # by flow arrived on
     events: list[MoveEvent] = []
 
     def send(token: Token, flow: SequenceFlow) -> None:
@@ -158,14 +159,18 @@ def advance(
             case ExclusiveGateway():
                 send(token, decide(node))
             case ParallelGateway():
-                arrived = {t.arrived_via: t for t in [*resting, token] if t.node_id == node.id}
+                arrived = at_joins[node.id]
+                arrived[token.arrived_via] = token
                 if len(arrived) < len(defn.incoming[node.id]):
                     resting.append(token)
                     continue
-                joined = {t.id for t in arrived.values()}
-                resting = [t for t in resting if t.id not in joined]
+                joined = {t.id for t in at_joins.pop(node.id).values()}
                 if len(joined) > 1:
                     events.append(TokensJoined(node.id))
+                    resting = [t for t in resting if t.id not in joined]
+                    for t in resting:
+                        if t.node_id == node.id:
+                            at_joins[node.id][t.arrived_via] = t
                 for flow in outgoing:
                     send(Token(TokenId(f"K{next_seq}"), node.id, None), flow)
                     next_seq += 1
@@ -193,7 +198,15 @@ def start(
         tokens=(Token(TokenId("K1"), start_event.id, None),),
         tasks=(),
     )
-    return _proceed(defn, directory, state)
+    first = _proceed(defn, directory, state)
+
+    # The form fixes the path, so approve every task in turn to find a later step nobody can do.
+    ahead, _ = first
+    while at_tasks := frozenset(
+        token.id for token in ahead.tokens if isinstance(defn.nodes[token.node_id], UserTask)
+    ):
+        ahead, _ = _proceed(defn, directory, ahead, at_tasks)
+    return first
 
 
 def apply(
@@ -209,13 +222,21 @@ def apply(
     if command.actor not in task.candidates:
         raise DomainError(
             ErrorCode.NOT_ASSIGNEE,
-            f"{command.actor} is not an assignee of task {task.id}.",
+            f"Only an assignee can approve task {task.id}. list_pending_approvals shows the tasks "
+            "you can approve.",
             {"task_id": task.id, "actor": command.actor},
         )
     if task.status != "pending" or state.status != "running":
+        if task.status != "pending":
+            reason = (
+                f"Task {task.id} is already {task.status}, so there is nothing left to do on it"
+            )
+        else:
+            reason = f"Task {task.id} cannot be approved while its instance is {state.status}"
         raise DomainError(
             ErrorCode.INVALID_STATE,
-            f"Task {task.id} is {task.status} and its instance is {state.status}.",
+            f"{reason}. get_instance shows where {state.id} stands, and list_pending_approvals "
+            "shows the tasks you can approve.",
             {"task_id": task.id, "task_status": task.status, "instance_status": state.status},
         )
 
@@ -263,7 +284,8 @@ def _proceed(
         if not candidates:
             raise DomainError(
                 ErrorCode.NO_ASSIGNEE,
-                f"Nobody other than the applicant can approve '{node.name}'.",
+                f"Nobody other than the applicant can approve '{node.name}'. Nothing was changed. "
+                "An admin has to give this step another approver.",
                 {"node_id": node.id},
             )
         task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")

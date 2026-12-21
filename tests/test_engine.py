@@ -253,6 +253,36 @@ def test_only_a_candidate_may_approve() -> None:
     assert error(PURCHASE, state, task_id, FIONA) is ErrorCode.NOT_ASSIGNEE
 
 
+def message(state: InstanceState, task_id: TaskId, actor: UserId) -> str:
+    with pytest.raises(DomainError) as caught:
+        apply(PURCHASE, DIRECTORY, state, Approve(task_id, actor))
+    return caught.value.message
+
+
+def test_a_refused_approval_points_to_the_tools_that_help() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    refused = message(state, task_id, FIONA)
+    assert task_id in refused and "list_pending_approvals" in refused
+    assert "fiona" not in refused and "mark" not in refused
+
+    approved, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    returned = replace(state, status="returned")
+    for late, status in ((approved, "approved"), (returned, "returned")):
+        handled = message(late, task_id, MARK)
+        assert task_id in handled and status in handled
+        assert "get_instance" in handled and "P-1" in handled.replace(task_id, "")
+        assert "list_pending_approvals" in handled
+
+
+def test_an_unstaffed_step_is_named_for_the_admin() -> None:
+    with pytest.raises(DomainError) as caught:
+        start_purchase(8000, applicant=FIONA, directory=people(FIONA))
+    assert "Finance review" in caught.value.message
+    assert "admin" in caught.value.message
+    assert "fiona" not in caught.value.message
+
+
 def test_an_unknown_task_is_not_found() -> None:
     state, _ = start_purchase(8000)
     assert error(PURCHASE, state, TaskId("P-1-T999"), MARK) is ErrorCode.NOT_FOUND
@@ -272,11 +302,44 @@ def test_start_fails_when_the_applicant_is_the_only_candidate() -> None:
     assert caught.value.details == {"node_id": "manager_approval"}
 
 
-def test_approval_fails_when_the_next_step_cannot_be_staffed() -> None:
-    directory = people(FIONA)
-    state, _ = start_purchase(8000, applicant=FIONA, directory=directory)
+def test_start_fails_when_a_later_step_on_the_path_cannot_be_staffed() -> None:
     with pytest.raises(DomainError) as caught:
-        approve(PURCHASE, state, "manager_approval", MARK, directory)
+        start_purchase(8000, applicant=FIONA, directory=people(FIONA))
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "finance_review"}
+
+
+def test_start_ignores_an_unstaffed_step_on_a_branch_not_taken() -> None:
+    state, events = start_purchase(3000, applicant=FIONA, directory=people(FIONA))
+    assert pending(state).keys() == {"manager_approval"}
+    assert flows(events) == ["to_manager"]
+
+
+def test_start_checks_the_steps_behind_a_join() -> None:
+    raw = load_example("equipment_request")
+    next(f for f in raw["flows"] if f["id"] == "to_done")["target"] = "sign_off"
+    raw["nodes"].append(
+        {
+            "type": "userTask",
+            "id": "sign_off",
+            "name": "Sign-off",
+            "assignee": {"kind": "user", "user_id": "alice"},
+        }
+    )
+    raw["flows"].append({"id": "signed", "source": "sign_off", "target": "done"})
+    form = {"equipment": "laptop", "estimated_cost": 1200}
+
+    state, _ = start(definition(raw), DIRECTORY, InstanceId("E-1"), OLIVIA, form)
+    assert pending(state).keys() == {"it_review", "finance_review"}
+    with pytest.raises(DomainError) as caught:
+        start(definition(raw), DIRECTORY, InstanceId("E-1"), ALICE, form)
+    assert caught.value.details == {"node_id": "sign_off"}
+
+
+def test_approval_fails_when_the_next_step_lost_its_only_approver_since_the_start() -> None:
+    state, _ = start_purchase(8000)
+    with pytest.raises(DomainError) as caught:
+        approve(PURCHASE, state, "manager_approval", MARK, people())
     assert caught.value.code is ErrorCode.NO_ASSIGNEE
     assert caught.value.details == {"node_id": "finance_review"}
     assert pending(state).keys() == {"manager_approval"}
