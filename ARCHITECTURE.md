@@ -414,8 +414,8 @@ README 要写明这两点。
 | `processes` | `key`、`name`、`current_version_id` |
 | `process_versions` | `id`、`process_key`、`version_no`、`status`（draft 或 published）、`definition` |
 | `instances` | `id`、`version_id`、`applicant_id`、`status`、`form`、`round`、`next_seq` |
-| `tokens` | `id`、`instance_id`、`node_id`、`arrived_via` |
-| `tasks` | `id`、`instance_id`、`token_id`、`node_id`、`round`、`status`、`acted_by`、`comment`、`cancelled_by` |
+| `tokens` | `instance_id` 加 `id` 为主键、`position`、`node_id`、`arrived_via` |
+| `tasks` | `id`、`instance_id`、`position`、`token_id`、`node_id`、`round`、`status`、`acted_by`、`comment`、`cancelled_by` |
 | `task_candidates` | `task_id`、`user_id` |
 | `notifications` | `id`、`instance_id`、`node_id`、`recipient_id` |
 | `confirmation_tokens` | `token_hash`、`user_id`、`fingerprint`、`expires_at`、`used_at` |
@@ -430,7 +430,7 @@ README 要写明这两点。
 `store` 提供的读写接口保持很小：
 
 ```python
-def load_instance(tx: Tx, instance_id: InstanceId) -> tuple[ValidatedDefinition, InstanceState]
+def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord   # version, defn, state
 def save_instance(tx: Tx, state: InstanceState) -> None
 def load_directory(tx: Tx) -> Directory
 ```
