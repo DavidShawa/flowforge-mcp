@@ -151,3 +151,32 @@ def test_what_another_version_added_is_skipped_by_the_page_and_shown_by_the_audi
     [shown] = office.ok("alice", "get_audit_log", tool="approve_request")["rows"]
     assert shown["detail"]["mood"] == "good"
     assert shown["detail"]["events"][-1] == {"type": "TaskEscalated", "task_id": "T"}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        """json_set(detail, '$.filters', json('{"limit": 5}'))""",
+        "json_remove(detail, '$.events[0].node_id')",
+        "json_set(detail, '$.version_status', 'archived')",
+        "json_set(detail, '$.events', json('null'))",
+        "json_set(detail, '$.events', json('[7]'))",
+    ],
+)
+def test_a_row_that_cannot_be_read_does_not_stop_the_page_or_the_comment_help(
+    office: Office, damage: str
+) -> None:
+    office.buy()
+    office.approve("maya", comment="Needed")
+    second = office.buy()
+    execute(office.path, f"UPDATE audit_log SET detail = {damage} WHERE tool = 'approve_request'")
+    with office.store.read() as tx:
+        shown = read_board(tx)
+    assert {request.id for request in shown.requests} >= {second}
+    [task] = office.ok("maya", "list_pending_approvals")["items"]
+    assert office.ok("maya", "get_comment_context", task_id=task["task_id"])["task_id"]
+
+
+def test_the_readable_part_of_a_damaged_detail_is_kept() -> None:
+    stored = {"task_id": "REQ-0001-T2", "filters": {"limit": 5}, "events": [{"type": "Notified"}]}
+    assert read_detail(stored) == AuditDetail(task_id="REQ-0001-T2")

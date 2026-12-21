@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Annotated, Any
 
-from pydantic import BaseModel, PlainSerializer, TypeAdapter
+from pydantic import BaseModel, PlainSerializer, TypeAdapter, ValidationError
 
 from flowforge.core.definition import Scalar, VersionStatus
 from flowforge.core.state import (
@@ -80,13 +80,31 @@ def write_detail(detail: AuditDetail) -> dict[str, Any]:
 
 
 def read_detail(stored: Mapping[str, Any] | None) -> AuditDetail:
-    """A refused call has no detail. Another version of this program can share the database, so an
-    event or a key that this one does not know is left out."""
-    detail = dict(stored or {})
-    if "events" in detail:
-        detail["events"] = [
-            _READERS[event["type"]].validate_python(event)
-            for event in detail["events"]
-            if event["type"] in EVENTS
-        ]
-    return AuditDetail.model_validate(detail)
+    """A refused call has no detail. Another version of this program can share the database, so
+    whatever this one cannot read is left out: a key, an event, or a value of another shape."""
+    kept: dict[str, Any] = {}
+    for name, value in (stored or {}).items():
+        if name == "events":
+            value = [event for event in map(_read_event, _listed(value)) if event is not None]
+        if name in AuditDetail.model_fields and _fits(name, value):
+            kept[name] = value
+    return AuditDetail.model_validate(kept)
+
+
+def _listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _read_event(stored: Any) -> Event | None:
+    try:
+        return _READERS[stored["type"]].validate_python(stored)
+    except (KeyError, TypeError, ValidationError):
+        return None
+
+
+def _fits(name: str, value: Any) -> bool:
+    try:
+        AuditDetail.model_validate({name: value})
+    except ValidationError:
+        return False
+    return True
