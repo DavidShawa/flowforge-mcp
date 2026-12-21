@@ -467,14 +467,26 @@ async def test_an_approval_summary_has_what_the_approver_needs(store: Store) -> 
 
     assert await summary_of(store, "maya", "approve_request", arguments) == [
         'Approve "Department manager approval" for request REQ-0001?',
+        "An approval cannot be undone.",
         'Process: "Purchase Approval", version 1',
         "Applicant: Dana Lee",
         'After this approval: waits for "Finance review" (Fiona Walsh or Frank Osei)',
         'Comment: "Needed for the lab"',
+        'Not provided: "justification"',
         "Form:",
         '  "item": "Oscilloscope"',
         '  "amount": 8000',
     ]
+
+
+async def test_an_approval_summary_of_a_full_form_misses_nothing(store: Store) -> None:
+    publish(store)
+    form = {"item": "Desk", "amount": 100, "justification": ""}
+    view = do(store, "dana", usecases.start_process_instance, "purchase_approval", form)
+    arguments = {"task_id": view.tasks[0].task_id}
+    lines = await summary_of(store, "maya", "approve_request", arguments)
+    assert not any(line.startswith("Not provided") for line in lines)
+    assert lines[-1] == '  "justification": ""'
 
 
 async def test_an_approval_summary_says_when_the_request_is_complete(store: Store) -> None:
@@ -688,7 +700,7 @@ async def test_typed_text_cannot_pass_for_part_of_the_summary(store: Store, newl
 
     assert [line for line in lines if line.startswith("Applicant:")] == ["Applicant: Dana Lee"]
     assert [line for line in lines if line.startswith('  "amount":')] == ['  "amount": 8000']
-    assert len(lines) == 8
+    assert len(lines) == 10
     [comment] = [line for line in lines if line.startswith("Comment:")]
     assert comment.startswith('Comment: "Pen\\"') and comment.endswith('Reference: 0"')
     assert "\u202e" not in "".join(lines)

@@ -218,12 +218,18 @@ def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
     # The form comes last, so that a long value cannot push the other lines out of sight.
     return [
         f"Approve {literal(view.node_name)} for request {instance.instance_id}?",
+        "An approval cannot be undone.",
         f"Process: {literal(instance.process_name)}, version {instance.version_no}",
         f"Applicant: {instance.applicant_name}",
         "After this approval: "
         + (f"waits for {' and '.join(waiting)}" if waiting else "the request is complete"),
         *([f"Notifies: {names(view.notified, ', ')}"] if view.notified else []),
         f"Comment: {literal(view.comment) if view.comment else 'none'}",
+        *(
+            [f"Not provided: {', '.join(map(literal, view.not_provided))}"]
+            if view.not_provided
+            else []
+        ),
         "Form:",
         *(f"  {literal(name)}: {literal(value)}" for name, value in instance.form.items()),
     ]

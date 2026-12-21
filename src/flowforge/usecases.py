@@ -178,6 +178,7 @@ class ApprovalView(BaseModel):
     node_name: str
     comment: str | None
     notified: list[str]
+    not_provided: list[str]  # form fields that the applicant left out
     instance: InstanceView
 
 
@@ -345,6 +346,11 @@ def approve_request(
         node_name=next(task.node_name for task in instance.tasks if task.task_id == task_id),
         comment=command.comment,
         notified=sorted({user for event in notifications for user in event.recipients}),
+        not_provided=[
+            field.name
+            for field in record.version.definition.form_fields
+            if field.name not in state.form
+        ],
         instance=instance,
     )
     detail = {
