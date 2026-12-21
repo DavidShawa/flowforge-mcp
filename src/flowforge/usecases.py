@@ -1,15 +1,72 @@
 """One function per tool. Each runs inside the caller's transaction and never commits."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel
 
-from flowforge.core.definition import ProcessDefinition, Scalar
-from flowforge.core.directory import Principal
-from flowforge.core.validation import Issue
-from flowforge.store import Tx
+from flowforge.core import engine
+from flowforge.core.definition import (
+    ApplicantManager,
+    AssigneeRule,
+    Condition,
+    ExclusiveGateway,
+    ProcessDefinition,
+    RoleRule,
+    Scalar,
+    SendTask,
+    UserRule,
+    UserTask,
+    ValidatedDefinition,
+    parse_definition,
+)
+from flowforge.core.directory import Directory, Principal, Role
+from flowforge.core.engine import Approve, Event, InstanceId, Notified, TaskId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.form import parse_form
+from flowforge.core.validation import Issue, validate
+from flowforge.examples import load_example
+from flowforge.store import (
+    InstanceRecord,
+    ProcessRecord,
+    Tx,
+    VersionRecord,
+    insert_draft,
+    insert_instance,
+    insert_notifications,
+    insert_process,
+    instance_of_task,
+    instances_awaiting,
+    load_directory,
+    load_instance,
+    load_process,
+    next_instance_id,
+    publish_draft,
+    replace_draft,
+    save_instance,
+)
+
+DEFINITION_RULES = (
+    "Exclusive branches must meet at one node before a parallel fork. A parallelGateway with "
+    "several incoming and several outgoing flows is refused, and so is a parallelGateway that "
+    "joins exclusive branches, because only one of them ever arrives. Let the branches meet at "
+    "the next userTask or sendTask, or at an exclusiveGateway whose only outgoing flow is its "
+    "default_flow, and lead that node to the fork."
+)
+
+OPERATOR_SIGNS: Mapping[str, str] = {
+    "eq": "=",
+    "ne": "!=",
+    "gt": ">",
+    "gte": ">=",
+    "lt": "<",
+    "lte": "<=",
+    "in": "in",
+}
 
 
 class ValidationReport(BaseModel):
@@ -118,53 +175,160 @@ class Done(Generic[T]):
 
 def create_process(tx: Tx, principal: Principal, definition: Mapping[str, Any]) -> Done[DraftView]:
     """Malformed JSON is INVALID_INPUT. A well-formed but invalid draft is saved and reported."""
-    raise NotImplementedError
+    return _saved_draft(tx, insert_process(tx, parse_definition(definition)))
 
 
 def update_process_draft(
     tx: Tx, principal: Principal, process_key: str, definition: Mapping[str, Any]
 ) -> Done[DraftView]:
     """The key inside the definition must equal `process_key`."""
-    raise NotImplementedError
+    parsed = parse_definition(definition)
+    if parsed.key != process_key:
+        message = f"The definition has the key '{parsed.key}', but the process is '{process_key}'."
+        raise DomainError(
+            ErrorCode.INVALID_INPUT, message, {"issues": [{"path": ["key"], "message": message}]}
+        )
+    return _saved_draft(tx, replace_draft(tx, parsed))
 
 
 def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[ValidationReport]:
     """Validates the draft."""
-    raise NotImplementedError
+    draft = _draft_of(load_process(tx, process_key))
+    report = _report(draft.definition, load_directory(tx))
+    detail = {"version_no": draft.version_no, "valid": report.valid}
+    return Done(report, "process", process_key, detail)
 
 
 def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
     """VALIDATION_FAILED carries `details.issues`."""
-    raise NotImplementedError
+    process = load_process(tx, process_key)
+    report = _report(_draft_of(process).definition, load_directory(tx))
+    if not report.valid:
+        raise DomainError(
+            ErrorCode.VALIDATION_FAILED,
+            f"The draft of '{process_key}' has {len(report.issues)} issue(s) to fix first.",
+            {"issues": [issue.model_dump(mode="json") for issue in report.issues]},
+        )
+    published = publish_draft(tx, process_key)
+    view = PublishView(
+        process_key=process_key,
+        name=published.definition.name,
+        version_no=published.version_no,
+        replaces_version=process.current.version_no if process.current else None,
+        outline=_outline(published.definition),
+        definition_sha256=_sha256(published.definition),
+    )
+    detail = view.model_dump(include={"version_no", "replaces_version", "definition_sha256"})
+    return Done(view, "process", process_key, detail)
 
 
 def create_draft_from_published(tx: Tx, principal: Principal, process_key: str) -> Done[DraftView]:
-    raise NotImplementedError
+    current = load_process(tx, process_key).current
+    if current is None:
+        raise _nothing_published(process_key)
+    return _saved_draft(tx, insert_draft(tx, current.definition))
 
 
 def get_process(tx: Tx, principal: Principal, process_key: str) -> Done[ProcessView]:
     """A process that has only a draft is NOT_FOUND for anyone but an admin."""
-    raise NotImplementedError
+    process = load_process(tx, process_key)
+    is_admin = Role.ADMIN in principal.roles
+    if process.current is None and not is_admin:
+        raise _no_process(process_key)
+    view = ProcessView(
+        key=process.key,
+        name=process.name,
+        current=_version_view(process.current) if process.current else None,
+        draft=_version_view(process.draft) if process.draft and is_admin else None,
+    )
+    return Done(view, "process", process_key)
 
 
 def get_definition_schema(tx: Tx, principal: Principal) -> Done[DefinitionSchemaView]:
-    raise NotImplementedError
+    return Done(
+        DefinitionSchemaView(
+            json_schema={"description": DEFINITION_RULES} | ProcessDefinition.model_json_schema(),
+            example=ProcessDefinition.model_validate(load_example("purchase_approval")),
+            roles=list(Role),
+        )
+    )
 
 
 def start_process_instance(
     tx: Tx, principal: Principal, process_key: str, form: Mapping[str, Any]
 ) -> Done[InstanceView]:
-    raise NotImplementedError
+    version = load_process(tx, process_key).current
+    if version is None:
+        is_admin = Role.ADMIN in principal.roles
+        raise _nothing_published(process_key) if is_admin else _no_process(process_key)
+    # Being published is the proof that the definition is valid.
+    defn = ValidatedDefinition(version.definition)
+    directory = load_directory(tx)
+    state, events = engine.start(
+        defn,
+        directory,
+        next_instance_id(tx),
+        principal.user_id,
+        parse_form(version.definition.form_fields, form),
+    )
+    insert_instance(tx, version.id, state)
+    insert_notifications(tx, state.id, _notifications(events))
+    detail = {
+        "process_key": process_key,
+        "version_no": version.version_no,
+        "events": _json_events(events),
+    }
+    view = _instance_view(InstanceRecord(version, defn, state), directory)
+    return Done(view, "instance", state.id, detail)
 
 
 def list_pending_approvals(tx: Tx, principal: Principal) -> Done[PendingApprovals]:
-    raise NotImplementedError
+    directory = load_directory(tx)
+    items = []
+    for instance_id in instances_awaiting(tx, principal.user_id):
+        record = load_instance(tx, instance_id)
+        for task in record.state.tasks:
+            if task.status == "pending" and principal.user_id in task.candidates:
+                items.append(
+                    PendingApproval(
+                        task_id=task.id,
+                        node_name=record.defn.nodes[task.node_id].name,
+                        instance_id=instance_id,
+                        process_name=record.version.definition.name,
+                        applicant_name=directory.users[record.state.applicant].name,
+                        form=dict(record.state.form),
+                    )
+                )
+    return Done(PendingApprovals(items=items))
 
 
 def approve_request(
     tx: Tx, principal: Principal, task_id: str, comment: str | None = None
 ) -> Done[ApprovalView]:
-    raise NotImplementedError
+    command = Approve(TaskId(task_id), principal.user_id, (comment or "").strip() or None)
+    record = load_instance(tx, instance_of_task(tx, command.task_id))
+    directory = load_directory(tx)
+    state, events = engine.apply(record.defn, directory, record.state, command)
+    notifications = _notifications(events)
+    save_instance(tx, state)
+    insert_notifications(tx, state.id, notifications)
+
+    instance = _instance_view(replace(record, state=state), directory)
+    view = ApprovalView(
+        task_id=task_id,
+        node_name=next(task.node_name for task in instance.tasks if task.task_id == task_id),
+        comment=command.comment,
+        notified=sorted({user for event in notifications for user in event.recipients}),
+        instance=instance,
+    )
+    detail = {
+        "task_id": task_id,
+        "comment": command.comment,
+        "process_key": instance.process_key,
+        "version_no": instance.version_no,
+        "events": _json_events(events),
+    }
+    return Done(view, "instance", state.id, detail)
 
 
 def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[InstanceView]:
@@ -172,4 +336,148 @@ def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[Instanc
 
     Everyone else gets NOT_FOUND, so ids cannot be probed.
     """
-    raise NotImplementedError
+    record = load_instance(tx, InstanceId(instance_id))
+    involved = {record.state.applicant}.union(*(task.candidates for task in record.state.tasks))
+    if principal.user_id not in involved and Role.ADMIN not in principal.roles:
+        # The same words as the store uses for an id that does not exist.
+        raise DomainError(ErrorCode.NOT_FOUND, f"No request with id '{instance_id}'.")
+    return Done(_instance_view(record, load_directory(tx)), "instance", instance_id)
+
+
+def _no_process(key: str) -> DomainError:
+    """The same words as the store uses for a key that does not exist."""
+    return DomainError(ErrorCode.NOT_FOUND, f"No process with key '{key}'.")
+
+
+def _nothing_published(key: str) -> DomainError:
+    return DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' has no published version.")
+
+
+def _draft_of(process: ProcessRecord) -> VersionRecord:
+    if process.draft is None:
+        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{process.key}' has no draft.")
+    return process.draft
+
+
+def _report(definition: ProcessDefinition, directory: Directory) -> ValidationReport:
+    result = validate(definition, directory)
+    issues = result if isinstance(result, list) else []
+    return ValidationReport(valid=not issues, issues=issues)
+
+
+def _saved_draft(tx: Tx, draft: VersionRecord) -> Done[DraftView]:
+    view = DraftView(
+        process_key=draft.process_key,
+        name=draft.definition.name,
+        version_no=draft.version_no,
+        validation=_report(draft.definition, load_directory(tx)),
+    )
+    detail = {
+        "version_no": draft.version_no,
+        "definition_sha256": _sha256(draft.definition),
+        "valid": view.validation.valid,
+    }
+    return Done(view, "process", draft.process_key, detail)
+
+
+def _sha256(definition: ProcessDefinition) -> str:
+    canonical = json.dumps(
+        definition.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _version_view(version: VersionRecord) -> VersionView:
+    return VersionView(
+        version_no=version.version_no,
+        status=version.status,
+        outline=_outline(version.definition),
+        definition=version.definition,
+    )
+
+
+def _outline(definition: ProcessDefinition) -> list[str]:
+    """Drafts are outlined too, so a flow may name a node that does not exist."""
+    nodes = {node.id: node for node in definition.nodes}
+    name_counts = Counter(node.name for node in definition.nodes)
+
+    def label(node_id: str) -> str:
+        node = nodes.get(node_id)
+        if node is None:
+            return f"missing node '{node_id}'"
+        return node.name if name_counts[node.name] == 1 else f"{node.name} #{node.id}"
+
+    lines = []
+    for flow in definition.flows:
+        line = f"{label(flow.source)} -> {label(flow.target)}"
+        match nodes.get(flow.target):
+            case UserTask(assignee=rule):
+                line += f" (approver: {_who(rule)})"
+            case SendTask(recipients=rule):
+                line += f" (notifies: {_who(rule)})"
+        if flow.condition:
+            line += f" [{_condition_text(flow.condition)}]"
+        source = nodes.get(flow.source)
+        if isinstance(source, ExclusiveGateway) and source.default_flow == flow.id:
+            line += " [default]"
+        lines.append(line)
+    return lines
+
+
+def _who(rule: AssigneeRule) -> str:
+    match rule:
+        case ApplicantManager():
+            return "applicant's manager"
+        case RoleRule(role=role):
+            return f"role {role}"
+        case UserRule(user_id=user_id):
+            return f"user {user_id}"
+
+
+def _condition_text(condition: Condition) -> str:
+    # JSON keeps the text "5000" apart from the number 5000.
+    value = json.dumps(condition.value, ensure_ascii=False)
+    return f"{condition.field} {OPERATOR_SIGNS[condition.op]} {value}"
+
+
+def _instance_view(record: InstanceRecord, directory: Directory) -> InstanceView:
+    state, nodes = record.state, record.defn.nodes
+    return InstanceView(
+        instance_id=state.id,
+        process_key=record.version.process_key,
+        process_name=record.version.definition.name,
+        version_no=record.version.version_no,
+        applicant_id=state.applicant,
+        applicant_name=directory.users[state.applicant].name,
+        status=state.status,
+        form=dict(state.form),
+        current_nodes=[
+            NodeRef(node_id=node_id, name=nodes[node_id].name)
+            for node_id in dict.fromkeys(token.node_id for token in state.tokens)
+        ],
+        tasks=[
+            TaskView(
+                task_id=task.id,
+                node_id=task.node_id,
+                node_name=nodes[task.node_id].name,
+                round=task.round,
+                status=task.status,
+                candidates=sorted(task.candidates),
+                acted_by=task.acted_by,
+                comment=task.comment,
+            )
+            for task in state.tasks
+        ],
+    )
+
+
+def _notifications(events: Iterable[Event]) -> list[Notified]:
+    return [event for event in events if isinstance(event, Notified)]
+
+
+def _json_events(events: Iterable[Event]) -> list[dict[str, Any]]:
+    return [
+        {"type": type(event).__name__}
+        | {k: sorted(v) if isinstance(v, frozenset) else v for k, v in asdict(event).items()}
+        for event in events
+    ]
