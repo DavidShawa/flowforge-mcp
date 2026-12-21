@@ -8,12 +8,13 @@ from itertools import chain
 from pydantic import BaseModel
 
 from flowforge.core.definition import (
-    AssigneeRule,
+    ApplicantManager,
     EndEvent,
     ExclusiveGateway,
     FormField,
     ParallelGateway,
     ProcessDefinition,
+    RecipientRule,
     RoleRule,
     Scalar,
     SendTask,
@@ -431,7 +432,7 @@ def _fitting_types(field: FormField, op: str, values: list[Scalar]) -> list[str]
 
 def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
     for node in defn.nodes:
-        rule: AssigneeRule
+        rule: RecipientRule
         match node:
             case UserTask(assignee=rule) | SendTask(recipients=rule):
                 pass
@@ -489,9 +490,10 @@ def _pairing(graph: ValidatedDefinition) -> Iterator[Issue]:
 
 def _with_stops_at_send_tasks(graph: ValidatedDefinition) -> ValidatedDefinition:
     """Tokens pass send tasks inside one `advance()` call. With unjoined forks in a row they double
-    at each one, so stop them there, where `_walk` can cap them."""
+    at each one, so stop them there, where `_walk` can cap them. It never looks at who approves."""
+    anyone = ApplicantManager(kind="applicant_manager")
     nodes = [
-        UserTask(type="userTask", id=node.id, name=node.name, assignee=node.recipients)
+        UserTask(type="userTask", id=node.id, name=node.name, assignee=anyone)
         if isinstance(node, SendTask)
         else node
         for node in graph.definition.nodes

@@ -24,8 +24,8 @@ TOKEN_LIFETIME = timedelta(minutes=10)
 REFERENCE_LENGTH = 12
 
 NEXT_STEP = (
-    "Show the summary to the user. Call this tool again with the same arguments and "
-    "confirmation_token only after the user explicitly agrees."
+    "Show the summary to the user and wait for the answer. Call this tool again with the same "
+    "arguments and confirmation_token only after the user has agreed to this summary."
 )
 START_OVER = (
     "Nothing was changed. Call this tool again without confirmation_token to get a new summary."
@@ -142,7 +142,8 @@ def _issue_token(
     )
     return DomainError(
         ErrorCode.CONFIRMATION_REQUIRED,
-        "The user has to confirm this first. Nothing was changed yet.",
+        "Nothing was changed yet. The user has to see the summary and agree to it first. An "
+        "earlier request to do this does not count, because it came before the summary.",
         {
             "summary": required.summary,
             "confirmation_token": token,

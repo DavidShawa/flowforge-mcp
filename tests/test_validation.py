@@ -342,6 +342,13 @@ def test_assignees_and_recipients_exist(
     assert issues_of(purchase) == ([(code, node_id)] if code else [])
 
 
+def test_a_process_with_a_fork_can_notify_the_applicant(equipment: Raw) -> None:
+    drop(equipment, "to_done")
+    equipment["nodes"].append(node("sendTask", "tell", recipients={"kind": "applicant"}))
+    equipment["flows"] += [flow("merge", "tell"), flow("tell", "done")]
+    assert issues_of(equipment) == []
+
+
 # Several mistakes at once
 
 

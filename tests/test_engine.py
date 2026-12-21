@@ -349,6 +349,7 @@ def test_approval_fails_when_the_next_step_lost_its_only_approver_since_the_star
     ("recipients", "expected"),
     [
         ({"kind": "user", "user_id": "alice"}, {ALICE}),
+        ({"kind": "applicant"}, {ALICE}),
         ({"kind": "applicant_manager"}, {MARK}),
         ({"kind": "role", "role": "finance"}, {FIONA, FELIX}),
         ({"kind": "role", "role": "admin"}, set()),

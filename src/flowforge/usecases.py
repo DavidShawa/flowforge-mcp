@@ -12,14 +12,15 @@ from pydantic import BaseModel
 
 from flowforge.core import engine
 from flowforge.core.definition import (
+    Applicant,
     ApplicantManager,
-    AssigneeRule,
     Condition,
     ExclusiveGateway,
     FormField,
     Node,
     ParallelGateway,
     ProcessDefinition,
+    RecipientRule,
     RoleRule,
     Scalar,
     SendTask,
@@ -48,6 +49,7 @@ from flowforge.store import (
     instances_awaiting,
     load_directory,
     load_instance,
+    load_notifications,
     load_process,
     next_instance_id,
     no_instance,
@@ -63,7 +65,11 @@ DEFINITION_RULES = (
     "joins exclusive branches, because only one of them ever arrives. Let the branches meet at "
     "the next userTask or sendTask, or at an exclusiveGateway whose only outgoing flow is its "
     "default_flow, and lead that node to the fork. A condition may only read a required form "
-    "field, so that nobody can avoid a step by leaving the field out."
+    "field, so that nobody can avoid a step by leaving the field out. For a step that is needed "
+    "in either of two cases, one exclusiveGateway is enough: lead one flow per case to that step, "
+    "each with its own condition. Nobody can approve their own request. The applicant is left out "
+    "of the approvers of every step, and a request with a step that nobody else can approve is "
+    "refused at the start."
 )
 
 OPERATOR_SIGNS: Mapping[str, str] = {
@@ -151,6 +157,12 @@ class TaskView(BaseModel):
     comment: str | None
 
 
+class NotificationView(BaseModel):
+    node_id: str
+    node_name: str
+    recipients: list[str]
+
+
 class InstanceView(BaseModel):
     instance_id: str
     process_key: str
@@ -162,6 +174,7 @@ class InstanceView(BaseModel):
     form: dict[str, Scalar]
     current_nodes: list[NodeRef]  # where someone has to act
     tasks: list[TaskView]
+    notifications: list[NotificationView]  # who has been told so far
 
 
 class PendingApproval(BaseModel):
@@ -308,7 +321,7 @@ def start_process_instance(
         "version_no": version.version_no,
         "events": _json_events(events),
     }
-    view = _instance_view(InstanceRecord(version, defn, state), directory)
+    view = _instance_view(tx, InstanceRecord(version, defn, state), directory)
     return Done(view, "instance", state.id, detail)
 
 
@@ -343,7 +356,7 @@ def approve_request(
     save_instance(tx, state)
     insert_notifications(tx, state.id, notifications)
 
-    instance = _instance_view(replace(record, state=state), directory)
+    instance = _instance_view(tx, replace(record, state=state), directory)
     view = ApprovalView(
         task_id=task_id,
         node_name=next(task.node_name for task in instance.tasks if task.task_id == task_id),
@@ -375,7 +388,7 @@ def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[Instanc
     involved = {record.state.applicant}.union(*(task.candidates for task in record.state.tasks))
     if principal.user_id not in involved and Role.ADMIN not in principal.roles:
         raise no_instance(instance_id)
-    return Done(_instance_view(record, load_directory(tx)), "instance", instance_id)
+    return Done(_instance_view(tx, record, load_directory(tx)), "instance", instance_id)
 
 
 def _visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
@@ -507,8 +520,10 @@ def _outline(definition: ProcessDefinition) -> list[str]:
     return lines
 
 
-def _who(rule: AssigneeRule) -> str:
+def _who(rule: RecipientRule) -> str:
     match rule:
+        case Applicant():
+            return "applicant"
         case ApplicantManager():
             return "applicant's manager"
         case RoleRule(role=role):
@@ -533,7 +548,7 @@ def literal(value: Scalar | list[Scalar]) -> str:
     )
 
 
-def _instance_view(record: InstanceRecord, directory: Directory) -> InstanceView:
+def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> InstanceView:
     state, nodes = record.state, record.defn.nodes
     return InstanceView(
         instance_id=state.id,
@@ -561,6 +576,14 @@ def _instance_view(record: InstanceRecord, directory: Directory) -> InstanceView
                 comment=task.comment,
             )
             for task in state.tasks
+        ],
+        notifications=[
+            NotificationView(
+                node_id=sent.node_id,
+                node_name=nodes[sent.node_id].name,
+                recipients=sorted(sent.recipients),
+            )
+            for sent in load_notifications(tx, state.id)
         ],
     )
 

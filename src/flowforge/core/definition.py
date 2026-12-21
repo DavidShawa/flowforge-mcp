@@ -94,6 +94,10 @@ class Condition(Model):
         return value
 
 
+class Applicant(Model):
+    kind: Literal["applicant"]
+
+
 class ApplicantManager(Model):
     kind: Literal["applicant_manager"]
 
@@ -109,6 +113,10 @@ class UserRule(Model):
 
 
 AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
+# Applicants can be told about their request, but they never approve it.
+RecipientRule = Annotated[
+    Applicant | ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")
+]
 
 
 class StartEvent(Model):
@@ -143,7 +151,7 @@ class SendTask(Model):
     type: Literal["sendTask"]
     id: Text
     name: Text
-    recipients: AssigneeRule
+    recipients: RecipientRule
 
 
 class EndEvent(Model):

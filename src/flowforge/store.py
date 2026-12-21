@@ -1,6 +1,7 @@
 import re
 import sqlite3
 import time
+from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, fields
@@ -650,6 +651,14 @@ def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notif
                     instance_id=instance_id, node_id=notified.node_id, recipient_id=recipient
                 )
             )
+
+
+def load_notifications(tx: Tx, instance_id: InstanceId) -> list[Notified]:
+    recipients: defaultdict[str, set[UserId]] = defaultdict(set)
+    sent = select(notifications).where(notifications.c.instance_id == instance_id)
+    for row in tx.execute(sent.order_by(notifications.c.id)):
+        recipients[row.node_id].add(UserId(row.recipient_id))
+    return [Notified(node_id, frozenset(people)) for node_id, people in recipients.items()]
 
 
 def insert_confirmation(tx: Tx, token: ConfirmationToken) -> None:

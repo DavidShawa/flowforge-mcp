@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.metadata import version
 from inspect import cleandoc
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
@@ -272,8 +273,8 @@ Token = Annotated[
     str | None,
     Field(
         description="Leave this out on the first call. When the tool answers with "
-        "CONFIRMATION_REQUIRED, show error.details.summary to the user. Only after the user "
-        "explicitly agrees, call again with the same arguments and "
+        "CONFIRMATION_REQUIRED, show error.details.summary to the user and wait for the answer. "
+        "Only after the user has agreed to that summary, call again with the same arguments and "
         "error.details.confirmation_token. A token works once and expires after ten minutes."
     ),
 ]
@@ -341,8 +342,9 @@ def publish_process(
     A published version can never be changed. Requests that are already running keep the version
     they started with. A draft with issues is refused with VALIDATION_FAILED.
 
-    The user has to confirm. Either the client asks the user directly, or this answers with
-    CONFIRMATION_REQUIRED and a token: see confirmation_token.
+    Once the user wants this, call it without asking them again, because nothing changes until they
+    confirm. Either the client asks them directly, or this answers with CONFIRMATION_REQUIRED and
+    a token: see confirmation_token.
 
     Next: people can call start_process_instance. To change the process later, call
     create_draft_from_published.
@@ -415,7 +417,11 @@ def approve_request(
     task_id: Annotated[str, Field(description="A task_id from list_pending_approvals.")],
     outcome: Annotated[ConfirmOutcome, _confirmation(_check_approval)],
     comment: Annotated[
-        str | None, Field(description="An optional comment that is stored with the approval.")
+        str | None,
+        Field(
+            description="The user's own comment, which is stored with the approval. Leave it out "
+            "when the user gave none."
+        ),
     ] = None,
     confirmation_token: Token = None,
 ) -> ToolResult[ApprovalView]:
@@ -424,8 +430,9 @@ def approve_request(
     Only an assignee of the task can approve it, anyone else gets NOT_ASSIGNEE. An approval cannot
     be taken back.
 
-    The user has to confirm. Either the client asks the user directly, or this answers with
-    CONFIRMATION_REQUIRED and a token: see confirmation_token.
+    Once the user wants this, call it without asking them again, because nothing changes until they
+    confirm. Either the client asks them directly, or this answers with CONFIRMATION_REQUIRED and
+    a token: see confirmation_token.
 
     Next: data.instance shows where the request is now and who approves next.
     """
@@ -436,7 +443,7 @@ def get_instance(
     ctx: Ctx,
     instance_id: Annotated[str, Field(description="The id of a request, for example REQ-0001.")],
 ) -> ToolResult[InstanceView]:
-    """Show one request: its form, status, current step, and every approval with its comment.
+    """Show one request: its form, status, current step, approvals with comments, and who was told.
 
     Use it to answer "where is my request?". It is visible to the applicant, to everyone who has or
     had a task on it, and to admins. Everyone else gets NOT_FOUND. It changes nothing.
@@ -479,7 +486,12 @@ def build_server(app: App) -> MCPServer[App]:
     async def lifespan(_: MCPServer[App]) -> AsyncIterator[App]:
         yield app
 
-    server = MCPServer("flowforge", instructions=cleandoc(INSTRUCTIONS), lifespan=lifespan)
+    server = MCPServer(
+        "flowforge",
+        version=version("flowforge-mcp"),
+        instructions=cleandoc(INSTRUCTIONS),
+        lifespan=lifespan,
+    )
     for tool, annotations in TOOLS.items():
         server.add_tool(tool, description=cleandoc(tool.__doc__ or ""), annotations=annotations)
     return server

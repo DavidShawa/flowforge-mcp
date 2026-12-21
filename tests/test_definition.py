@@ -51,6 +51,10 @@ def test_examples_parse_and_survive_a_round_trip(key: str) -> None:
             ["nodes", 1, "assignee", "kind"],
         ),
         (
+            lambda d: d["nodes"][1].update(assignee={"kind": "applicant"}),
+            ["nodes", 1, "assignee", "kind"],
+        ),
+        (
             lambda d: d["nodes"][3].update(assignee={"kind": "role"}),
             ["nodes", 3, "assignee", "role"],
         ),

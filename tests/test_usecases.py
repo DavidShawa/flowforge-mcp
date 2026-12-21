@@ -219,6 +219,8 @@ def test_an_instance_can_complete_at_once(store: Store, path: Path) -> None:
     assert (view.status, view.current_nodes, view.tasks) == ("completed", [], [])
     managers_by_id = ["fiona", "ivan", "marcus", "maya"]
     assert notified(path) == [("REQ-0001", user) for user in managers_by_id]
+    [told] = view.notifications
+    assert (told.node_id, told.node_name, told.recipients) == ("notice", "Notice", managers_by_id)
     [event] = [event for event in result.detail["events"] if event["type"] == "Notified"]
     assert event["recipients"] == managers_by_id
 
@@ -771,6 +773,23 @@ def test_the_advice_in_the_schema_matches_the_validator(store: Store) -> None:
     assert branches_then_fork(fork) == ["MIXED_PARALLEL_GATEWAY"]
     assert branches_then_fork(parallel, fork) == ["PARALLEL_JOIN_STARVED"]
     assert branches_then_fork(exclusive, fork) == []
+
+
+def test_one_gateway_can_require_a_step_in_either_of_two_cases(store: Store) -> None:
+    raw = purchase(5000)
+    second_case = {"field": "item", "op": "eq", "value": "Laser"}
+    raw["flows"].append(
+        {
+            "id": "laser",
+            "source": "amount_check",
+            "target": "finance_review",
+            "condition": second_case,
+        }
+    )
+    publish(store, raw)
+    call(store, "dana", start_process_instance, "purchase_approval", {"item": "Laser", "amount": 1})
+    [task_id] = inbox(store, "maya")
+    assert at(call(store, "maya", approve_request, task_id).instance) == ["finance_review"]
 
 
 # --- What the audit row gets ---

@@ -4,11 +4,12 @@ from dataclasses import dataclass, replace
 from typing import Literal, NewType
 
 from flowforge.core.definition import (
+    Applicant,
     ApplicantManager,
-    AssigneeRule,
     EndEvent,
     ExclusiveGateway,
     ParallelGateway,
+    RecipientRule,
     RoleRule,
     Scalar,
     SendTask,
@@ -305,8 +306,10 @@ def _proceed(
     return after, tuple(events)
 
 
-def _people(rule: AssigneeRule, directory: Directory, applicant: UserId) -> frozenset[UserId]:
+def _people(rule: RecipientRule, directory: Directory, applicant: UserId) -> frozenset[UserId]:
     match rule:
+        case Applicant():
+            return frozenset({applicant})
         case ApplicantManager():
             return frozenset({directory.manager_of(applicant)})
         case RoleRule():
