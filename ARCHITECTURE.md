@@ -339,7 +339,8 @@ class ToolResult(BaseModel, Generic[T]):
 敏感工具有三个：`publish_process`、`approve_request`，以及第二阶段的驳回。它们的签名里有一个由 SDK 注入的参数，模型看不到它。
 
 ```python
-ConfirmOutcome = Confirmed | Declined | TokenRequired
+ConfirmOutcome = Confirmed | Declined | TokenRequired | Failed
+# Confirmed 和 TokenRequired 带着用户所见内容的指纹
 
 @tool(name="approve_request")
 async def approve_request(
@@ -352,14 +353,15 @@ async def approve_request(
 
 `confirmation` resolver 按顺序做四件事：
 
-1. 预演。在一个事务里执行真正的用例，然后回滚。预演失败就直接返回那个错误，不去问任何人。
-2. 调用带了 `confirmation_token` 时，核对令牌，返回 `Confirmed` 或抛 `CONFIRMATION_INVALID`。
-3. 客户端声明了 elicitation 能力时，用预演结果生成摘要，返回 `Elicit`。SDK 负责在新旧协议下把请求送到客户端。
+1. 查角色表，再预演。预演是在一个事务里执行真正的用例，然后回滚。任何一步失败就返回 `Failed(error)`，不去问任何人。这里不能抛异常：resolver 里抛的异常会被 SDK 变成纯文本错误，绕过信封（实测）。
+2. 调用带了 `confirmation_token` 时，核对令牌，返回 `Confirmed` 或 `Failed(CONFIRMATION_INVALID)`。
+3. 客户端声明了 elicitation 能力时，用预演结果生成摘要，末尾附指纹短码，返回 `Elicit`。SDK 负责在新旧协议下把请求送到客户端。
 4. 否则返回 `TokenRequired`。
 
-工具体按 `outcome` 分三种情况：
+工具体按 `outcome` 分四种情况，并写唯一的一行审计：
 
-- `Confirmed`：执行用例并提交。
+- `Confirmed`：在写事务里执行用例，用执行结果重算指纹。与确认时的指纹相同才提交，不同就回滚并返回 `CONFIRMATION_INVALID`。
+- `Failed`：返回那个错误。
 - `Declined`：返回 `CONFIRMATION_DECLINED`。
 - `TokenRequired`：签发令牌，返回 `CONFIRMATION_REQUIRED`。
 
@@ -378,7 +380,7 @@ async def approve_request(
 
 - **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
 - **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
-- **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。带令牌执行时重算预演，指纹不同就返回 `CONFIRMATION_INVALID`。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。
+- **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。
 
 令牌只存哈希，有过期时间，只能用一次。它在执行用例的同一个事务里标记为已用。用例失败时事务回滚，令牌仍可用。
 
@@ -477,6 +479,9 @@ def load_directory(tx: Tx) -> Directory
 
 ## 11. 仍未证明的事
 
-- 新协议下，摘要文本在两轮之间变化时 SDK 是否重新提问。这是从 `resolve.py` 的文档字符串推断的，没有跑过。执行前用例会重新检查状态，所以不依赖它。
+目前没有未证明的设计前提。原来的两条都已实测：
+
+- 两个网关判断同一字段时，穷举校验确实会误报。见 5.2 节和 `tests/test_validation.py`。
+- 新协议下，摘要文本变化时 SDK 丢弃旧答复并重新提问。它只比较文本，所以摘要要带指纹短码。
 
 各个客户端怎么呈现 elicitation 请求，不在这个项目的验证范围内。
