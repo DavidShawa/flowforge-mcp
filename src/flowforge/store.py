@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import time
 from collections.abc import Iterable, Iterator
@@ -51,6 +52,7 @@ from flowforge.seed import DEPARTMENTS, USERS
 Tx = Session
 
 BUSY_TIMEOUT_SECONDS = 5.0
+REQUEST_ID = re.compile(r"REQ-\d+")
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -397,11 +399,14 @@ def load_process(tx: Tx, key: str) -> ProcessRecord:
     )
 
 
-def _load_draft(tx: Tx, key: str) -> VersionRecord:
-    draft = load_process(tx, key).draft
-    if draft is None:
-        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' has no draft.")
-    return draft
+def draft_of(process: ProcessRecord) -> VersionRecord:
+    """Raises INVALID_STATE without a draft."""
+    if process.draft is None:
+        raise DomainError(
+            ErrorCode.INVALID_STATE,
+            f"Process '{process.key}' has no draft. Call create_draft_from_published first.",
+        )
+    return process.draft
 
 
 def _insert_version(tx: Tx, definition: ProcessDefinition, version_no: int) -> VersionRecord:
@@ -422,7 +427,11 @@ def insert_process(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """New process with version 1 as a draft. Raises INVALID_STATE when the key exists."""
     key = definition.key
     if tx.scalar(select(processes.c.key).where(processes.c.key == key)):
-        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' already exists.")
+        raise DomainError(
+            ErrorCode.INVALID_STATE,
+            f"Process '{key}' already exists. Change its draft with update_process_draft. "
+            "If it has no draft, call create_draft_from_published first.",
+        )
     tx.execute(insert(processes).values(key=key, name=definition.name))
     return _insert_version(tx, definition, 1)
 
@@ -431,7 +440,10 @@ def insert_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """Next version as a draft. Raises INVALID_STATE when a draft already exists."""
     key = definition.key
     if load_process(tx, key).draft:
-        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' already has a draft.")
+        raise DomainError(
+            ErrorCode.INVALID_STATE,
+            f"Process '{key}' already has a draft. Change it with update_process_draft.",
+        )
     versions = select(func.max(process_versions.c.version_no)).where(
         process_versions.c.process_key == key
     )
@@ -443,7 +455,7 @@ def replace_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
 
     Raises NOT_FOUND without a process, INVALID_STATE without a draft.
     """
-    draft = _load_draft(tx, definition.key)
+    draft = draft_of(load_process(tx, definition.key))
     tx.execute(
         update(processes)
         .where(processes.c.key == definition.key, processes.c.current_version_id.is_(None))
@@ -463,7 +475,7 @@ def publish_draft(tx: Tx, key: str) -> VersionRecord:
 
     Raises NOT_FOUND without a process, INVALID_STATE without a draft.
     """
-    draft = _load_draft(tx, key)
+    draft = draft_of(load_process(tx, key))
     row = tx.execute(
         update(process_versions)
         .where(process_versions.c.id == draft.id)
@@ -600,7 +612,10 @@ def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
         select(tasks.c.instance_id).where(tasks.c.id == task_id)
     )
     if instance_id is None:
-        raise DomainError(ErrorCode.NOT_FOUND, f"No task with id '{task_id}'.")
+        message = f"No task with id '{task_id}'."
+        if REQUEST_ID.fullmatch(task_id):  # says nothing about whether that request exists
+            message += " That is the form of a request id. list_pending_approvals has the task ids."
+        raise DomainError(ErrorCode.NOT_FOUND, message)
     return instance_id
 
 

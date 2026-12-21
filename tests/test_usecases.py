@@ -289,6 +289,8 @@ def test_drafts_that_cannot_be_saved(store: Store, path: Path) -> None:
     mismatch = refused(store, "alice", update_process_draft, "other", purchase())
     unknown = refused(store, "alice", update_process_draft, "other", purchase() | {"key": "other"})
     repeated = refused(store, "alice", create_process, purchase())
+    assert "update_process_draft" in repeated.message
+    assert "create_draft_from_published" in repeated.message
 
     assert malformed.code == mismatch.code == ErrorCode.INVALID_INPUT
     for error in (malformed, mismatch):
@@ -305,15 +307,24 @@ def test_draft_steps_need_the_right_state(store: Store) -> None:
 
     call(store, "alice", create_process, purchase())
     error = refused(store, "alice", create_draft_from_published, key)
-    assert error.code == ErrorCode.INVALID_STATE  # nothing is published
+    assert error.code == ErrorCode.INVALID_STATE and "publish_process" in error.message
+    form = {"item": "Desk", "amount": 100}
+    error = refused(store, "alice", start_process_instance, key, form)
+    assert error.code == ErrorCode.INVALID_STATE and "publish_process" in error.message
 
     call(store, "alice", publish_process, key)
-    for usecase in (validate_process, publish_process):
-        assert refused(store, "alice", usecase, key).code == ErrorCode.INVALID_STATE  # no draft
+    no_draft = [
+        refused(store, "alice", validate_process, key),
+        refused(store, "alice", publish_process, key),
+        refused(store, "alice", update_process_draft, key, purchase()),
+    ]
+    for error in no_draft:
+        assert error.code == ErrorCode.INVALID_STATE
+        assert "create_draft_from_published" in error.message
 
     call(store, "alice", create_draft_from_published, key)
     error = refused(store, "alice", create_draft_from_published, key)
-    assert error.code == ErrorCode.INVALID_STATE  # already has a draft
+    assert error.code == ErrorCode.INVALID_STATE and "update_process_draft" in error.message
 
 
 # --- Who may do what ---
@@ -335,6 +346,21 @@ def test_only_a_candidate_approves_and_only_once(store: Store, path: Path) -> No
     for user in ("fiona", "frank"):
         error = refused(store, user, approve_request, finance_task)
         assert error.code == ErrorCode.INVALID_STATE
+
+
+def test_a_request_id_in_place_of_a_task_id_gets_a_hint(store: Store) -> None:
+    publish(store, purchase())
+    start_purchase(store, 8000)
+
+    exists = refused(store, "evan", approve_request, "REQ-0001")
+    missing = refused(store, "evan", approve_request, "REQ-0002")
+
+    assert exists.code == missing.code == ErrorCode.NOT_FOUND
+    assert "request" in exists.message and "list_pending_approvals" in exists.message
+    assert exists.message == missing.message.replace("REQ-0002", "REQ-0001")
+    assert exists.details == missing.details
+    other = refused(store, "evan", approve_request, "REQ-0001-T9")
+    assert "list_pending_approvals" not in other.message
 
 
 def test_an_applicant_who_has_the_role_cannot_approve_their_own_request(store: Store) -> None:

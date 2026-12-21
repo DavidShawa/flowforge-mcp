@@ -39,6 +39,7 @@ from flowforge.store import (
     ProcessRecord,
     Tx,
     VersionRecord,
+    draft_of,
     insert_draft,
     insert_instance,
     insert_notifications,
@@ -217,7 +218,7 @@ def update_process_draft(
 
 def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[ValidationReport]:
     """Validates the draft."""
-    draft = _draft_of(_visible_process(tx, principal, process_key))
+    draft = draft_of(_visible_process(tx, principal, process_key))
     report = _report(draft.definition, load_directory(tx))
     detail = {"version_no": draft.version_no, "valid": report.valid}
     return Done(report, "process", process_key, detail)
@@ -226,7 +227,7 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
 def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
     """VALIDATION_FAILED carries `details.issues`."""
     process = _visible_process(tx, principal, process_key)
-    report = _report(_draft_of(process).definition, load_directory(tx))
+    report = _report(draft_of(process).definition, load_directory(tx))
     if not report.valid:
         raise DomainError(
             ErrorCode.VALIDATION_FAILED,
@@ -391,13 +392,10 @@ def _visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
 
 
 def _nothing_published(key: str) -> DomainError:
-    return DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' has no published version.")
-
-
-def _draft_of(process: ProcessRecord) -> VersionRecord:
-    if process.draft is None:
-        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{process.key}' has no draft.")
-    return process.draft
+    return DomainError(
+        ErrorCode.INVALID_STATE,
+        f"Process '{key}' has no published version. Publish its draft with publish_process first.",
+    )
 
 
 def _report(definition: ProcessDefinition, directory: Directory) -> ValidationReport:
