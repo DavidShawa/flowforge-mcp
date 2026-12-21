@@ -99,6 +99,13 @@ cp .env.example .env
 uv run --env-file .env flowforge serve-http
 ```
 
+With `--host`, the server listens on another IPv4 address. On an address that other machines can reach, it serves only `/mcp` and `/health`, because the page and REST need no login:
+
+| Option | What it does |
+| --- | --- |
+| `--allow-host NAME` | Lets clients use this host name or address, such as `192.168.1.20`. Repeat it for more. Without it, a client that uses any name but `--host`, `localhost` or `127.0.0.1` is refused |
+| `--with-page` | Serves the page and REST too. This shows all data to anyone who can reach the port |
+
 The tokens in `.env.example` are public. Replace them in `.env` before anyone else can reach the port. An MCP call without a known token gets the status 401.
 
 For Claude Code, an entry in `.mcp.json` has this shape:
@@ -124,13 +131,15 @@ cp .env.example .env
 docker compose up --build
 ```
 
-This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the database in a volume. The port is published to this machine only.
+This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the database in a volume. The container runs with `--with-page`, and `docker-compose.yml` publishes the port on 127.0.0.1 only.
+
+Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in front, Docker publishes the port to the network, and everyone there can read every request and the whole audit log. Use `-p 127.0.0.1:8322:8322`.
 
 Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. No automated test builds the image.
 
 ## REST
 
-The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321.
+The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321. On an address that others can reach, `serve-http` has only `/health` unless you add `--with-page`.
 
 | Endpoint | Returns |
 | --- | --- |
@@ -203,7 +212,8 @@ The tests use temporary databases and free ports, and never your `flowforge.db`.
 ## Known limits
 
 - **A resubmission does not repeat earlier decisions.** Gateways that the request has already passed are not decided again. After a rejection, an applicant can raise the amount above a threshold without the extra step. The approvers who are asked again see the new amount, and the audit log keeps the old and the new value.
-- **The page and REST have no login.** They show everything to whoever can reach the port, so they listen on 127.0.0.1 by default. Do not use `--host` with an address that others can reach.
+- **The page and REST have no login.** They show everything to whoever can reach the port. That is why they are off on any address but a local one, unless you add `--with-page`. The Docker image has that option, so `docker run -p 8322:8322` without `127.0.0.1:` shows everything to the network. A reverse proxy on this machine also makes them reachable, even when the server listens on 127.0.0.1.
+- **IPv4 only.** `serve-http` refuses an IPv6 address.
 - **Bearer tokens are static demo secrets.** They do not expire, changing them needs a restart, and the server has no TLS.
 - **One SQLite file on one machine.** Writes happen one at a time. Every tool call writes an audit row, and a call that waits more than five seconds gets `BUSY`.
 - **No migrations.** A new version of the code can add tables to an existing file, but it cannot change a table. After such a change, run `reset`.

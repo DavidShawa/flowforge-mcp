@@ -247,7 +247,8 @@ async def test_a_colleague_who_approves_first_wins(store: Store, mode: str) -> N
 @pytest.mark.parametrize(
     ("user", "tool", "refusal", "outcome"),
     [
-        ("frank", "approve_request", "NOT_ASSIGNEE", "denied"),
+        ("dana", "approve_request", "NOT_ASSIGNEE", "denied"),
+        ("frank", "approve_request", "NOT_FOUND", "failed"),  # may not see the request yet
         ("frank", "publish_process", "PERMISSION_DENIED", "denied"),
         ("alice", "publish_process", "INVALID_STATE", "failed"),  # there is no draft
     ],

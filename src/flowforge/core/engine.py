@@ -22,6 +22,7 @@ from flowforge.core.definition import (
 from flowforge.core.directory import Directory, Role, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.form import holds, listed
+from flowforge.core.text import is_blank
 
 InstanceId = NewType("InstanceId", str)
 TokenId = NewType("TokenId", str)
@@ -57,7 +58,14 @@ class Task:
     acted_by: UserId | None = None
     comment: str | None = None
     cancelled_by: TaskId | None = None
-    handovers: tuple[Handover, ...] = ()  # oldest first, with those of the task it replaces
+    # Oldest first, with those of the task it replaces. handovers_of() tells them apart.
+    handovers: tuple[Handover, ...] = ()
+
+
+@dataclass(frozen=True)
+class Handovers:
+    inherited: tuple[Handover, ...]  # made before the task existed, on the tasks it replaces
+    own: tuple[Handover, ...]
 
 
 @dataclass(frozen=True)
@@ -331,7 +339,7 @@ def _approve(
 def _reject(state: InstanceState, command: Reject) -> Step:
     """The tokens stay where they are, so that the tasks can come back in the next round."""
     rejected = open_task(state, command.task_id, command.actor, "reject")
-    if not command.comment.strip():
+    if is_blank(command.comment):
         message = (
             "A rejection needs a comment that tells the applicant what to fix. Nothing was "
             "changed. Ask the user for the reason, then call this tool again with it."
@@ -359,9 +367,7 @@ def _reject(state: InstanceState, command: Reject) -> Step:
 def _resubmit(state: InstanceState, command: Resubmit) -> Step:
     """Ask again whoever had not approved. Gateways already passed are not decided again."""
     check_resubmission(state, command.actor)
-    rejected = rejected_task(state)
     round_ = state.round + 1
-    stopped = [t for t in state.tasks if rejected.id in (t.id, t.cancelled_by)]
     created = [
         Task(
             TaskId(f"{state.id}-T{number}"),
@@ -372,7 +378,7 @@ def _resubmit(state: InstanceState, command: Resubmit) -> Step:
             "pending",
             handovers=task.handovers,
         )
-        for number, task in enumerate(stopped, state.next_seq)
+        for number, task in enumerate(_stopped(state, state.round), state.next_seq)
     ]
     after = replace(
         state,
@@ -449,6 +455,24 @@ def _check_receiver(
 def rejected_task(state: InstanceState) -> Task:
     """The task whose rejection returned this instance. It exists only while that is its status."""
     return next(t for t in state.tasks if t.status == "rejected" and t.round == state.round)
+
+
+def _stopped(state: InstanceState, round_: int) -> list[Task]:
+    """The tasks that the rejection in this round ended: the rejected one and the cancelled ones."""
+    rejected = {t.id for t in state.tasks if t.round == round_ and t.status == "rejected"}
+    return [t for t in state.tasks if t.id in rejected or t.cancelled_by in rejected]
+
+
+def handovers_of(state: InstanceState, task: Task) -> Handovers:
+    """Which transfers happened on this task itself, and which it took over when it was created.
+
+    A resubmission opens its round with one new task for each stopped one, in the same order. So
+    the place of a task in its round names the task that it replaces, if there is one.
+    """
+    place = [t.id for t in state.tasks if t.round == task.round].index(task.id)
+    replaced = _stopped(state, task.round - 1)[place : place + 1]
+    count = sum(len(t.handovers) for t in replaced)
+    return Handovers(task.handovers[:count], task.handovers[count:])
 
 
 def check_resubmission(state: InstanceState, actor: UserId) -> None:

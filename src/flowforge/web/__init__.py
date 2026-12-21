@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from flowforge.store import Store
-from flowforge.web.api import create_api
+from flowforge.web.api import create_api, create_health
 from flowforge.web.board import read_board
 
 HOST = "127.0.0.1"  # the page shows everything to whoever opens it, so nobody else may reach it
@@ -25,12 +25,22 @@ SECONDS_TO_FINISH = 2
 
 
 def create_app(
-    store: Store, stopping: Callable[[], bool], names: Sequence[str] = LOCAL_NAMES
+    store: Store,
+    stopping: Callable[[], bool],
+    names: Sequence[str] = LOCAL_NAMES,
+    *,
+    with_page: bool = True,
 ) -> FastAPI:
-    """Open streams end once `stopping` says so. The server waits for them before it exits."""
+    """Open streams end once `stopping` says so. The server waits for them before it exits.
+
+    Without the page there is only the health check, because REST and the stream show the same data.
+    """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # Keeps a website from reading the page by pointing its own name at this machine.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=names)
+    app.include_router(create_health(store))
+    if not with_page:
+        return app
 
     def board() -> str:
         with store.read() as tx:

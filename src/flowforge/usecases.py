@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -48,11 +47,13 @@ from flowforge.core.engine import (
     TaskCreated,
     TaskId,
     Transfer,
+    handovers_of,
     open_task,
     rejected_task,
 )
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.form import parse_form
+from flowforge.core.text import is_blank, is_readable
 from flowforge.core.validation import Issue, validate
 from flowforge.examples import load_example
 from flowforge.policy import POLICY
@@ -83,6 +84,7 @@ from flowforge.store import (
     load_reminders,
     next_instance_id,
     no_instance,
+    no_task,
     process_names,
     publish_draft,
     recent_decisions,
@@ -134,12 +136,6 @@ MAX_KEY_LENGTH = 200
 PRECEDENTS = 5
 
 InstanceStatus = Literal["running", "returned", "completed"]
-
-# Characters that show nothing although str.isprintable() accepts them.
-INVISIBLE = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
-    "\U000e0100-\U000e01ef]"
-)
 
 
 class ValidationReport(BaseModel):
@@ -210,7 +206,8 @@ class TaskView(BaseModel):
     acted_by: str | None
     comment: str | None
     cancelled_by: str | None  # the id of the task whose rejection cancelled this one
-    transfers: list[TransferView]  # oldest first, with those of the task it replaces
+    transfers: list[TransferView]  # of this task itself, oldest first
+    inherited_transfers: list[TransferView]  # of the tasks it replaces, from earlier rounds
 
 
 class ReturnView(BaseModel):
@@ -547,7 +544,7 @@ def _replay(
     tx: Tx, principal: Principal, key: str, process_key: str, form: Mapping[str, Any]
 ) -> Done[StartedView] | None:
     """The request that this key created, as it is now. None when the key is new."""
-    if not key.strip() or len(key) > MAX_KEY_LENGTH:
+    if is_blank(key) or len(key) > MAX_KEY_LENGTH:
         raise _invalid(
             "idempotency_key",
             f"An idempotency_key needs 1 to {MAX_KEY_LENGTH} characters that are not all blank. "
@@ -761,8 +758,8 @@ def _received_from(task: Task, principal: Principal, directory: Directory) -> Re
 def approve_request(
     tx: Tx, principal: Principal, task_id: str, comment: str | None = None
 ) -> Done[ApprovalView]:
-    command = Approve(TaskId(task_id), principal.user_id, (comment or "").strip() or None)
-    record = load_instance(tx, instance_of_task(tx, command.task_id))
+    command = Approve(TaskId(task_id), principal.user_id, _written(comment))
+    record = _instance_with_task(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
     view = ApprovalView(
         task_id=task_id,
@@ -778,7 +775,7 @@ def approve_request(
 
 def reject_request(tx: Tx, principal: Principal, task_id: str, comment: str) -> Done[RejectionView]:
     command = Reject(TaskId(task_id), principal.user_id, comment.strip())
-    record = load_instance(tx, instance_of_task(tx, command.task_id))
+    record = _instance_with_task(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
     view = RejectionView(
         task_id=task_id,
@@ -794,9 +791,9 @@ def reject_request(tx: Tx, principal: Principal, task_id: str, comment: str) -> 
 def transfer_task(
     tx: Tx, principal: Principal, task_id: str, to_user_id: str, comment: str | None = None
 ) -> Done[TaskTransferView]:
-    note = (comment or "").strip() or None
-    command = Transfer(TaskId(task_id), principal.user_id, UserId(to_user_id), note)
-    record = load_instance(tx, instance_of_task(tx, command.task_id))
+    receiver = UserId(to_user_id)
+    command = Transfer(TaskId(task_id), principal.user_id, receiver, _written(comment))
+    record = _instance_with_task(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
     view = TaskTransferView(
         task_id=task_id,
@@ -862,7 +859,7 @@ def _check_reminder(state: engine.InstanceState, principal: Principal) -> None:
 
 def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[CommentContextView]:
     """What an agent needs to draft a comment. Nothing here writes one."""
-    record = load_instance(tx, instance_of_task(tx, TaskId(task_id)))
+    record = _instance_with_task(tx, principal, TaskId(task_id))
     state = record.state
     task = open_task(state, TaskId(task_id), principal.user_id, "comment on")
     [step] = [step for step in _open_steps(record) if step.node_id == task.node_id]
@@ -905,11 +902,10 @@ def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[Comm
 
 def _comments(record: InstanceRecord) -> list[EarlierComment]:
     comments = []
-    known: set[tuple[str, Handover]] = set()  # a later round repeats the transfers of a task
     for task in record.state.tasks:
         name = record.defn.nodes[task.node_id].name
-        for handover in task.handovers:
-            if handover.comment and (task.node_id, handover) not in known:
+        for handover in handovers_of(record.state, task).own:
+            if handover.comment:
                 comments.append(
                     EarlierComment(
                         node_name=name,
@@ -919,7 +915,6 @@ def _comments(record: InstanceRecord) -> list[EarlierComment]:
                         comment=handover.comment,
                     )
                 )
-            known.add((task.node_id, handover))
         if task.comment and task.acted_by:
             comments.append(
                 EarlierComment(
@@ -1124,6 +1119,19 @@ def _visible_instance(tx: Tx, principal: Principal, instance_id: str) -> Instanc
     return load_instance(tx, InstanceId(instance_id))
 
 
+def _instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceRecord:
+    """Like _visible_instance. The numbers of tasks can be guessed as easily."""
+    instance_id = instance_of_task(tx, task_id)
+    if not is_visible(tx, instance_id, _viewer(principal)):
+        raise no_task(task_id)
+    return load_instance(tx, instance_id)
+
+
+def _written(comment: str | None) -> str | None:
+    """None for a comment in which nobody would see anything."""
+    return None if comment is None or is_blank(comment) else comment.strip()
+
+
 def _viewer(principal: Principal) -> UserId | None:
     """Whose requests to look at. None for an admin, who sees every request."""
     return None if Role.ADMIN in principal.roles else principal.user_id
@@ -1295,8 +1303,7 @@ def literal(value: Scalar | list[Scalar]) -> str:
     JSON keeps the text "5000" apart from the number 5000, and a line break from a typed \\n.
     """
     return "".join(
-        c if c.isprintable() and not INVISIBLE.match(c) else json.dumps(c)[1:-1]
-        for c in json.dumps(value, ensure_ascii=False)
+        c if is_readable(c) else json.dumps(c)[1:-1] for c in json.dumps(value, ensure_ascii=False)
     )
 
 
@@ -1325,7 +1332,8 @@ def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Inst
                 acted_by=task.acted_by,
                 comment=task.comment,
                 cancelled_by=task.cancelled_by,
-                transfers=transfers_of(task),
+                transfers=transfer_views(handovers_of(state, task).own),
+                inherited_transfers=transfer_views(handovers_of(state, task).inherited),
             )
             for task in state.tasks
         ],
@@ -1341,14 +1349,14 @@ def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Inst
     )
 
 
-def transfers_of(task: Task) -> list[TransferView]:
+def transfer_views(handovers: Iterable[Handover]) -> list[TransferView]:
     return [
         TransferView(
             from_user_id=handover.from_user,
             to_user_id=handover.to_user,
             comment=handover.comment,
         )
-        for handover in task.handovers
+        for handover in handovers
     ]
 
 

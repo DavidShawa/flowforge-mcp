@@ -1,11 +1,13 @@
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -241,18 +243,22 @@ def test_a_transferred_task_shows_its_new_holder_and_the_note(store: Store) -> N
     assert newest.to == ["ines"]
 
 
-def transfers(store: Store, round_: int) -> list[tuple[str, str, str | None]]:
+def transfers(
+    store: Store, round_: int, kind: str = "transfers"
+) -> list[tuple[str, str, str | None]]:
     """From whom, to whom and the note, for every task of this round."""
     [request] = board(store).requests
     return [
         (transfer.from_user_id, transfer.to_user_id, transfer.comment)
         for task in request.tasks
         if task.round == round_
-        for transfer in task.transfers
+        for transfer in getattr(task, kind)
     ]
 
 
-def test_a_task_lists_its_transfers_also_after_a_resubmission(store: Store) -> None:
+def test_a_task_keeps_its_own_transfers_apart_from_those_before_a_resubmission(
+    store: Store,
+) -> None:
     request_id = countersigned(store)
     assert transfers(store, 1) == []
     decide(store, "frank", "transfer_task", to_user_id="ines", comment="You know them")
@@ -263,7 +269,12 @@ def test_a_task_lists_its_transfers_also_after_a_resubmission(store: Store) -> N
     decide(store, "ivan", "reject_request", comment="Rent one instead")
     form = {"item": "Oscilloscope", "amount": 6000}
     call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
-    assert transfers(store, 2) == passed_on
+    assert transfers(store, 2) == []
+    assert transfers(store, 2, "inherited_transfers") == passed_on
+
+    decide(store, "ivan", "transfer_task", to_user_id="ines", comment="You know them")
+    assert transfers(store, 2) == [("ivan", "ines", "You know them")]
+    assert transfers(store, 2, "inherited_transfers") == passed_on
 
 
 def test_a_request_shows_when_its_approvers_were_reminded(store: Store) -> None:
@@ -457,3 +468,28 @@ def test_every_validation_issue_has_chinese_words() -> None:
 def test_every_tool_has_words_in_both_languages() -> None:
     words = (Path(web.__file__).parent / "static/words.js").read_text("utf-8")
     assert [tool for tool in POLICY if words.count(f"    {tool}: [") != 2] == []
+
+
+def test_a_draft_that_an_earlier_version_saved_with_infinity_is_shown_and_can_be_replaced(
+    store: Store, tmp_path: Path
+) -> None:
+    definition = load_example("purchase_approval")
+    call(store, "alice", "create_process", definition=definition)
+    stored = json.dumps(definition).replace("5000}", "Infinity}")
+    assert "Infinity" in stored
+    with closing(sqlite3.connect(tmp_path / "flowforge.db")) as conn, conn:
+        conn.execute("UPDATE process_versions SET definition = ?", (stored,))
+
+    [version] = board(store).processes[0].versions
+    assert "amount > Infinity" in [flow.condition for flow in version.flows]
+    assert [issue.code for issue in version.issues] == ["OPERATOR_TYPE_MISMATCH"]
+
+    draft = call(
+        store,
+        "alice",
+        "update_process_draft",
+        process_key="purchase_approval",
+        definition=definition,
+    )
+    assert draft.validation.valid
+    assert board(store).processes[0].versions[0].issues == []

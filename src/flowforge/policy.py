@@ -30,7 +30,11 @@ POLICY: Mapping[str, frozenset[Role]] = {
 
 
 def require_role(tool: str, principal: Principal) -> None:
-    """Raises PERMISSION_DENIED. Rules about one object, such as NOT_ASSIGNEE, are in use cases."""
+    """Raises PERMISSION_DENIED.
+
+    Rules about one object are elsewhere. The engine decides who may issue a command on a request,
+    such as NOT_ASSIGNEE. The use cases decide who may see something or ask for it.
+    """
     allowed = POLICY[tool]
     if not allowed & principal.roles:
         raise DomainError(

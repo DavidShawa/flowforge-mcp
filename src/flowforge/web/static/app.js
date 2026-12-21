@@ -445,12 +445,6 @@ function drawRequest(request, process, version) {
     ),
   );
 
-  /** The transfers of a task, without those that an earlier round already lists. */
-  const handovers = (task) =>
-    task.transfers.filter((transfer, index) => {
-      const same = (other) => JSON.stringify(other.transfers[index]) === JSON.stringify(transfer);
-      return !request.tasks.some((other) => other.round < task.round && other.node_id === task.node_id && same(other));
-    });
   const row = (task) => {
     const { text: names, ply } = people(task.acted_by ? [task.acted_by] : task.candidates);
     const decision = h(
@@ -461,7 +455,7 @@ function drawRequest(request, process, version) {
       h("td", {}, h("span", { class: `decision ${task.status}` }, decisionMark(task.status), t.decisions[task.status])),
       h("td", {}, task.comment ?? ""),
     );
-    return [decision, ...handovers(task).map(transferRow)];
+    return [decision, ...task.transfers.map(transferRow)];
   };
   const rounds = [...Map.groupBy(request.tasks, (task) => task.round)].map(([no, tasks]) => [
     request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, t.round(no))) : null,

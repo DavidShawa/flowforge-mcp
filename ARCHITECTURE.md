@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v10（2026-12-21，第二阶段的功能都已写好，Docker 手动测过一次）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
+版本：v11（2026-12-21，第二阶段的功能都已写好，Docker 和 Claude Code 连 HTTP 都手动测过一次）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -66,6 +66,7 @@ src/flowforge/
 		form.py          parse_form()、条件求值
 		engine.py        InstanceState、Command、Event、start()、apply()、advance()
 		directory.py     Principal、Directory
+		text.py          哪些字符看得见，一段文字算不算空白
 		errors.py        ErrorCode、DomainError
 	examples/            三份示例定义（JSON）
 	usecases.py          每个工具一个函数
@@ -153,7 +154,7 @@ class ProcessDefinition(BaseModel):
 - 默认分支记在网关的 `default_flow` 上，连线上没有 `is_default` 标记。一个事实只有一个存放处。
 - 并行网关的方向从度数推出：一进多出是分叉，多进一出是汇合，其他形态校验不过。
 - `completion` 说明审批人规则选出的人里要几个人批准。`any` 是一人就够，`all` 是每个人都要批，也就是会签。
-- `min` 写在别的类型的字段上，或者不是有限的数，都是 `INVALID_INPUT`。
+- 数字必须是有限的数。`min` 或条件的 `value` 是 NaN 或无穷大，都是 `INVALID_INPUT`，`min` 写在别的类型的字段上也是。条件的这项检查只在 `parse_definition()` 里做，读库时不做。以前存下的这种草稿因此还能读出来，也能替换掉，但校验不过，发布不了。
 
 ### 5.2 校验
 
@@ -221,6 +222,11 @@ class Task:
 	handovers: tuple[Handover, ...]  # 从早到晚，包括它所替换的旧任务的转交
 
 @dataclass(frozen=True)
+class Handovers:                     # handovers_of() 的返回值
+	inherited: tuple[Handover, ...]  # 从旧任务带过来的
+	own: tuple[Handover, ...]        # 在这个任务上发生的
+
+@dataclass(frozen=True)
 class InstanceState:
 	id: InstanceId
 	applicant: UserId
@@ -259,6 +265,7 @@ def apply(defn: ValidatedDefinition, directory: Directory,
           state: InstanceState, command: Command) -> Step
 def rest_of_path(defn: ValidatedDefinition, directory: Directory,
                  ahead: InstanceState) -> tuple[Event, ...]   # 假设人人批准，走到底会发生什么
+def handovers_of(state: InstanceState, task: Task) -> Handovers   # 哪些转交是自己的，哪些是带过来的
 def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
             decide: Callable[[ExclusiveGateway], SequenceFlow],
             next_seq: int, released: frozenset[TokenId]) -> Advance   # tokens, events, next_seq
@@ -278,7 +285,7 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 | 命令 | 谁能用 | 做什么 | 事件 |
 | --- | --- | --- | --- |
 | `Approve` | 任务的候选人，任务是 `pending` | 任务改成 `approved`。令牌名下没有 `pending` 了，就往前走 | `TaskApproved`，加上往前走产生的事件 |
-| `Reject` | 同上，意见不能为空 | 任务改成 `rejected`，其余 `pending` 的任务改成 `cancelled` 并记下 `cancelled_by`，实例改成 `returned`。令牌不动 | `TaskRejected`、每个被取消的任务一个 `TaskCancelled`、`InstanceReturned` |
+| `Reject` | 同上，意见不能为空，只有看不见的字符也算空 | 任务改成 `rejected`，其余 `pending` 的任务改成 `cancelled` 并记下 `cancelled_by`，实例改成 `returned`。令牌不动 | `TaskRejected`、每个被取消的任务一个 `TaskCancelled`、`InstanceReturned` |
 | `Resubmit` | 申请人，实例是 `returned` | 换上新表单，轮次加一。被驳回的和因它取消的任务，各建一个候选人相同的新任务 | `InstanceResubmitted`（轮次、改动前后的整张表单）、每个新任务一个 `TaskCreated` |
 | `Transfer` | 任务的候选人，任务是 `pending`，实例是 `running` | 候选人里去掉转交的人，加上接手的人，并记一条 `Handover`。令牌不动，任务仍是 `pending` | `TaskTransferred` |
 
@@ -288,6 +295,7 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 - 接手人不合适时不改任何东西，错误的 `details.can_receive` 列出所有可以接手的人。
 - 或签任务有几个候选人时，只换掉转交的那一个，其他人还能批。
 - 单据退回后再提交，新任务沿用转交之后的候选人，也带着原来的转交记录。
+- 要分清哪些转交是带过来的，只有 `handovers_of()` 一个地方。重新提交时，新任务按旧任务的顺序建，排在新一轮的最前面，所以按位置就能找到它替换的是哪个任务，不用在库里多记一列。不能按内容比较：同一个人可以用同一句话把任务转给同一个人两次。
 - 转交可以再转交，也可以转回去。
 
 `Resubmit` 也会像 `start()` 那样按新表单走到底。改过的值可能让单据走向另一个审批节点，那里没人可批就抛 `NO_ASSIGNEE`，单据仍是 `returned`。
@@ -363,16 +371,21 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 }
 ```
 
-只有五个工具限管理员：建草稿、改草稿、校验、发布、派生新草稿。其余十四个谁都能调，再由用例检查具体对象。
+只有五个工具限管理员：建草稿、改草稿、校验、发布、派生新草稿。其余十四个谁都能调，再检查具体对象。
 
-对象级权限在用例里检查，因为它依赖数据：
+对象级权限依赖数据，不在这张表里。它分两处：
 
-- 批准、驳回、转交和要意见素材的人，都必须是任务的候选人，否则返回 `NOT_ASSIGNEE`。
+- **引擎决定谁能对一笔单下命令**。不是任务的候选人，得到 `NOT_ASSIGNEE`。不是申请人却要重新提交，得到 `PERMISSION_DENIED`。
+- **用例决定谁能看、谁能问**。看不到这笔单的人，还没到引擎就得到 `NOT_FOUND`。
+
+具体规则：
+
+- 批准、驳回、转交和要意见素材的人，都必须是任务的候选人。看得到这笔单但不是候选人的，例如申请人和已经转交出去的人，得到 `NOT_ASSIGNEE`。看不到这笔单的人得到 `NOT_FOUND`，内容和任务不存在时一样。任务编号是连续的，不这样做，猜编号就能知道别人有没有单。
 - 只有申请人能催办，而且单据要在 `running`。
 - 查审计：给了单据编号，看得到这笔单的人就能查它的记录。没给编号就是查全部，只有管理员可以。
 - 干跑草稿只有管理员可以。干跑已发布的版本谁都可以。
 - 只有申请人能重新提交，别人得到 `PERMISSION_DENIED`。看不到这笔单的人得到 `NOT_FOUND`。这项检查在校验表单之前，免得让人去改一张他交不了的表单。
-- 一笔单的可见范围是申请人、现在有任务或有过任务的人（把任务转交出去的人也算）、管理员。`get_instance`、`search_requests` 和 `get_audit_log` 用的是同一条规则，写在 `store._visible_to()` 里。返回里的 `notifications` 列出已经通知了谁。
+- 一笔单的可见范围是申请人、现在有任务或有过任务的人（把任务转交出去的人也算）、管理员。按单据编号或任务编号调用的工具，以及 `search_requests`，用的是同一条规则，写在 `store._visible_to()` 里。返回里的 `notifications` 列出已经通知了谁。
 
 `get_instance` 的返回里，和驳回、会签、转交、催办有关的字段：
 
@@ -382,7 +395,8 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，以及告诉 agent 下一步怎么做的 `next_step` |
 | `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |
 | `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
-| `tasks[].transfers` | 谁转给了谁，附言是什么，从早到晚 |
+| `tasks[].transfers` | 在这个任务上，谁转给了谁，附言是什么，从早到晚 |
+| `tasks[].inherited_transfers` | 重新提交前，在它替换的旧任务上发生的转交，内容同上 |
 | `reminders` | 申请人每次催办的时间和催了谁，从早到晚 |
 
 ### 6.3 返回信封与错误码
@@ -404,9 +418,9 @@ class ToolResult(BaseModel, Generic[T]):
 | 错误码 | 含义 |
 | --- | --- |
 | `PERMISSION_DENIED` | 角色不允许调用这个工具，重新提交或催办的人不是申请人，或者不是管理员却要干跑草稿、查全部审计 |
-| `NOT_ASSIGNEE` | 不是这个任务的候选人 |
+| `NOT_ASSIGNEE` | 看得到这笔单，但不是这个任务的候选人 |
 | `NOT_FOUND` | 流程、版本、实例、任务或接手的用户不存在，或者无权看到 |
-| `INVALID_INPUT` | 定义的 JSON 结构不对，表单数据不符合字段 schema（包括小于 `min`），驳回没写意见，接手的人不合适，筛选条件不认识，或幂等键已用在别的内容上。`details.issues` 带路径 |
+| `INVALID_INPUT` | 定义的 JSON 结构不对，表单数据不符合字段 schema（包括小于 `min`），驳回没写意见，接手的人不合适，筛选条件不认识，幂等键是空白，或幂等键已用在别的内容上。`details.issues` 带路径 |
 | `VALIDATION_FAILED` | 定义结构正确但校验不过。`details.issues` 带元素 id |
 | `INVALID_STATE` | 任务不是 `pending`，版本不是草稿，要重新提交的单据没有被退回，要催办的单据不在 `running`，诸如此类 |
 | `NO_ASSIGNEE` | 审批人规则解析出空集 |
@@ -499,7 +513,7 @@ README 写明了这两点。
 | `error_code` | 失败时的错误码 |
 | `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。失败的调用没有这一项 |
 
-成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
+成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。查不到或看不到的单据和任务，记的是 `failed` 和 `NOT_FOUND`，不是 `denied`。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
 
 没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。
 
@@ -542,15 +556,16 @@ README 写明了这两点。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，演示前用。
 
-`store` 提供的读写接口保持很小：
+`store` 对外是一组函数，有三十多个，读写库的都以事务 `tx` 为第一个参数。流程、单据、催办、幂等键、令牌和审计各有几个。给引擎准备输入、保存输出的是这四个：
 
 ```python
-def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord   # version, defn, state
-def save_instance(tx: Tx, state: InstanceState) -> None
 def load_directory(tx: Tx) -> Directory
+def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord   # version, defn, state
+def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None
+def save_instance(tx: Tx, state: InstanceState) -> None
 ```
 
-`Directory` 是组织数据的内存快照，每次调用加载一次。种子数据只有十几个用户，这样做够用。内核因此不需要回调数据库。
+`Directory` 是组织数据的内存快照。谁要用，谁就在自己的事务里加载，所以一次工具调用可能加载几次。种子数据只有十个用户，这样做够用。内核因此不需要回调数据库。
 
 ## 7.1 实时页面
 
@@ -560,9 +575,9 @@ def load_directory(tx: Tx) -> Directory
 - **推送什么**：变化后把整块内容重新读一遍，用 SSE 发给页面。先看有没有变化再读，所以两步之间的提交只会多发一次，不会漏。最多 100 张单据、200 条动态。
 - **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
 - **驳回和会签**：驳回不移动令牌，所以单据的标签停在原来的节点，换成申请人部门的颜色。服务端给出每个任务的轮次、`cancelled_by`，以及退回这笔单的任务 `returned_by`。谁批了、还在等谁，页面从任务里数出来。改动前后的值取自审计记录的 `changes`。
-- **转交和催办**：转交后，节点换成接手人的名字和部门颜色，下沿挂一张标签，写谁转给谁和附言。同一步有几个任务转交过，标签只写个数。审批表里每次转交都有一行，重新提交后带过来的旧转交不再重复列。催办写在审批表上面：催了几次，最近一次是什么时候、催了谁。
+- **转交和催办**：转交后，节点换成接手人的名字和部门颜色，下沿挂一张标签，写谁转给谁和附言。同一步有几个任务转交过，标签只写个数。审批表里每次转交都有一行，重新提交后带过来的旧转交不再重复列。哪些是带过来的由服务端给出，页面不自己判断。催办写在审批表上面：催了几次，最近一次是什么时候、催了谁。
 - **什么都没创建的调用**：重试发起和干跑在动态里单独说明没有创建单据。它们也不会让单据或流程亮起“有变化”的圆点。
-- **谁能看**：页面不分身份，显示全部数据，所以只监听 127.0.0.1，并检查 Host 头，防止外部网站借域名解析读到它。
+- **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
 - **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码和每个工具都有对应的文字。流程名等内容只作为纯文本插入页面。
 
 ## 7.2 HTTP：一个进程，一个端口
@@ -581,13 +596,16 @@ def load_directory(tx: Tx) -> Directory
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
 - **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
-- **为什么页面和 REST 不要 token**：它们不分身份，显示全部数据，所以只给本机看。`--host` 可以改监听地址，改成别人够得着的地址，等于把全部数据公开。
-- **防外部网站**：检查 Host 头和 Origin 头，外部网站不能借用户的浏览器访问这个端口。
+- **为什么页面和 REST 不要 token**：它们不分身份，显示全部数据，所以默认只给本机看。
+- **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp` 和 `/health`，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
+- **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。
+- **防外部网站**：所有地址都检查 Host 头，外部网站不能把自己的域名指到这个端口来读数据。Origin 头只在 `/mcp` 上检查，不认识的来源得到 403。页面和 REST 不看 Origin：它们只读，也不发 CORS 头，所以浏览器不会把内容交给别的网站。
+- **反向代理**：监听 127.0.0.1 时页面总是在的。前面放一个反向代理，页面也就跟着公开了，要由代理挡住除 `/mcp` 以外的地址。
 - **停止**：收到信号后最多等 2 秒，不会被一直连着的客户端拖住。
 
-**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，对外由 compose 限制在 127.0.0.1。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。没有自动测试去构建镜像。自动测试只验证启动命令和健康检查命令本身。
+**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`，对外由 compose 限制在 127.0.0.1。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。没有自动测试去构建镜像。自动测试只验证启动命令和健康检查命令本身。
 
-## 8. 测试的三个接缝
+## 8. 测试的四个接缝
 
 | 层 | 怎么测 | 需要什么 |
 | --- | --- | --- |
@@ -628,10 +646,9 @@ def load_directory(tx: Tx) -> Directory
 
 ## 11. 仍未证明的事
 
-还有两件事没有试过：
-
-- 没有自动测试去构建 Docker 镜像，只手动测过一次，见 7.2 节。
-- 没有用 Claude Code 连过 HTTP。README 里的配置写法和 Claude Code 官方文档一致，测试用的是 SDK 自己的客户端。
+- Docker 只手动测过一次，见 7.2 节。没有自动测试去构建镜像。
+- Claude Code 连 HTTP 只手动测过一次，五个用户都用过。自动测试用的是 SDK 自己的客户端。
+- 没有用 MCP Inspector 试过。
 
 原来的两条设计前提都已实测：
 

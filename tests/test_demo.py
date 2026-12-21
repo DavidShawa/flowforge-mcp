@@ -168,7 +168,8 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             # 6. The wrong person cannot approve
             asked = len(demo.questions)
             [task] = [t["task_id"] for t in instance["tasks"] if t["status"] == "pending"]
-            assert await demo.refused("it", "approve_request", task_id=task) == "NOT_ASSIGNEE"
+            assert await demo.refused("it", "approve_request", task_id=task) == "NOT_FOUND"
+            assert await demo.refused("employee", "approve_request", task_id=task) == "NOT_ASSIGNEE"
             assert len(demo.questions) == asked
             assert (await demo.approve("finance", "REQ-0001"))["status"] == "completed"
             assert "Notifies: Olivia Reed" in demo.questions[-1]
@@ -358,8 +359,12 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             assert [(row["actor_id"], row["tool"]) for row in denied] == [
                 ("dana", "get_audit_log"),
                 ("frank", "approve_request"),
-                ("ines", "approve_request"),
+                ("dana", "approve_request"),
                 ("dana", "create_process"),
+            ]
+            hidden = await demo.ok("admin", "get_audit_log", actor="ines", outcome="failed")
+            assert [(row["tool"], row["error_code"]) for row in hidden["rows"]] == [
+                ("approve_request", "NOT_FOUND")
             ]
 
 

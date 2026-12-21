@@ -49,9 +49,8 @@ def serving(path: Path, *options: str) -> Iterator[tuple[str, subprocess.Popen[s
     )
     try:
         assert process.stdout is not None
-        [_, mcp, page] = [process.stdout.readline().split()[-1] for _ in range(3)]
-        assert mcp == f"{page}/mcp"
-        yield page, process
+        [_, mcp, _] = [process.stdout.readline() for _ in range(3)]
+        yield mcp.split()[-1].removesuffix("/mcp"), process
     finally:
         process.kill()
         process.wait()
@@ -296,6 +295,77 @@ def test_rest_refuses_writes(empty_url: str, method: str) -> None:
         assert fetch(f"{empty_url}/{address}", method=method, data=b"{}")[0] == 405
 
 
+PAGE = ("", "index.html", "app.js", "events", "api/processes", "api/requests", "api/audit")
+OPEN_TO_ALL = ("--host", "0.0.0.0")
+DANA = {"Authorization": "Bearer fake-demo-token-dana"}
+
+
+@pytest.fixture(scope="module")
+def bare_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Listens on every address and was not told to serve the page."""
+    path = tmp_path_factory.mktemp("bare") / "flowforge.db"
+    with serving(path, *OPEN_TO_ALL, "--allow-host", "flow.test", "--allow-host", "10.1.2.3") as (
+        url,
+        _,
+    ):
+        yield url
+
+
+@pytest.mark.parametrize("address", [*PAGE, "api/requests/REQ-0001"])
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "flow.test"])
+def test_a_port_that_others_reach_has_no_page_unless_the_operator_asks(
+    bare_url: str, address: str, host: str
+) -> None:
+    assert fetch(f"{bare_url}/{address}", headers={"Host": host})[0] == 404
+
+
+def test_a_port_without_the_page_still_serves_mcp_and_health(bare_url: str) -> None:
+    assert fetch(f"{bare_url}/health") == (200, {"status": "ok"})
+    assert post(bare_url, INITIALIZE)[0] == 401
+    assert post(bare_url, INITIALIZE, **DANA)[0] == 200
+
+
+@pytest.mark.parametrize("host", ["flow.test", "flow.test:8322", "Flow.Test", "10.1.2.3:8322"])
+def test_a_client_may_use_the_names_that_the_operator_allows(bare_url: str, host: str) -> None:
+    assert post(bare_url, INITIALIZE, **DANA, Host=host)[0] == 200
+    assert post(bare_url, INITIALIZE, **DANA, Host=host, Origin="http://flow.test")[0] == 200
+    assert fetch(f"{bare_url}/health", headers={"Host": host})[0] == 200
+
+
+@pytest.mark.parametrize("host", ["example.com", "sub.flow.test", "10.1.2.4", "flow.test.evil"])
+def test_any_other_name_is_refused(bare_url: str, host: str) -> None:
+    assert post(bare_url, INITIALIZE, **DANA, Host=host)[0] == 421
+    assert fetch(f"{bare_url}/health", headers={"Host": host})[0] == 400
+
+
+def test_the_operator_can_serve_the_page_to_everyone_who_reaches_the_port(path: Path) -> None:
+    with serving(path, *OPEN_TO_ALL, "--with-page", "--allow-host", "flow.test") as (url, _):
+        for host in ("127.0.0.1", "flow.test"):
+            for address in ("health", "api/processes"):
+                assert fetch(f"{url}/{address}", headers={"Host": host})[0] == 200
+
+
+def test_the_output_says_where_the_page_is_or_how_to_turn_it_on(path: Path) -> None:
+    def third_line(*options: str) -> str:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "flowforge", "serve-http", *options, "--port", "0"],
+            env=os.environ | {"FLOWFORGE_DB": str(path), "FLOWFORGE_TOKENS": TOKENS},
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert process.stdout is not None
+            return [process.stdout.readline() for _ in range(3)][-1]
+        finally:
+            process.kill()
+            process.wait()
+
+    assert third_line().startswith("Open http://127.0.0.1:")
+    assert third_line("--host", "localhost").startswith("Open http://localhost:")
+    assert third_line(*OPEN_TO_ALL, "--with-page").startswith("Open http://127.0.0.1:")
+    assert "--with-page" in third_line(*OPEN_TO_ALL)
+
+
 def test_the_page_and_its_stream_are_on_the_same_port(empty_url: str) -> None:
     with urllib.request.urlopen(empty_url, timeout=10) as answer:
         assert b"Flowforge" in answer.read()
@@ -355,3 +425,25 @@ async def test_it_stops_while_a_client_is_listening(path: Path) -> None:
                 process.terminate()
                 process.wait(timeout=8)
         assert process.poll() is not None
+
+
+@pytest.mark.parametrize(
+    ("options", "complaint"),
+    [
+        (("--host", "::1"), "IPv6 is not supported"),
+        (("--host", "[::]"), "IPv6 is not supported"),
+        (("--allow-host", "::1"), "IPv6 is not supported"),
+        (("--allow-host", "*"), "not a host name"),
+        (("--allow-host", "*.flow.test"), "not a host name"),
+        (("--allow-host", "http://flow.test"), "a host name without a port"),
+        (("--allow-host", "flow.test:8322"), "without a port"),
+        (("--allow-host", ""), "not a host name"),
+    ],
+)
+def test_an_address_that_would_not_work_is_refused(
+    tmp_path: Path, options: tuple[str, str], complaint: str
+) -> None:
+    result = flowforge(tmp_path, "serve-http", *options, FLOWFORGE_TOKENS=TOKENS)
+    assert result.returncode != 0
+    assert complaint in " ".join(result.stderr.split())
+    assert "Traceback" not in result.stderr

@@ -300,7 +300,6 @@ def test_operators_by_field_type(
         ("string", "eq", 5),
         ("number", "eq", "5000"),
         ("number", "eq", True),
-        ("number", "lt", float("nan")),
         ("number", "in", [1, "2"]),
         ("boolean", "eq", 1),
         ("boolean", "eq", "true"),

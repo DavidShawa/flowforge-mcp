@@ -27,6 +27,8 @@ MAX_CHOICES = 100  # options of a field, and values of an `in` condition
 MAX_TEXT_LENGTH = 100
 MAX_REPORTED = 100
 
+SUBMITTED = "submitted"  # validation context of a definition that is not stored yet
+
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr
 Text = Annotated[str, Field(max_length=MAX_TEXT_LENGTH)]
 Operand = (
@@ -94,7 +96,7 @@ class Condition(Model):
 
     @field_validator("value", mode="before")
     @classmethod
-    def _scalar_or_list_of_scalars(cls, value: Any) -> Any:
+    def _scalar_or_list_of_scalars(cls, value: Any, info: ValidationInfo) -> Any:
         # Without this, Pydantic reports one error per member of the union.
         items = value if isinstance(value, list) else [value]
         if not all(isinstance(item, bool | int | float | str) for item in items):
@@ -103,6 +105,10 @@ class Condition(Model):
             raise ValueError(f"at most {MAX_CHOICES} values, not {len(items)}")
         if any(isinstance(item, str) and len(item) > MAX_TEXT_LENGTH for item in items):
             raise ValueError(f"at most {MAX_TEXT_LENGTH} characters in a string")
+        # A draft from before this rule has to stay readable, or nobody could replace it.
+        endless = [item for item in items if isinstance(item, float) and not math.isfinite(item)]
+        if endless and info.context == SUBMITTED:
+            raise ValueError(f"numbers must be finite, and {endless[0]} is not")
         return value
 
     @field_validator("value")
@@ -202,6 +208,9 @@ class SequenceFlow(Model):
 
 
 class ProcessDefinition(Model):
+    # Otherwise JSON turns a number that is not finite into null, which cannot be read back.
+    model_config = ConfigDict(ser_json_inf_nan="constants")
+
     key: Text = Field(pattern=r"^[a-z][a-z0-9_]*$")
     name: Text = Field(min_length=1)
     form_fields: list[FormField] = Field(max_length=MAX_FORM_FIELDS)
@@ -247,7 +256,7 @@ class ValidatedDefinition:
 def parse_definition(raw: Mapping[str, Any]) -> ProcessDefinition:
     """Parse untrusted JSON. Raises INVALID_INPUT with `details.issues` of `{path, message}`."""
     try:
-        return ProcessDefinition.model_validate(raw)
+        return ProcessDefinition.model_validate(raw, context=SUBMITTED)
     except ValidationError as error:
         count = error.error_count()
         issues = [

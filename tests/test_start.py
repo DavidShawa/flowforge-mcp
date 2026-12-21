@@ -7,7 +7,11 @@ from typing import Any
 import pytest
 from office import PURCHASE, Office, purchase
 
+from flowforge.__main__ import find_principal
+from flowforge.core.directory import UserId
+from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
+from flowforge.usecases import resubmit_request, start_process_instance
 
 FORM = {"item": "Oscilloscope", "amount": 8000}
 
@@ -299,7 +303,7 @@ def test_a_start_that_failed_does_not_use_up_its_key(office: Office) -> None:
     assert start(office, "k1")["is_replay"] is False
 
 
-@pytest.mark.parametrize("key", ["", "  ", "x" * 201])
+@pytest.mark.parametrize("key", ["", "  ", "\u200b", "\u3164", " \u2060\t", "x" * 201])
 def test_a_key_that_protects_nothing_is_refused(office: Office, key: str) -> None:
     arguments = {"process_key": PURCHASE, "form": FORM, "idempotency_key": key}
     office.refused("dana", "start_process_instance", "INVALID_INPUT", **arguments)
@@ -315,3 +319,26 @@ def test_the_same_key_sent_twice_at_once_starts_one_request(office: Office) -> N
     assert sorted(view["is_replay"] for view in views) == [False, True, True, True]
     assert {view["instance_id"] for view in views} == {"REQ-0001"}
     assert len(office.pending("maya")) == 1
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+def test_a_number_in_a_form_is_finite_at_the_start_and_when_it_is_resubmitted(
+    office: Office, number: float
+) -> None:
+    office.buy(3000)
+    office.reject("maya", "Too expensive")
+    form = FORM | {"amount": number}
+    before = office.dump()
+    with office.store.write() as tx:
+        dana = find_principal(office.store, UserId("dana"))
+        for submit in (
+            lambda: start_process_instance(tx, dana, PURCHASE, form),
+            lambda: resubmit_request(tx, dana, "REQ-0001", form),
+        ):
+            with pytest.raises(DomainError) as caught:
+                submit()
+            assert caught.value.code == ErrorCode.INVALID_INPUT
+            assert caught.value.details == {
+                "issues": [{"path": "amount", "message": "Expected a finite number."}]
+            }
+    assert office.dump() == before

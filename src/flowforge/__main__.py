@@ -11,6 +11,7 @@ from flowforge.server import App, build_server
 from flowforge.store import Store, load_directory
 
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")  # what RFC 6750 allows in the header
+HOST_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -32,8 +33,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     http.add_argument(
         "--host",
         default="127.0.0.1",
-        help="the address to listen on, by default %(default)s. The page and REST need no token, "
-        "so with another address everyone who can reach it can read everything",
+        type=address,
+        help="the IPv4 address to listen on, by default %(default)s. On an address that other "
+        "machines can reach, only MCP and /health are served, unless you add --with-page",
+    )
+    http.add_argument(
+        "--with-page",
+        action="store_true",
+        help="serve the page and REST on any address. They need no login, so this shows all data "
+        "to anyone who can reach the port",
+    )
+    http.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        type=client_name,
+        metavar="NAME",
+        help="a host name or IPv4 address, without a port, that clients may use to reach this "
+        "server. Repeat it for more. localhost, 127.0.0.1 and --host always work",
     )
     watch = commands.add_parser("watch", help="show every change live on a local web page")
     watch.add_argument("--port", type=int, default=8321, help="the default is %(default)s")
@@ -59,7 +76,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             serve(store)
         case "serve-http":
             print(f"Serving {path}.")
-            serve_http(store, arguments.host, arguments.port)
+            serve_http(
+                store,
+                arguments.host,
+                arguments.port,
+                with_page=arguments.with_page,
+                client_names=arguments.allow_host,
+            )
 
 
 def serve(store: Store) -> None:
@@ -72,14 +95,32 @@ def serve(store: Store) -> None:
     build_server(App(store, principal, always_use_tokens=always_use_tokens)).run("stdio")
 
 
-def serve_http(store: Store, host: str, port: int) -> None:
+def address(text: str) -> str:
+    if ":" in text:
+        raise argparse.ArgumentTypeError(
+            f"'{text}' is not an IPv4 address or a host name without a port. IPv6 is not supported."
+        )
+    return text
+
+
+def client_name(text: str) -> str:
+    """Only plain names, because the page and MCP read a pattern in different ways."""
+    if not HOST_NAME.fullmatch(address(text)):
+        raise argparse.ArgumentTypeError(f"'{text}' is not a host name or an IPv4 address.")
+    return text
+
+
+def serve_http(
+    store: Store, host: str, port: int, *, with_page: bool, client_names: Sequence[str]
+) -> None:
     from flowforge import http  # the stdio servers start faster without it
 
     always_use_tokens = read_confirm()
     store.initialize()
     tokens = read_tokens(store)
     try:
-        http.serve(App(store, tokens, always_use_tokens=always_use_tokens), host, port)
+        app = App(store, tokens, always_use_tokens=always_use_tokens)
+        http.serve(app, host, port, with_page=with_page, client_names=client_names)
     except OSError as error:
         sys.exit(f"flowforge: {host} port {port} cannot be used: {error.strerror}.")
 

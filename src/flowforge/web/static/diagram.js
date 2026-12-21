@@ -172,7 +172,7 @@ export function standings(request, nodeId) {
     pending: asked(tasks.filter((task) => task.status === "pending")),
     rejected: tasks.filter((task) => task.status === "rejected").map((task) => task.acted_by),
     cancelled: asked(tasks.filter((task) => task.status === "cancelled")),
-    transfers: tasks.flatMap((task) => task.transfers.slice(-1)),
+    transfers: tasks.flatMap((task) => [...task.inherited_transfers, ...task.transfers].slice(-1)),
   };
 }
 

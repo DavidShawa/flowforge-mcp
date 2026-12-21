@@ -343,9 +343,11 @@ def test_only_a_candidate_approves_and_only_once(store: Store, path: Path) -> No
     [finance_task] = inbox(store, "fiona")
     before = dump(path)
 
-    for user in ("evan", "maya", "alice", "dana"):  # outsider, earlier approver, admin, applicant
+    for user in ("maya", "alice", "dana"):  # earlier approver, admin, applicant
         error = refused(store, user, approve_request, finance_task)
         assert error.code == ErrorCode.NOT_ASSIGNEE
+    # An outsider does not learn that the task exists.
+    assert refused(store, "evan", approve_request, finance_task).code == ErrorCode.NOT_FOUND
     assert refused(store, "fiona", approve_request, "REQ-0001-T99").code == ErrorCode.NOT_FOUND
     assert dump(path) == before
 

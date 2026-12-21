@@ -743,12 +743,17 @@ def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
         select(tasks.c.instance_id).where(tasks.c.id == task_id)
     )
     if instance_id is None:
-        message = f"No task with id '{task_id}'. "
-        if REQUEST_ID.fullmatch(task_id):  # says nothing about whether that request exists
-            message += "That is the form of a request id. "
-        message += "list_pending_approvals has the task ids."
-        raise DomainError(ErrorCode.NOT_FOUND, message)
+        raise no_task(task_id)
     return instance_id
+
+
+def no_task(task_id: str) -> DomainError:
+    """Also for a task that the caller may not see, so it must not depend on what is stored."""
+    message = f"No task with id '{task_id}'. "
+    if REQUEST_ID.fullmatch(task_id):
+        message += "That is the form of a request id. "
+    message += "list_pending_approvals has the task ids."
+    return DomainError(ErrorCode.NOT_FOUND, message)
 
 
 def _has_task(*where: ColumnElement[bool]) -> ColumnElement[bool]:

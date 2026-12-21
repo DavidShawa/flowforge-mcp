@@ -41,7 +41,7 @@ class Department:
 
 @dataclass(frozen=True)
 class Directory:
-    """In-memory snapshot of the organisation, loaded once per tool call."""
+    """In-memory snapshot of the organisation. Whoever needs one loads it in their transaction."""
 
     users: Mapping[UserId, User]
     departments: Mapping[DepartmentId, Department]

@@ -33,7 +33,8 @@ class AuditLog(BaseModel):
     total: int  # with those that the limit left out
 
 
-def create_api(store: Store) -> APIRouter:
+def create_health(store: Store) -> APIRouter:
+    """Apart from the rest, because it shows no data."""
     api = APIRouter()
 
     @api.get("/health")
@@ -41,6 +42,12 @@ def create_api(store: Store) -> APIRouter:
         with store.read() as tx:
             load_directory(tx)
         return Health(status="ok")
+
+    return api
+
+
+def create_api(store: Store) -> APIRouter:
+    api = APIRouter()
 
     @api.get("/api/processes")
     def processes() -> list[ProcessBoard]:

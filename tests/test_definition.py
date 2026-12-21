@@ -252,3 +252,18 @@ def test_completion_is_any_or_all() -> None:
 def test_every_number_in_the_examples_has_to_be_above_zero(key: str) -> None:
     numbers = [f for f in parse_definition(load_example(key)).form_fields if f.type == "number"]
     assert numbers and all(field.min is not None and field.min > 0 for field in numbers)
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(("op", "wrap"), [("gt", False), ("in", True)])
+def test_a_condition_compares_with_finite_numbers_only(op: str, wrap: bool, number: float) -> None:
+    raw = load_example("purchase_approval")
+    value = [5000, number] if wrap else number
+    raw["flows"][2]["condition"] = {"field": "amount", "op": op, "value": value}
+    with pytest.raises(DomainError) as caught:
+        parse_definition(raw)
+    assert caught.value.code == ErrorCode.INVALID_INPUT
+    assert caught.value.details is not None
+    [issue] = caught.value.details["issues"]
+    assert issue["path"] == ["flows", 2, "condition", "value"]
+    assert "finite" in issue["message"]

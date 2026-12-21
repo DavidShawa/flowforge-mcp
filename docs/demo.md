@@ -82,7 +82,11 @@ Expected: the summary says that the request then waits for the finance review, a
 
 > As the IT user, approve the finance task on `REQ-0001`.
 
-Expected: `NOT_ASSIGNEE`, without a confirmation request.
+Expected: `NOT_FOUND`, without a confirmation request. Ines Costa has no part in this request, so the server does not say that the task exists.
+
+> As the employee, approve it.
+
+Expected: `NOT_ASSIGNEE`. Dana Lee can see the request, but its applicant cannot decide on it.
 
 > As finance, approve it.
 
@@ -250,7 +254,7 @@ Expected: `PERMISSION_DENIED`. Only an admin can read it without naming a reques
 
 > As the admin, show me every call that was denied.
 
-Expected: the refused calls of the whole demo, starting with the newest.
+Expected: the calls that were refused because of who made them, starting with the newest. The attempt by Ines Costa in step 6 is not one of them. It was answered with `NOT_FOUND`, so its outcome is `failed`.
 
 ## Connect over HTTP instead
 

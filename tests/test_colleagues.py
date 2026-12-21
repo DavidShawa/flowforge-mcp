@@ -29,6 +29,11 @@ def transfer(office: Office, giver: str, receiver: str, **arguments: Any) -> Any
     return office.ok(giver, "transfer_task", task_id=task_id, to_user_id=receiver, **arguments)
 
 
+def resubmit(office: Office, amount: float = 6000) -> Any:
+    form = {"item": "Oscilloscope", "amount": amount}
+    return office.ok("dana", "resubmit_request", instance_id="REQ-0001", form=form)
+
+
 def current(view: Any) -> Any:
     [step] = view["current_nodes"]
     return step
@@ -136,7 +141,7 @@ def test_only_a_current_assignee_transfers_a_task_and_only_while_it_is_pending(
     office.buy()
     task_id = office.task("maya")
     arguments = {"task_id": task_id, "to_user_id": "evan"}
-    for user in ("dana", "alice", "fiona"):  # the applicant, an admin and a later approver
+    for user in ("dana", "alice"):  # the applicant and an admin
         office.refused(user, "transfer_task", "NOT_ASSIGNEE", **arguments)
     unknown = {"task_id": "REQ-0001-T99", "to_user_id": "evan"}
     office.refused("maya", "transfer_task", "NOT_FOUND", **unknown)
@@ -187,6 +192,76 @@ def test_a_confirmation_from_before_a_transfer_does_not_count(office: Office) ->
     transfer(office, "maya", "marcus")
     arguments = {"task_id": task_id, "confirmation_token": token}
     office.refused("maya", "approve_request", "NOT_ASSIGNEE", tokens=True, **arguments)
+
+
+TASK_TOOLS: list[tuple[str, dict[str, str]]] = [
+    ("approve_request", {}),
+    ("reject_request", {"comment": "No"}),
+    ("transfer_task", {"to_user_id": "evan"}),
+    ("get_comment_context", {}),
+]
+
+
+@pytest.mark.parametrize(("tool", "more"), TASK_TOOLS)
+@pytest.mark.parametrize("tokens", [False, True])
+def test_an_outsider_cannot_tell_a_task_from_one_that_does_not_exist(
+    office: Office, tool: str, more: dict[str, str], tokens: bool
+) -> None:
+    office.buy()
+    held = office.task("maya")
+
+    def answer(user: str, task_id: str) -> Any:
+        return office.refused(user, tool, "NOT_FOUND", tokens=tokens, task_id=task_id, **more)
+
+    for user in ("evan", "fiona"):  # an employee, and someone who may have to approve later
+        hidden, missing = answer(user, held), answer(user, "REQ-0001-T99")
+        assert hidden["message"] == missing["message"].replace("REQ-0001-T99", held)
+        assert hidden["details"] == missing["details"]
+
+    office.approve("maya")  # a task that is over is as hidden as a pending one
+    assert answer("evan", held) == {
+        "code": "NOT_FOUND",
+        "message": missing["message"].replace("REQ-0001-T99", held),
+        "details": None,
+    }
+
+
+@pytest.mark.parametrize(("tool", "more"), TASK_TOOLS)
+def test_whoever_sees_the_request_is_told_that_the_task_is_not_theirs(
+    office: Office, tool: str, more: dict[str, str]
+) -> None:
+    office.buy()
+    task_id = office.task("maya")
+    transfer(office, "maya", "marcus")
+    for user in ("dana", "maya", "alice"):  # the applicant, a former holder and an admin
+        office.refused(user, tool, "NOT_ASSIGNEE", task_id=task_id, **more)
+
+
+# Each looks empty: a zero-width space, a Hangul filler, a word joiner and a soft hyphen.
+LOOKS_EMPTY = ["\u200b", "\u3164", " \u2060\t\u00ad\n", "\ufe0f\u200d"]
+
+
+@pytest.mark.parametrize("comment", LOOKS_EMPTY)
+def test_a_comment_that_shows_nothing_is_no_comment(office: Office, comment: str) -> None:
+    office.buy(3000)
+    task_id = office.task("maya")
+    error = office.refused(
+        "maya", "reject_request", "INVALID_INPUT", task_id=task_id, comment=comment
+    )
+    assert "needs a comment" in error["message"]
+
+    assert transfer(office, "maya", "marcus", comment=comment)["comment"] is None
+    [item] = office.pending("marcus")
+    assert item["transferred_to_you_by"]["comment"] is None
+    [task] = office.approve("marcus", comment=comment)["tasks"]
+    assert task["comment"] is None
+
+
+def test_a_comment_keeps_the_invisible_characters_between_visible_ones(office: Office) -> None:
+    office.buy(3000)
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"  # one emoji, joined by U+200D
+    [task] = office.approve("maya", comment=f" {family} ")["tasks"]
+    assert task["comment"] == family
 
 
 # --- Remind ---
@@ -338,7 +413,92 @@ def test_a_decision_on_an_older_version_is_a_precedent_too(office: Office) -> No
 def test_only_an_assignee_of_a_pending_task_gets_help_with_a_comment(office: Office) -> None:
     office.buy()
     task_id = office.task("maya")
-    for user in ("dana", "alice", "evan"):
+    for user in ("dana", "alice"):
         office.refused(user, "get_comment_context", "NOT_ASSIGNEE", task_id=task_id)
     office.approve("maya")
     office.refused("maya", "get_comment_context", "INVALID_STATE", task_id=task_id)
+
+
+def notes(office: Office, user: str) -> list[tuple[int, str, str]]:
+    """The round, the writer and the text of every transfer note that this approver gets to read."""
+    context = office.ok(user, "get_comment_context", task_id=office.task(user))
+    return [
+        (one["round"], one["written_by"], one["comment"])
+        for one in context["earlier_comments"]
+        if one["written_when"] == "transferring"
+    ]
+
+
+def test_a_transfer_note_that_is_repeated_is_not_lost(office: Office) -> None:
+    office.buy(3000)
+    transfer(office, "maya", "marcus", comment="Please cover")
+    transfer(office, "marcus", "maya", comment="Back to you")
+    transfer(office, "maya", "marcus", comment="Please cover")
+    assert notes(office, "marcus") == [
+        (1, "maya", "Please cover"),
+        (1, "marcus", "Back to you"),
+        (1, "maya", "Please cover"),
+    ]
+
+
+def test_a_note_is_repeated_in_a_later_round_and_inherited_ones_are_not(office: Office) -> None:
+    office.buy(3000)
+    transfer(office, "maya", "marcus", comment="Please cover")
+    office.reject("marcus", "Which model?")
+    resubmit(office, 3000)
+    assert notes(office, "marcus") == [(1, "maya", "Please cover")]
+
+    transfer(office, "marcus", "maya", comment="Back to you")
+    transfer(office, "maya", "marcus", comment="Please cover")
+    office.reject("marcus", "Which model?")
+    resubmit(office, 3000)
+    assert notes(office, "marcus") == [
+        (1, "maya", "Please cover"),
+        (2, "marcus", "Back to you"),
+        (2, "maya", "Please cover"),
+    ]
+    first, second, third = office.show("dana")["tasks"]
+    please = {"from_user_id": "maya", "to_user_id": "marcus", "comment": "Please cover"}
+    back = {"from_user_id": "marcus", "to_user_id": "maya", "comment": "Back to you"}
+    assert (first["inherited_transfers"], first["transfers"]) == ([], [please])
+    assert (second["inherited_transfers"], second["transfers"]) == ([please], [back, please])
+    assert (third["inherited_transfers"], third["transfers"]) == ([please, back, please], [])
+
+
+def test_each_task_of_a_step_for_everyone_inherits_only_its_own_transfers(
+    countersigned: Office,
+) -> None:
+    transfer(countersigned, "frank", "ines", comment="Please cover")
+    countersigned.reject("fiona", "Too expensive")
+    resubmit(countersigned)
+    # The two tasks swap their holders, with notes that were used before.
+    transfer(countersigned, "ines", "ivan", comment="Please cover")
+    transfer(countersigned, "fiona", "ines", comment="Please cover")
+    transfer(countersigned, "ines", "fiona", comment="Please cover")
+    transfer(countersigned, "fiona", "ines", comment="Please cover")
+
+    tasks = [t for t in countersigned.show("dana")["tasks"] if t["round"] == 2]
+    moves = [
+        [[(t["from_user_id"], t["to_user_id"]) for t in task[kind]] for task in tasks]
+        for kind in ("inherited_transfers", "transfers")
+    ]
+    assert moves == [
+        [[], [("frank", "ines")]],
+        [[("fiona", "ines"), ("ines", "fiona"), ("fiona", "ines")], [("ines", "ivan")]],
+    ]
+    assert notes(countersigned, "ivan") == [
+        (1, "frank", "Please cover"),
+        *[(2, writer, "Please cover") for writer in ("fiona", "ines", "fiona", "ines")],
+    ]
+
+
+def test_a_task_that_is_new_in_a_later_round_inherits_nothing(office: Office) -> None:
+    office.buy()
+    transfer(office, "maya", "marcus", comment="Please cover")
+    office.reject("marcus", "Which model?")
+    resubmit(office)
+    office.approve("marcus")
+    transfer(office, "frank", "ines", comment="Please cover")
+    task = office.show("dana")["tasks"][-1]
+    assert (task["round"], task["inherited_transfers"]) == (2, [])
+    assert [one["from_user_id"] for one in task["transfers"]] == ["frank"]

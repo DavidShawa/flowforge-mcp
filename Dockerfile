@@ -17,4 +17,6 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 FLOWFORGE_DB=/data/flowforge.db
 USER flowforge
 EXPOSE 8322
-CMD ["flowforge", "serve-http", "--host", "0.0.0.0", "--port", "8322"]
+# --with-page shows all data to anyone who can reach the port. docker-compose.yml publishes it on
+# 127.0.0.1 only. With docker run, write -p 127.0.0.1:8322:8322 and not -p 8322:8322.
+CMD ["flowforge", "serve-http", "--host", "0.0.0.0", "--with-page", "--port", "8322"]

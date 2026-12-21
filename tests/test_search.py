@@ -183,14 +183,16 @@ def test_the_rows_of_a_request_are_for_those_who_may_see_it(busy: Office) -> Non
 
 def test_the_rows_of_a_request_tell_its_story_and_nothing_about_others(busy: Office) -> None:
     task_id = busy.task("frank")
-    busy.refused("ines", "approve_request", "NOT_ASSIGNEE", task_id=task_id)
+    busy.refused("maya", "approve_request", "NOT_ASSIGNEE", task_id=task_id)
+    busy.refused("ines", "approve_request", "NOT_FOUND", task_id=task_id)
     busy.approve("frank", comment="Within budget")
 
     view = busy.ok("dana", "get_audit_log", instance_id="REQ-0001")
     rows = [(r["actor_id"], r["tool"], r["outcome"], r["error_code"]) for r in view["rows"]]
     assert rows == [
         ("frank", "approve_request", "ok", None),
-        ("ines", "approve_request", "denied", "NOT_ASSIGNEE"),
+        ("ines", "approve_request", "failed", "NOT_FOUND"),
+        ("maya", "approve_request", "denied", "NOT_ASSIGNEE"),
         ("maya", "approve_request", "ok", None),
         ("dana", "start_process_instance", "ok", None),
     ]
@@ -199,7 +201,7 @@ def test_the_rows_of_a_request_tell_its_story_and_nothing_about_others(busy: Off
     assert newest["detail"]["comment"] == "Within budget"
     assert newest["at"].startswith("2026-12-21T12:")
     assert view["rows"][1]["target_id"] == task_id
-    assert (view["total_matches"], view["note"]) == (4, None)
+    assert (view["total_matches"], view["note"]) == (5, None)
 
 
 def test_an_id_that_begins_like_another_does_not_bring_its_rows(office: Office) -> None:

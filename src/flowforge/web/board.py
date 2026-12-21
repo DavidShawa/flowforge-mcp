@@ -20,7 +20,7 @@ from flowforge.core.definition import (
     UserTask,
 )
 from flowforge.core.directory import Directory
-from flowforge.core.engine import InstanceId, rejected_task
+from flowforge.core.engine import InstanceId, handovers_of, rejected_task
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
@@ -42,7 +42,7 @@ from flowforge.usecases import (
     TransferView,
     literal,
     reminders_of,
-    transfers_of,
+    transfer_views,
 )
 from flowforge.web.layout import Place, layout
 
@@ -107,7 +107,8 @@ class TaskBoard(BaseModel):
     acted_by: str | None
     comment: str | None
     cancelled_by: str | None  # the task whose rejection cancelled this one
-    transfers: list[TransferView]  # oldest first, with those of the task it replaces
+    transfers: list[TransferView]  # of this task itself, oldest first
+    inherited_transfers: list[TransferView]  # of the tasks it replaces, from earlier rounds
 
 
 class RequestBoard(BaseModel):
@@ -311,7 +312,8 @@ def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> 
                 acted_by=task.acted_by,
                 comment=task.comment,
                 cancelled_by=task.cancelled_by,
-                transfers=transfers_of(task),
+                transfers=transfer_views(handovers_of(state, task).own),
+                inherited_transfers=transfer_views(handovers_of(state, task).inherited),
             )
             for task in state.tasks
         ],
