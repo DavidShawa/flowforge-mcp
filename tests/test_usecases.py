@@ -266,7 +266,7 @@ def test_a_mistake_is_saved_reported_refused_fixed_and_published(store: Store) -
     assert (issue.code, issue.element_id) == ("UNKNOWN_FIELD", "to_finance")
     assert call(store, "alice", validate_process, "purchase_approval") == saved
     stored = call(store, "alice", get_process, "purchase_approval").draft
-    assert "Finance review (approver: role finance) [total > 5000]" in stored.outline[2]
+    assert '"Finance review" (approver: role "finance") [if "total" > 5000]' in stored.outline[2]
 
     error = refused(store, "alice", publish_process, "purchase_approval")
     assert error.code == ErrorCode.VALIDATION_FAILED
@@ -458,7 +458,7 @@ def test_a_preview_returns_what_the_real_run_returns_and_changes_nothing(
     check("frank", approve_request, manager_step.instance.tasks[1].task_id)
 
 
-def test_the_publish_view_shows_a_change_the_outline_does_not(store: Store) -> None:
+def test_the_publish_view_is_the_same_for_the_same_definition(store: Store) -> None:
     call(store, "alice", create_process, purchase())
     before = preview(store, "alice", publish_process, "purchase_approval")
 
@@ -467,6 +467,7 @@ def test_the_publish_view_shows_a_change_the_outline_does_not(store: Store) -> N
     call(store, "alice", update_process_draft, "purchase_approval", relaxed)
     after = preview(store, "alice", publish_process, "purchase_approval")
     assert after.outline == before.outline
+    assert after.form != before.form
     assert after.definition_sha256 != before.definition_sha256
 
     # The same definition with its JSON keys in another order is the same definition.
@@ -475,20 +476,86 @@ def test_the_publish_view_shows_a_change_the_outline_does_not(store: Store) -> N
     assert preview(store, "alice", publish_process, "purchase_approval") == before
 
 
+def test_the_publish_view_lists_what_changed_since_the_version_it_replaces(store: Store) -> None:
+    call(store, "alice", create_process, purchase())
+    first = call(store, "alice", publish_process, "purchase_approval")
+    assert (first.removed, first.added) == ([], [])
+
+    call(store, "alice", create_draft_from_published, "purchase_approval")
+    same = preview(store, "alice", publish_process, "purchase_approval")
+    assert (same.removed, same.added) == ([], [])
+
+    changed = purchase(10_000) | {"name": "Purchases"}
+    changed["form_fields"][0]["required"] = False
+    changed["form_fields"].append({"name": "size", "type": "enum", "options": ["S", "L"]})
+    call(store, "alice", update_process_draft, "purchase_approval", changed)
+    view = preview(store, "alice", publish_process, "purchase_approval")
+    to_finance = 'choice "Amount above 5,000 USD?" -> approval "Finance review"'
+    assert view.removed == [
+        'process "Purchase Approval"',
+        'field "item": string, required',
+        f'{to_finance} (approver: role "finance") [if "amount" > 5000]',
+    ]
+    assert view.added == [
+        'process "Purchases"',
+        'field "item": string, optional',
+        'field "size": enum, required, one of "S", "L"',
+        f'{to_finance} (approver: role "finance") [if "amount" > 10000]',
+    ]
+
+
 # --- Outline ---
 
 
 def test_the_outline_shows_every_flow_condition_and_approver(store: Store) -> None:
     call(store, "alice", create_process, purchase())
     view = call(store, "alice", publish_process, "purchase_approval")
+    manager = 'approval "Department manager approval"'
+    check = 'choice "Amount above 5,000 USD?"'
+    finance = 'approval "Finance review"'
+    office = 'notification "Notify office administration"'
     assert view.outline == [
-        "Request submitted -> Department manager approval (approver: applicant's manager)",
-        "Department manager approval -> Amount above 5,000 USD?",
-        "Amount above 5,000 USD? -> Finance review (approver: role finance) [amount > 5000]",
-        "Amount above 5,000 USD? -> Notify office administration (notifies: user olivia) [default]",
-        "Finance review -> Notify office administration (notifies: user olivia)",
-        "Notify office administration -> Approved",
+        f'start "Request submitted" -> {manager} (approver: applicant\'s manager)',
+        f"{manager} -> {check}",
+        f'{check} -> {finance} (approver: role "finance") [if "amount" > 5000]',
+        f'{check} -> {office} (notifies: user "olivia") [default]',
+        f'{finance} -> {office} (notifies: user "olivia")',
+        f'{office} -> end "Approved"',
     ]
+    assert view.form == [
+        'field "item": string, required',
+        'field "amount": number, required',
+        'field "justification": string, optional',
+    ]
+
+
+def test_the_outline_shows_parallel_branches_as_parallel(store: Store) -> None:
+    call(store, "alice", create_process, load_example("equipment_request"))
+    draft = call(store, "alice", get_process, "equipment_request").draft
+    fork, join = 'fork "Review in parallel"', 'join "Both reviews done"'
+    assert draft.outline == [
+        f'start "Request submitted" -> {fork}',
+        f'{fork} -> approval "IT review" (approver: role "it") [in parallel]',
+        f'{fork} -> approval "Finance review" (approver: role "finance") [in parallel]',
+        f'approval "IT review" -> {join} (waits for all branches)',
+        f'approval "Finance review" -> {join} (waits for all branches)',
+        f'{join} -> end "Approved"',
+    ]
+
+
+def test_the_outline_numbers_conditions_because_the_first_that_holds_wins(store: Store) -> None:
+    raw = purchase()
+    condition = {"field": "amount", "op": "gt", "value": 1000}
+    flow = {"id": "middle", "source": "amount_check", "target": "finance_review"}
+    raw["flows"].append(flow | {"condition": condition})
+    call(store, "alice", create_process, raw)
+
+    outline = call(store, "alice", get_process, "purchase_approval").draft.outline
+
+    assert outline[1].endswith("(takes the first condition that holds)")
+    assert outline[2].endswith('[condition 1: "amount" > 5000]')
+    assert outline[3].endswith("[default]")
+    assert outline[-1].endswith('[condition 2: "amount" > 1000]')
 
 
 def test_the_outline_of_a_broken_draft_hides_nothing(store: Store) -> None:
@@ -499,11 +566,33 @@ def test_the_outline_of_a_broken_draft_hides_nothing(store: Store) -> None:
 
     call(store, "alice", create_process, broken)
 
+    first, second = 'approval "Review" (id "first")', 'approval "Review" (id "second")'
     assert call(store, "alice", get_process, "broken").draft.outline == [
-        "Start -> Review #first (approver: role it)",
-        "Review #first -> Review #second (approver: role it)",
-        "Review #second -> missing node 'nowhere' [size in [\"5000\", 5000]]",
+        f'start "Start" -> {first} (approver: role "it")',
+        f'{first} -> {second} (approver: role "it")',
+        f'{second} -> missing node "nowhere" [if "size" in ["5000", 5000]]',
     ]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ('Say "yes"', r'"Say \"yes\""'),
+        ("A\nB", r'"A\nB"'),
+        (r"A\nB", r'"A\\nB"'),
+        ("A\u202eB", r'"A\u202eB"'),  # reverses the text after it
+        ("A\u200bB", r'"A\u200bB"'),  # has no width
+        ("A\u3164B", r'"A\u3164B"'),  # a letter that looks like a space
+        ("A\ufe0fB", r'"A\ufe0fB"'),  # a variation selector, which shows nothing
+        ("Prüfung 审批", '"Prüfung 审批"'),
+    ],
+)
+def test_the_outline_escapes_what_a_reader_cannot_see(store: Store, name: str, shown: str) -> None:
+    step = {"type": "userTask", "id": "a", "name": name}
+    rule = {"assignee": {"kind": "applicant_manager"}}
+    call(store, "alice", create_process, straight("named", step | rule))
+    outline = call(store, "alice", get_process, "named").draft.outline
+    assert outline[1] == f'approval {shown} -> end "End"'
 
 
 # --- Schema ---

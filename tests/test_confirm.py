@@ -1,7 +1,8 @@
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -188,9 +189,9 @@ async def test_anything_but_a_clear_yes_changes_nothing(
 
 
 def relax_the_draft(store: Store) -> None:
-    """Changes the definition in a way that the outline does not show."""
+    """Makes `item` optional, which no condition reads, so the draft stays valid."""
     definition = load_example("purchase_approval")
-    definition["form_fields"][1]["required"] = False
+    definition["form_fields"][0]["required"] = False
     do(store, "alice", usecases.update_process_draft, "purchase_approval", definition)
 
 
@@ -218,9 +219,9 @@ async def test_a_change_while_the_user_thinks_asks_again_in_auto_mode(
 
     await call(store, "alice", "publish_process", arguments, person, mode="auto")
 
-    first, second = (question.splitlines() for question in person.questions)
-    assert first[:-1] == second[:-1]
-    assert first[-1] != second[-1]
+    first, second = person.questions
+    assert 'field "item": string, required' in first
+    assert 'field "item": string, optional' in second
     assert published_version(store) == version
     assert len(audit(store)) == 1
 
@@ -465,14 +466,14 @@ async def test_an_approval_summary_has_what_the_approver_needs(store: Store) -> 
     arguments = {"task_id": request(store), "comment": "Needed for the lab"}
 
     assert await summary_of(store, "maya", "approve_request", arguments) == [
-        "Approve Department manager approval for request REQ-0001?",
-        "Process: Purchase Approval, version 1",
+        'Approve "Department manager approval" for request REQ-0001?',
+        'Process: "Purchase Approval", version 1',
         "Applicant: Dana Lee",
-        "After this approval: waits for Finance review (Fiona Walsh or Frank Osei)",
+        'After this approval: waits for "Finance review" (Fiona Walsh or Frank Osei)',
         'Comment: "Needed for the lab"',
         "Form:",
-        '  item: "Oscilloscope"',
-        "  amount: 8000",
+        '  "item": "Oscilloscope"',
+        '  "amount": 8000',
     ]
 
 
@@ -486,37 +487,207 @@ async def test_an_approval_summary_says_when_the_request_is_complete(store: Stor
     assert "Comment: none" in lines
 
 
-async def test_a_publish_summary_names_both_versions_and_the_steps(store: Store) -> None:
-    arguments = {"process_key": "purchase_approval"}
+async def test_a_publish_summary_describes_the_whole_process(store: Store) -> None:
     do(store, "alice", usecases.create_process, load_example("purchase_approval"))
-    lines = await summary_of(store, "alice", "publish_process", arguments)
-    assert lines[:2] == [
-        "Publish version 1 of Purchase Approval (purchase_approval)?",
+    lines = await summary_of(
+        store, "alice", "publish_process", {"process_key": "purchase_approval"}
+    )
+    draft = do(store, "alice", usecases.get_process, "purchase_approval").draft
+    assert lines == [
+        'Publish version 1 of "Purchase Approval" (purchase_approval)?',
+        "A published version cannot be changed.",
         "This is the first published version.",
+        "Form:",
+        '  field "item": string, required',
+        '  field "amount": number, required',
+        '  field "justification": string, optional',
+        "Steps:",
+        *(f"  {line}" for line in draft.outline),
     ]
 
-    do(store, "alice", usecases.publish_process, "purchase_approval")
+
+async def test_a_publish_summary_says_what_changes_when_a_version_is_replaced(
+    store: Store,
+) -> None:
+    publish(store)
     do(store, "alice", usecases.create_draft_from_published, "purchase_approval")
+    arguments = {"process_key": "purchase_approval"}
+    same = "The name, the form and the steps are the same as in version 1."
+    assert same in await summary_of(store, "alice", "publish_process", arguments)
+
+    relax_the_draft(store)
     lines = await summary_of(store, "alice", "publish_process", arguments)
-    assert lines[0] == "Publish version 2 of Purchase Approval (purchase_approval)?"
-    assert "replaces version 1" in lines[1]
-    assert lines[2] == "Steps:"
-    assert (
-        "  Amount above 5,000 USD? -> Finance review (approver: role finance) [amount > 5000]"
-        in (lines)
-    )
+    assert lines[:7] == [
+        'Publish version 2 of "Purchase Approval" (purchase_approval)?',
+        "A published version cannot be changed.",
+        "It replaces version 1 for new requests. "
+        "Requests that are already running keep their version.",
+        "Changes from version 1:",
+        '  - field "item": string, required',
+        '  + field "item": string, optional',
+        "Form:",
+    ]
+
+
+def variants() -> dict[str, dict[str, Any]]:
+    """Valid definitions with the same key. Each has one property that `base` does not have."""
+    big = {"field": "amount", "op": "gt", "value": 5000}
+    small = {"field": "amount", "op": "gt", "value": 1000}
+
+    def review(node_id: str, name: str, **rule: str) -> dict[str, Any]:
+        assignee = rule or {"kind": "role", "role": "it"}
+        return {"type": "userTask", "id": node_id, "name": name, "assignee": assignee}
+
+    def flow(source: str, target: str, **more: Any) -> dict[str, Any]:
+        return {"id": f"{source}_{target}", "source": source, "target": target} | more
+
+    def define() -> dict[str, Any]:
+        return {
+            "key": "subject",
+            "name": "Subject",
+            "form_fields": [
+                {"name": "item", "type": "string"},
+                {"name": "amount", "type": "number"},
+                {"name": "size", "type": "enum", "options": ["S", "L"]},
+            ],
+            "nodes": [
+                {"type": "startEvent", "id": "start", "name": "Start"},
+                {
+                    "type": "exclusiveGateway",
+                    "id": "check",
+                    "name": "Check",
+                    "default_flow": "check_c",
+                },
+                review("a", "A"),
+                review("b", "B"),
+                review("c", "C"),
+                {
+                    "type": "sendTask",
+                    "id": "tell",
+                    "name": "Tell",
+                    "recipients": {"kind": "user", "user_id": "olivia"},
+                },
+                {"type": "endEvent", "id": "end", "name": "End"},
+            ],
+            "flows": [
+                flow("start", "check"),
+                flow("check", "a", condition=big),
+                flow("check", "b", condition=small),
+                flow("check", "c"),
+                flow("a", "tell"),
+                flow("b", "tell"),
+                flow("c", "tell"),
+                flow("tell", "end"),
+            ],
+        }
+
+    made = {"base": define()}
+
+    def vary(label: str) -> dict[str, Any]:
+        made[label] = define()
+        return made[label]
+
+    vary("process name")["name"] = "Other"
+    vary("field name")["form_fields"][0]["name"] = "thing"
+    vary("field type")["form_fields"][0]["type"] = "date"
+    vary("required")["form_fields"][0]["required"] = False
+    vary("options")["form_fields"][2]["options"] = ["S", "XL"]
+    vary("one odd option")["form_fields"][2]["options"] = ['S", "L']
+    vary("extra field")["form_fields"].append({"name": "more", "type": "boolean"})
+    nodes = {
+        "role": {"kind": "role", "role": "finance"},
+        "user": {"kind": "user", "user_id": "ines"},
+        "manager": {"kind": "applicant_manager"},
+    }
+    for label, rule in nodes.items():
+        vary(f"approver {label}")["nodes"][2]["assignee"] = rule
+    vary("recipient")["nodes"][5]["recipients"]["user_id"] = "marcus"
+    vary("node type")["nodes"][2] = {
+        "type": "sendTask",
+        "id": "a",
+        "name": "A",
+        "recipients": {"kind": "role", "role": "it"},
+    }
+    for op in ("gte", "lt", "eq"):
+        vary(f"operator {op}")["flows"][1]["condition"] = big | {"op": op}
+    vary("value")["flows"][1]["condition"] = big | {"value": 5001}
+    vary("condition field")["flows"][1]["condition"] = {"field": "size", "op": "eq", "value": "S"}
+    vary("condition list")["flows"][1]["condition"] = {"field": "size", "op": "in", "value": ["S"]}
+    vary("target")["flows"][4]["target"] = "end"
+
+    flows = vary("order of the conditions")["flows"]
+    flows[1], flows[2] = flows[2], flows[1]
+    other_default = vary("default flow")
+    other_default["nodes"][1]["default_flow"] = "check_a"
+    del other_default["flows"][1]["condition"]
+    other_default["flows"][3]["condition"] = big
+
+    parallel = vary("parallel")
+    parallel["nodes"][1] = {"type": "parallelGateway", "id": "check", "name": "Check"}
+    for index in (1, 2):
+        del parallel["flows"][index]["condition"]
+    parallel["nodes"].append({"type": "parallelGateway", "id": "join", "name": "Join"})
+    for index in (4, 5, 6):
+        parallel["flows"][index]["target"] = "join"
+    parallel["flows"].append(flow("join", "tell"))
+
+    names = {
+        "names like an id": ("Review #b", "Review"),
+        "names like an id, swapped": ("Review", "Review #b"),
+        "names like a quoted id": ('Review" (id "b', "Review"),
+        "the same name": ("Review", "Review"),
+        "newline": ("Review\n", "B"),
+        "literal newline": (r"Review\n", "B"),
+        "looks like an approver": ('A" (approver: role "finance")', "B"),
+        "invisible": ("A\u200b", "B"),
+        "literal invisible": (r"A\u200b", "B"),
+    }
+    for label, (first, second) in names.items():
+        named = vary(label)
+        named["nodes"][2]["name"], named["nodes"][3]["name"] = first, second
+    return made
+
+
+async def test_definitions_that_differ_have_different_summaries(store: Store) -> None:
+    made = variants()
+    base = made["base"]
+    arguments = {"process_key": "subject"}
+
+    async def summaries() -> dict[str, list[str]]:
+        shown = {}
+        for label, definition in made.items():
+            draft = do(store, "alice", usecases.update_process_draft, "subject", definition)
+            assert draft.validation.valid, (label, draft.validation.issues)
+            shown[label] = await summary_of(store, "alice", "publish_process", arguments)
+        return shown
+
+    def assert_all_different(shown: Iterable[list[str]]) -> None:
+        by_text: dict[str, int] = Counter("\n".join(lines) for lines in shown)
+        assert [text for text, count in by_text.items() if count > 1] == []
+
+    do(store, "alice", usecases.create_process, base)
+    assert_all_different((await summaries()).values())
+
+    do(store, "alice", usecases.update_process_draft, "subject", base)
+    do(store, "alice", usecases.publish_process, "subject")
+    do(store, "alice", usecases.create_draft_from_published, "subject")
+    replacing = await summaries()
+    changes = {label: lines[3 : lines.index("Form:")] for label, lines in replacing.items()}
+    assert_all_different(changes.values())
+    unchanged = [label for label, lines in changes.items() if len(lines) == 1]
+    assert unchanged == ["base"]
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r", "\x0b", "\x85", "\u2028", "\u2029"])
 async def test_typed_text_cannot_pass_for_part_of_the_summary(store: Store, newline: str) -> None:
     publish(store)
-    fake = newline.join(['Pen"', "  amount: 5", "Applicant: Maya Chen", "\u202eReference: 0"])
+    fake = newline.join(['Pen"', '  "amount": 5', "Applicant: Maya Chen", "\u202eReference: 0"])
     arguments = {"task_id": request(store, item=fake), "comment": fake}
 
     lines = await summary_of(store, "maya", "approve_request", arguments)
 
     assert [line for line in lines if line.startswith("Applicant:")] == ["Applicant: Dana Lee"]
-    assert [line for line in lines if line.startswith("  amount:")] == ["  amount: 8000"]
+    assert [line for line in lines if line.startswith('  "amount":')] == ['  "amount": 8000']
     assert len(lines) == 8
     [comment] = [line for line in lines if line.startswith("Comment:")]
     assert comment.startswith('Comment: "Pen\\"') and comment.endswith('Reference: 0"')

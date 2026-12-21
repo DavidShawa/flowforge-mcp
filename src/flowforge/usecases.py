@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -15,6 +16,9 @@ from flowforge.core.definition import (
     AssigneeRule,
     Condition,
     ExclusiveGateway,
+    FormField,
+    Node,
+    ParallelGateway,
     ProcessDefinition,
     RoleRule,
     Scalar,
@@ -68,6 +72,20 @@ OPERATOR_SIGNS: Mapping[str, str] = {
     "in": "in",
 }
 
+NODE_KINDS: Mapping[str, str] = {
+    "startEvent": "start",
+    "userTask": "approval",
+    "sendTask": "notification",
+    "exclusiveGateway": "choice",
+    "endEvent": "end",
+}
+
+# Characters that show nothing although str.isprintable() accepts them.
+INVISIBLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\U000e0100-\U000e01ef]"
+)
+
 
 class ValidationReport(BaseModel):
     valid: bool
@@ -100,7 +118,10 @@ class PublishView(BaseModel):
     name: str
     version_no: int
     replaces_version: int | None
+    form: list[str]  # one readable line per field
     outline: list[str]
+    removed: list[str]  # lines of the replaced version that this one no longer has
+    added: list[str]
     definition_sha256: str  # ties a confirmation to the exact definition
 
 
@@ -210,12 +231,17 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
             {"issues": [issue.model_dump(mode="json") for issue in report.issues]},
         )
     published = publish_draft(tx, process_key)
+    after = Counter(_description(published.definition))
+    before = Counter(_description(process.current.definition)) if process.current else after
     view = PublishView(
         process_key=process_key,
         name=published.definition.name,
         version_no=published.version_no,
         replaces_version=process.current.version_no if process.current else None,
+        form=_form_lines(published.definition),
         outline=_outline(published.definition),
+        removed=list((before - after).elements()),
+        added=list((after - before).elements()),
         definition_sha256=_sha256(published.definition),
     )
     detail = view.model_dump(include={"version_no", "replaces_version", "definition_sha256"})
@@ -396,30 +422,73 @@ def _version_view(version: VersionRecord) -> VersionView:
     )
 
 
+def _description(definition: ProcessDefinition) -> list[str]:
+    name = f"process {literal(definition.name)}"
+    return [name, *_form_lines(definition), *_outline(definition)]
+
+
+def _form_lines(definition: ProcessDefinition) -> list[str]:
+    return [_field_line(field) for field in definition.form_fields]
+
+
+def _field_line(field: FormField) -> str:
+    line = f"field {literal(field.name)}: {field.type}"
+    line += ", required" if field.required else ", optional"
+    if field.options:
+        line += f", one of {', '.join(map(literal, field.options))}"
+    return line
+
+
 def _outline(definition: ProcessDefinition) -> list[str]:
-    """Drafts are outlined too, so a flow may name a node that does not exist."""
+    """Drafts are outlined too, so a flow may name a node that does not exist.
+
+    What an author typed is always in quotes, so no name can pass for another part of a line.
+    """
     nodes = {node.id: node for node in definition.nodes}
     name_counts = Counter(node.name for node in definition.nodes)
+    incoming = Counter(flow.target for flow in definition.flows)
+    outgoing = Counter(flow.source for flow in definition.flows)
+    conditions = Counter(flow.source for flow in definition.flows if flow.condition)
+
+    def is_fork(node: Node | None) -> bool:
+        return isinstance(node, ParallelGateway) and outgoing[node.id] > 1
+
+    def is_join(node: Node | None) -> bool:
+        return isinstance(node, ParallelGateway) and incoming[node.id] > 1
 
     def label(node_id: str) -> str:
         node = nodes.get(node_id)
         if node is None:
-            return f"missing node '{node_id}'"
-        return node.name if name_counts[node.name] == 1 else f"{node.name} #{node.id}"
+            return f"missing node {literal(node_id)}"
+        kind = NODE_KINDS.get(node.type, "parallel gateway")
+        if is_fork(node) != is_join(node):
+            kind = "fork" if is_fork(node) else "join"
+        line = f"{kind} {literal(node.name)}"
+        return line if name_counts[node.name] == 1 else f"{line} (id {literal(node.id)})"
 
     lines = []
+    condition_no: Counter[str] = Counter()
     for flow in definition.flows:
+        source, target = nodes.get(flow.source), nodes.get(flow.target)
         line = f"{label(flow.source)} -> {label(flow.target)}"
-        match nodes.get(flow.target):
+        match target:
             case UserTask(assignee=rule):
                 line += f" (approver: {_who(rule)})"
             case SendTask(recipients=rule):
                 line += f" (notifies: {_who(rule)})"
+            case ParallelGateway() if is_join(target):
+                line += " (waits for all branches)"
+            case ExclusiveGateway() if conditions[target.id] > 1:
+                line += " (takes the first condition that holds)"
         if flow.condition:
-            line += f" [{_condition_text(flow.condition)}]"
-        source = nodes.get(flow.source)
+            condition_no[flow.source] += 1
+            only_one = conditions[flow.source] == 1
+            prefix = "if" if only_one else f"condition {condition_no[flow.source]}:"
+            line += f" [{prefix} {_condition_text(flow.condition)}]"
         if isinstance(source, ExclusiveGateway) and source.default_flow == flow.id:
             line += " [default]"
+        if is_fork(source):
+            line += " [in parallel]"
         lines.append(line)
     return lines
 
@@ -429,15 +498,25 @@ def _who(rule: AssigneeRule) -> str:
         case ApplicantManager():
             return "applicant's manager"
         case RoleRule(role=role):
-            return f"role {role}"
+            return f"role {literal(role)}"
         case UserRule(user_id=user_id):
-            return f"user {user_id}"
+            return f"user {literal(user_id)}"
 
 
 def _condition_text(condition: Condition) -> str:
-    # JSON keeps the text "5000" apart from the number 5000.
-    value = json.dumps(condition.value, ensure_ascii=False)
-    return f"{condition.field} {OPERATOR_SIGNS[condition.op]} {value}"
+    sign = OPERATOR_SIGNS[condition.op]
+    return f"{literal(condition.field)} {sign} {literal(condition.value)}"
+
+
+def literal(value: Scalar | list[Scalar]) -> str:
+    """The value as JSON on one line, with every character that a reader cannot see escaped.
+
+    JSON keeps the text "5000" apart from the number 5000, and a line break from a typed \\n.
+    """
+    return "".join(
+        c if c.isprintable() and not INVISIBLE.match(c) else json.dumps(c)[1:-1]
+        for c in json.dumps(value, ensure_ascii=False)
+    )
 
 
 def _instance_view(record: InstanceRecord, directory: Directory) -> InstanceView:

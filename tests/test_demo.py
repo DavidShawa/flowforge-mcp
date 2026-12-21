@@ -119,12 +119,12 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             assert (await demo.ok("admin", "get_process", process_key=key))["current"] is None
             demo.answer = True
             await demo.ok("admin", "publish_process", process_key=key)
-            assert "[amount > 5000]" in demo.questions[-1]
+            assert '[if "amount" > 5000]' in demo.questions[-1]
 
             # 5. A request for 8,000 USD
             assert await demo.request("Oscilloscope", 8000) == "REQ-0001"
             instance = await demo.approve("manager", "REQ-0001", comment="Needed for the lab")
-            assert "waits for Finance review" in demo.questions[-1]
+            assert 'waits for "Finance review"' in demo.questions[-1]
             assert at(instance) == {"finance_review"}
 
             # 6. The wrong person cannot approve
@@ -164,6 +164,8 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             published = await demo.ok("admin", "publish_process", process_key=key)
             assert (published["version_no"], published["replaces_version"]) == (2, 1)
             assert "replaces version 1" in demo.questions[-1]
+            changes = [line[:4] for line in demo.questions[-1].splitlines()]
+            assert (changes.count("  - "), changes.count("  + ")) == (1, 1)
             assert await demo.request("Spectrum analyzer", 8000) == "REQ-0005"
             assert at(await demo.approve("manager", "REQ-0004")) == {"finance_review"}
             assert (await demo.approve("manager", "REQ-0005"))["status"] == "completed"

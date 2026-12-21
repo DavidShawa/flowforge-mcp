@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
-from flowforge.core.definition import Scalar
 from flowforge.core.directory import Directory, Principal, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.store import (
@@ -19,7 +18,7 @@ from flowforge.store import (
     load_directory,
     mark_confirmation_used,
 )
-from flowforge.usecases import ApprovalView, Done, PublishView
+from flowforge.usecases import ApprovalView, Done, PublishView, literal
 
 TOKEN_LIFETIME = timedelta(minutes=10)
 REFERENCE_LENGTH = 12
@@ -180,18 +179,29 @@ def _summary(view: PublishView | ApprovalView, directory: Directory) -> str:
 
 
 def _publish_lines(view: PublishView) -> list[str]:
-    replaced = (
-        "This is the first published version."
-        if view.replaces_version is None
-        else f"It replaces version {view.replaces_version} for new requests. "
-        "Requests that are already running keep their version."
-    )
     return [
-        f"Publish version {view.version_no} of {_one_line(view.name)} "
-        f"({_one_line(view.process_key)})?",
-        replaced,
+        f"Publish version {view.version_no} of {literal(view.name)} ({view.process_key})?",
+        "A published version cannot be changed.",
+        *_replacement_lines(view),
+        "Form:",
+        *(f"  {line}" for line in view.form or ["no fields"]),
         "Steps:",
-        *(f"  {_one_line(line)}" for line in view.outline),
+        *(f"  {line}" for line in view.outline),
+    ]
+
+
+def _replacement_lines(view: PublishView) -> list[str]:
+    old = view.replaces_version
+    if old is None:
+        return ["This is the first published version."]
+    changes = [*(f"  - {line}" for line in view.removed), *(f"  + {line}" for line in view.added)]
+    return [
+        f"It replaces version {old} for new requests. "
+        "Requests that are already running keep their version.",
+        f"Changes from version {old}:"
+        if changes
+        else f"The name, the form and the steps are the same as in version {old}.",
+        *changes,
     ]
 
 
@@ -201,29 +211,19 @@ def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
 
     instance = view.instance
     waiting = [
-        f"{_one_line(task.node_name)} ({names(task.candidates, ' or ')})"
+        f"{literal(task.node_name)} ({names(task.candidates, ' or ')})"
         for task in instance.tasks
         if task.status == "pending"
     ]
     # The form comes last, so that a long value cannot push the other lines out of sight.
     return [
-        f"Approve {_one_line(view.node_name)} for request {instance.instance_id}?",
-        f"Process: {_one_line(instance.process_name)}, version {instance.version_no}",
+        f"Approve {literal(view.node_name)} for request {instance.instance_id}?",
+        f"Process: {literal(instance.process_name)}, version {instance.version_no}",
         f"Applicant: {instance.applicant_name}",
         "After this approval: "
         + (f"waits for {' and '.join(waiting)}" if waiting else "the request is complete"),
         *([f"Notifies: {names(view.notified, ', ')}"] if view.notified else []),
-        f"Comment: {_typed(view.comment) if view.comment else 'none'}",
+        f"Comment: {literal(view.comment) if view.comment else 'none'}",
         "Form:",
-        *(f"  {_one_line(name)}: {_typed(value)}" for name, value in instance.form.items()),
+        *(f"  {literal(name)}: {literal(value)}" for name, value in instance.form.items()),
     ]
-
-
-def _typed(value: Scalar) -> str:
-    """Text appears in quotes, with its own quotes escaped."""
-    return _one_line(json.dumps(value, ensure_ascii=False))
-
-
-def _one_line(text: str) -> str:
-    """Escape line breaks and invisible characters, so that text cannot imitate the layout."""
-    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in text)
