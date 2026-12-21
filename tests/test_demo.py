@@ -37,7 +37,9 @@ class Demo:
 
     async def elicit(self, _context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
         self.questions.append(params.message)
-        return types.ElicitResult(action="accept", content={"confirm": self.answer})
+        if not self.answer:
+            return types.ElicitResult(action="decline")
+        return types.ElicitResult(action="accept", content={})
 
     async def call(self, role: str, tool: str, **arguments: Any) -> dict[str, Any]:
         envelope = (await self.clients[role].call_tool(tool, arguments)).structured_content

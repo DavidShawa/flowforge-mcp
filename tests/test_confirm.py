@@ -22,7 +22,7 @@ pytestmark = pytest.mark.anyio
 
 MODES = pytest.mark.parametrize("mode", ["auto", "legacy"])
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
-YES = types.ElicitResult(action="accept", content={"confirm": True})
+YES = types.ElicitResult(action="accept", content={})
 NO = types.ElicitResult(action="decline")
 
 
@@ -166,12 +166,10 @@ async def test_accepting_approves_once(store: Store, mode: str) -> None:
     [
         NO,
         types.ElicitResult(action="cancel"),
-        types.ElicitResult(action="accept", content={"confirm": False}),
-        types.ElicitResult(action="accept", content={}),
     ],
-    ids=["decline", "cancel", "unticked", "empty"],
+    ids=["decline", "cancel"],
 )
-async def test_anything_but_a_clear_yes_changes_nothing(
+async def test_anything_but_accept_changes_nothing(
     store: Store, mode: str, answer: types.ElicitResult
 ) -> None:
     publish(store)

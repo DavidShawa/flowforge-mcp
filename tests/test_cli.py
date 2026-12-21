@@ -103,7 +103,7 @@ async def test_five_servers_share_one_new_file_and_run_a_purchase(tmp_path: Path
 
     async def say_yes(_context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
         questions.append(params.message)
-        return types.ElicitResult(action="accept", content={"confirm": True})
+        return types.ElicitResult(action="accept", content={})
 
     async def connect(user: str, **options: Any) -> None:
         async with Client(server(path, user), **options) as client:

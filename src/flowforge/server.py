@@ -182,8 +182,9 @@ def _requested_target(
 # --- Confirmation. Resolvers run before the tool body and may run again, so they never write. ---
 
 
+# Accepting is the answer. A field to tick would stay unticked in clients that do not show fields.
 class Answer(BaseModel):
-    confirm: bool = Field(False, description="Yes, go ahead with exactly this.")
+    pass
 
 
 Checked = Confirmed | TokenRequired | Failed
@@ -221,9 +222,7 @@ def _confirmation(check: Callable[..., Checked]) -> Resolve:
         match checked, answer:
             case _, AcceptedElicitation(data=None):  # nobody was asked
                 return checked
-            case TokenRequired(fingerprint=fingerprint), AcceptedElicitation(
-                data=Answer(confirm=True)
-            ):
+            case TokenRequired(fingerprint=fingerprint), AcceptedElicitation():
                 return Confirmed(fingerprint)
         return Declined()
 
