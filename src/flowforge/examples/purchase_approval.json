@@ -1,0 +1,50 @@
+{
+  "key": "purchase_approval",
+  "name": "Purchase Approval",
+  "form_fields": [
+    {"name": "item", "type": "string"},
+    {"name": "amount", "type": "number"},
+    {"name": "justification", "type": "string", "required": false}
+  ],
+  "nodes": [
+    {"type": "startEvent", "id": "submitted", "name": "Request submitted"},
+    {
+      "type": "userTask",
+      "id": "manager_approval",
+      "name": "Department manager approval",
+      "assignee": {"kind": "applicant_manager"}
+    },
+    {
+      "type": "exclusiveGateway",
+      "id": "amount_check",
+      "name": "Amount above 5,000 USD?",
+      "default_flow": "to_notify"
+    },
+    {
+      "type": "userTask",
+      "id": "finance_review",
+      "name": "Finance review",
+      "assignee": {"kind": "role", "role": "finance"}
+    },
+    {
+      "type": "sendTask",
+      "id": "notify_office",
+      "name": "Notify office administration",
+      "recipients": {"kind": "user", "user_id": "olivia"}
+    },
+    {"type": "endEvent", "id": "done", "name": "Approved"}
+  ],
+  "flows": [
+    {"id": "to_manager", "source": "submitted", "target": "manager_approval"},
+    {"id": "to_check", "source": "manager_approval", "target": "amount_check"},
+    {
+      "id": "to_finance",
+      "source": "amount_check",
+      "target": "finance_review",
+      "condition": {"field": "amount", "op": "gt", "value": 5000}
+    },
+    {"id": "to_notify", "source": "amount_check", "target": "notify_office"},
+    {"id": "finance_to_notify", "source": "finance_review", "target": "notify_office"},
+    {"id": "to_done", "source": "notify_office", "target": "done"}
+  ]
+}

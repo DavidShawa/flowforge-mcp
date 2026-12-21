@@ -1,0 +1,483 @@
+# flowforge-mcp 架构设计
+
+版本：v5（2026-12-21，契约落成代码后修订）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
+
+每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
+
+## 1. 原型先回答的问题
+
+原型在 `/tmp/flowforge-proto`，是一次性代码，不进仓库。SDK 版本是 `mcp 2.4.0`。
+
+| 问题 | 结果 | 依据 |
+| --- | --- | --- |
+| PRD 写的 FastMCP 还能用吗 | 不能。`mcp.server.fastmcp` 在 2.x 里只剩一条报错，类改名为 `mcp.server.mcpserver.MCPServer` | 实测 |
+| 流程定义能声明成强类型参数吗 | 不该这样做。参数不合法时 SDK 在进入工具之前就返回纯文本错误，`structured_content` 为空，绕过统一返回结构 | 实测 |
+| stdio 进程能按环境变量区分身份吗 | 能。子进程读到 `FLOWFORGE_USER`，返回值里的 `actor` 是 `alice` | 实测 |
+| 泛型信封能生成结构化输出吗 | 能。`ToolResult[T]` 生成了输出 schema，客户端拿到的 `structured_content` 是 `{ok, data, error}` | 实测 |
+| 工具里直接调 `ctx.elicit()` 可行吗 | 旧协议可行。新协议（2026-07-28）抛 `NoBackChannelError`，因为服务端不能再主动向客户端发请求 | 实测 |
+| 有没有一条路新旧协议都通 | 有。SDK 的 `Resolve` 加 `Elicit`。接受、拒绝、客户端没有声明能力、带令牌这四种情况在两种协议下都返回了预期结果 | 实测 |
+
+还有一个实测结果约束设计：新协议下，一次被接受的确认会让 resolver 运行两次、工具体运行一次。所以工具体之前的代码不能写库。
+
+## 2. 一次工具调用经过哪些地方
+
+```mermaid
+flowchart LR
+	C[Claude Code] -->|tools/call| S[server.py]
+	S --> I[解析身份<br/>Principal]
+	I --> P[查角色表]
+	P --> R[预演<br/>事务回滚]
+	R --> Q{已确认?}
+	Q -->|是，或工具不需要确认| U[usecases.py<br/>一个写事务]
+	Q -->|否| E[返回错误信封]
+	U --> K[core<br/>纯函数]
+	U --> D[(SQLite)]
+	U --> A[审计一行]
+	A --> O[返回信封]
+```
+
+五个角色各起一个 stdio 进程，共用一个 SQLite 文件。进程之间不通信，数据库是唯一的共享点。
+
+## 3. 两种形状，选第二种
+
+| | A：服务层直接改 ORM 行 | B：纯内核加薄外壳 |
+| --- | --- | --- |
+| 流转语义写在哪 | 服务方法里按节点类型分支，直接改 SQLAlchemy 对象 | 一个纯函数 `advance()`，输入输出都是不可变值 |
+| 校验器怎么检查并行配对 | 自己再写一套图遍历 | 复用 `advance()`，穷举网关选择 |
+| 第二阶段的 simulate | 第三套遍历，或者改造服务层支持不落库 | 调同一个 `start()`，结果不保存 |
+| 确认前的预检 | 每个敏感工具写一对 `prepare_x` 和 `execute_x`，两边的检查可能不一致 | 同一个用例跑两次，第一次回滚 |
+| 测引擎需要数据库吗 | 需要 | 不需要 |
+| 额外成本 | 无 | 行与不可变值之间要写一层读写映射 |
+
+选 B。流转语义只有一个出处，运行、校验、干跑三个调用方用的是同一段代码。A 的服务层在加并行网关时已经需要第二套遍历，加 simulate 时需要第三套。
+
+## 4. 模块边界
+
+```
+src/flowforge/
+	core/                纯函数。不 import sqlalchemy，不 import mcp
+		definition.py    流程定义的 Pydantic 模型、parse_definition()、ValidatedDefinition
+		validation.py    validate()、Issue
+		form.py          parse_form()、条件求值
+		engine.py        InstanceState、Command、Event、start()、apply()、advance()
+		directory.py     Principal、Directory
+		errors.py        ErrorCode、DomainError
+	examples/            两份示例定义（JSON）
+	usecases.py          每个工具一个函数
+	store.py             表、事务、状态读写、种子数据
+	confirm.py           预演、指纹、令牌
+	server.py            MCPServer、工具注册、身份、信封、审计
+	__main__.py          flowforge serve | reset
+tests/
+docs/demo.md             手动演示步骤
+.mcp.json                示例客户端配置：五个身份的 server 条目
+```
+
+依赖只有一个方向：`server` 调 `usecases`，`usecases` 调 `core` 和 `store`。`core` 不依赖其他三个。有一条测试扫描 `core/` 的 import 来守住这条规则。
+
+## 5. 核心类型
+
+### 5.1 流程定义
+
+用带判别字段的联合类型表示节点和审批人规则。加一种节点是加一个类，不是加一个 `if`。
+
+```python
+class FormField(BaseModel):
+	name: str
+	type: Literal["string", "number", "boolean", "date", "enum"]
+	required: bool = True
+	options: list[str] | None = None        # 只有 enum 用
+
+class Condition(BaseModel):
+	field: str
+	op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in"]
+	value: Scalar | list[Scalar]
+
+class ApplicantManager(BaseModel):
+	kind: Literal["applicant_manager"]
+class RoleRule(BaseModel):
+	kind: Literal["role"]
+	role: str
+class UserRule(BaseModel):
+	kind: Literal["user"]
+	user_id: str
+AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
+
+class StartEvent(BaseModel):       type: Literal["startEvent"];       id: str; name: str
+class UserTask(BaseModel):         type: Literal["userTask"];         id: str; name: str; assignee: AssigneeRule
+class ExclusiveGateway(BaseModel): type: Literal["exclusiveGateway"]; id: str; name: str; default_flow: str
+class ParallelGateway(BaseModel):  type: Literal["parallelGateway"];  id: str; name: str
+class SendTask(BaseModel):         type: Literal["sendTask"];         id: str; name: str; recipients: AssigneeRule
+class EndEvent(BaseModel):         type: Literal["endEvent"];         id: str; name: str
+Node = Annotated[StartEvent | UserTask | ExclusiveGateway | ParallelGateway | SendTask | EndEvent,
+                 Field(discriminator="type")]
+
+class SequenceFlow(BaseModel):
+	id: str
+	source: str
+	target: str
+	condition: Condition | None = None
+
+class ProcessDefinition(BaseModel):
+	key: str
+	name: str
+	form_fields: list[FormField]
+	nodes: list[Node]
+	flows: list[SequenceFlow]
+```
+
+三点说明：
+
+- 默认分支记在网关的 `default_flow` 上，连线上没有 `is_default` 标记。一个事实只有一个存放处。
+- 并行网关的方向从度数推出：一进多出是分叉，多进一出是汇合，其他形态校验不过。
+- 会签在第二阶段给 `UserTask` 加 `completion: Literal["any", "all"]`。5.3 节的任务模型已经能承载它。
+
+### 5.2 校验
+
+```python
+class Issue(BaseModel):
+	code: IssueCode
+	element_id: str | None
+	message: str
+	hint: str | None
+
+def parse_definition(raw: Mapping) -> ProcessDefinition      # 结构不对时抛 INVALID_INPUT
+def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]
+```
+
+`ValidatedDefinition` 放在 `definition.py`，因为 `engine` 和 `validation` 都要用它，而 `validation` 又要调 `engine.advance()`。它是冻结的包装，带好按节点索引的出入连线。引擎只接受这个类型，所以引擎内部不再检查定义是否合法。它有两个来源：`validate()` 的返回值，以及 `store` 读取已发布版本时的重建。已发布这件事本身就是校验通过的证明。
+
+| 规则 | 错误码 |
+| --- | --- |
+| 元素 id 不重复，连线两端存在 | `DUPLICATE_ID`、`DANGLING_FLOW` |
+| 恰好一个起点，至少一个终点 | `START_EVENT_COUNT`、`NO_END_EVENT` |
+| 每个节点从起点可达，且能到终点 | `UNREACHABLE_NODE`、`DEAD_END_NODE` |
+| 图无环 | `CYCLE` |
+| 每种节点的出入线数量合法，例如审批节点只有一条出线 | `INVALID_FLOW_COUNT` |
+| 排他网关有默认分支，其余出线都带条件 | `MISSING_DEFAULT_FLOW`、`MISSING_CONDITION` |
+| 默认分支和非排他网关的出线不带条件 | `UNEXPECTED_CONDITION` |
+| 条件字段存在，类型与运算符匹配 | `UNKNOWN_FIELD`、`OPERATOR_TYPE_MISMATCH` |
+| 角色和用户存在 | `UNKNOWN_ROLE`、`UNKNOWN_USER` |
+| 并行网关形态合法 | `MIXED_PARALLEL_GATEWAY` |
+| 任何分支选择下都不会卡在汇合点，也不会有多余令牌 | `PARALLEL_JOIN_STARVED`、`PARALLEL_EXTRA_TOKEN` |
+| 分支组合数在穷举上限以内 | `TOO_MANY_PATHS` |
+
+最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，跳过这一步。组合数随排他网关数量指数增长，超过上限时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。
+
+**已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并可能报错。这是推断，没有跑过。演示用的两条流程不受影响。
+
+### 5.3 引擎状态
+
+```python
+@dataclass(frozen=True)
+class Token:
+	id: TokenId
+	node_id: str
+	arrived_via: str | None          # 经哪条连线到达，汇合时用
+
+@dataclass(frozen=True)
+class Task:
+	id: TaskId
+	token_id: TokenId
+	node_id: str
+	round: int
+	candidates: frozenset[UserId]
+	status: Literal["pending", "approved", "rejected", "cancelled"]
+	acted_by: UserId | None
+	comment: str | None
+	cancelled_by: TaskId | None      # 第二阶段：因哪次驳回被取消
+
+@dataclass(frozen=True)
+class InstanceState:
+	id: InstanceId
+	applicant: UserId
+	form: Mapping[str, Scalar]
+	status: Literal["running", "returned", "completed"]
+	round: int
+	next_seq: int                    # 生成 token 和 task 的 id，保证纯函数可重放
+	tokens: tuple[Token, ...]
+	tasks: tuple[Task, ...]
+```
+
+令牌只会停在两种节点上：审批节点和并行汇合点。其他节点在同一步里直接穿过。所以令牌不需要“等待中”这样的状态字段，看它所在节点的类型就知道。
+
+审批节点上的令牌带着若干任务。令牌离开的条件只有一条：它名下本轮的任务全部是 `approved`。
+
+- 或签：一个任务，多个候选人。任何一人批准，任务完成。
+- 会签（第二阶段）：每个候选人一个任务。全部批准才满足条件。
+
+两种模式共用同一条离开条件，引擎里没有按模式的分支。
+
+### 5.4 引擎函数
+
+```python
+Command = Approve                                  # 第二阶段加 Reject、Resubmit
+Event = TaskCreated | TaskApproved | FlowTaken | TokensJoined | Notified | InstanceCompleted
+Step = tuple[InstanceState, tuple[Event, ...]]
+
+def start(defn: ValidatedDefinition, directory: Directory,
+          instance_id: InstanceId, applicant: UserId, form: Mapping[str, Scalar]) -> Step
+def apply(defn: ValidatedDefinition, directory: Directory,
+          state: InstanceState, command: Command) -> Step
+def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
+            decide: Callable[[ExclusiveGateway], SequenceFlow],
+            next_seq: int, released: frozenset[TokenId]) -> Advance   # tokens, events, next_seq
+```
+
+`advance()` 把令牌推到静止。`released` 是审批已完成、要离开当前节点的令牌。`next_seq` 传进传出，新令牌的 id 由它生成。它不知道表单，也不知道审批人。排他网关走哪条线由调用方传入的 `decide` 决定：
+
+- 运行时，`decide` 按表单数据算条件。
+- 校验时，`decide` 由穷举器给出。
+
+`start()` 和 `apply()` 在 `advance()` 外面再做两件事：给停在审批节点上的令牌建任务，给抄送节点发通知事件。出错时抛 `DomainError`。
+
+| 节点 | 令牌到达时 |
+| --- | --- |
+| `startEvent` | 沿唯一出线前进 |
+| `userTask` | 停下。按规则解析候选人并建任务 |
+| `exclusiveGateway` | 按出线顺序取第一条条件为真的，都不为真走默认分支 |
+| `parallelGateway` 分叉 | 令牌消失，每条出线生成一个新令牌 |
+| `parallelGateway` 汇合 | 停下。每条入线都有令牌到达时，各取一个消失，并生成一个新令牌 |
+| `sendTask` | 记一条通知事件，继续前进 |
+| `endEvent` | 令牌消失。没有令牌剩下时实例变为 `completed` |
+
+### 5.5 状态机
+
+```mermaid
+stateDiagram-v2
+	direction LR
+	state "实例" as inst {
+		[*] --> running
+		running --> completed: 最后一个令牌到达终点
+		running --> returned: 驳回（第二阶段）
+		returned --> running: 重新提交（第二阶段）
+	}
+	state "任务" as task {
+		[*] --> pending
+		pending --> approved
+		pending --> rejected: 第二阶段
+		pending --> cancelled: 同实例有人驳回（第二阶段）
+	}
+```
+
+驳回不移动令牌，只改任务状态和实例状态。重新提交时，在原令牌上为被驳回和被取消的任务各建一个新的 `pending` 任务，轮次加一。PRD 4.7 节的三条规则都从这个模型直接得出：回到驳回的节点、已批准的保持有效、已走过的网关不重算。
+
+## 6. 边界层
+
+### 6.1 身份
+
+```python
+@dataclass(frozen=True)
+class Principal:
+	user_id: UserId
+	roles: frozenset[Role]
+	department_id: DepartmentId
+
+def resolve_principal(ctx: Context) -> Principal
+```
+
+只有这一个函数知道身份从哪来。stdio 下，进程启动时读 `FLOWFORGE_USER` 并查库。用户不存在时进程拒绝启动。第二阶段的 HTTP 在这个函数里加一个分支读 Bearer token，其余代码不变。
+
+### 6.2 权限
+
+角色级权限是一张表，不散落在各个工具里。
+
+```python
+POLICY: dict[ToolName, frozenset[Role]] = {
+	"create_process": {ADMIN},
+	"publish_process": {ADMIN},
+	"start_process_instance": {EMPLOYEE, MANAGER, FINANCE, IT, ADMIN},
+	...
+}
+```
+
+对象级权限在用例里检查，因为它依赖数据：
+
+- 批准者必须是任务的候选人，否则返回 `NOT_ASSIGNEE`。
+- `get_instance` 的可见范围是申请人、在这笔单上有过任务的人、管理员。
+
+### 6.3 返回信封与错误码
+
+```python
+class ErrorInfo(BaseModel):
+	code: ErrorCode
+	message: str
+	details: dict | None = None
+
+class ToolResult(BaseModel, Generic[T]):
+	ok: bool
+	data: T | None = None
+	error: ErrorInfo | None = None
+```
+
+内核和用例只抛 `DomainError(code, message, details)`。`server.py` 里的一个包装函数把它转成信封。工具函数自己不写 `try`。
+
+| 错误码 | 含义 |
+| --- | --- |
+| `PERMISSION_DENIED` | 角色不允许调用这个工具 |
+| `NOT_ASSIGNEE` | 不是这个任务的候选人 |
+| `NOT_FOUND` | 流程、版本、实例或任务不存在，或者无权看到 |
+| `INVALID_INPUT` | 定义的 JSON 结构不对，或表单数据不符合字段 schema。`details.issues` 带路径 |
+| `VALIDATION_FAILED` | 定义结构正确但校验不过。`details.issues` 带元素 id |
+| `INVALID_STATE` | 任务不是 `pending`，版本不是草稿，诸如此类 |
+| `NO_ASSIGNEE` | 审批人规则解析出空集 |
+| `CONFIRMATION_REQUIRED` | 需要确认。`details` 带摘要、令牌、过期时间、给 agent 的下一步建议 |
+| `CONFIRMATION_DECLINED` | 用户在客户端的确认请求里拒绝或取消 |
+| `CONFIRMATION_INVALID` | 令牌不存在、过期、已用、或与当前操作不匹配 |
+
+`create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第四个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
+
+### 6.4 确认
+
+确认有两种送达方式。选哪一种只看客户端在 MCP 握手时声明的能力，这是协议标准。server 里没有按客户端名字的分支，也不为任何一个客户端做适配。
+
+| 客户端声明了 elicitation 能力吗 | 送达方式 |
+| --- | --- |
+| 声明了 | server 通过 MCP elicitation 发出确认请求，带操作摘要。怎么呈现由客户端决定 |
+| 没有 | 两步令牌。第一次调用返回摘要、令牌和给 agent 的建议，第二次调用带令牌才执行 |
+
+敏感工具有三个：`publish_process`、`approve_request`，以及第二阶段的驳回。它们的签名里有一个由 SDK 注入的参数，模型看不到它。
+
+```python
+ConfirmOutcome = Confirmed | Declined | TokenRequired
+
+@tool(name="approve_request")
+async def approve_request(
+	task_id: str,
+	outcome: Annotated[ConfirmOutcome, Resolve(confirmation)],
+	comment: str | None = None,
+	confirmation_token: str | None = None,
+) -> ToolResult[ApprovalView]: ...
+```
+
+`confirmation` resolver 按顺序做四件事：
+
+1. 预演。在一个事务里执行真正的用例，然后回滚。预演失败就直接返回那个错误，不去问任何人。
+2. 调用带了 `confirmation_token` 时，核对令牌，返回 `Confirmed` 或抛 `CONFIRMATION_INVALID`。
+3. 客户端声明了 elicitation 能力时，用预演结果生成摘要，返回 `Elicit`。SDK 负责在新旧协议下把请求送到客户端。
+4. 否则返回 `TokenRequired`。
+
+工具体按 `outcome` 分三种情况：
+
+- `Confirmed`：执行用例并提交。
+- `Declined`：返回 `CONFIRMATION_DECLINED`。
+- `TokenRequired`：签发令牌，返回 `CONFIRMATION_REQUIRED`。
+
+`CONFIRMATION_REQUIRED` 的 `details` 是 server 给 agent 的建议：
+
+```json
+{
+	"summary": "Approve purchase request PR-0002 (USD 8,000, Dana Lee). Next step: Finance review.",
+	"confirmation_token": "cf_...",
+	"expires_at": "2026-12-21T10:15:00Z",
+	"next_step": "Show the summary to the user. Call this tool again with confirmation_token only after the user explicitly agrees."
+}
+```
+
+这个设计有三个性质：
+
+- **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
+- **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
+- **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。带令牌执行时重算预演，指纹不同就返回 `CONFIRMATION_INVALID`。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。
+
+令牌只存哈希，有过期时间，只能用一次。它在执行用例的同一个事务里标记为已用。用例失败时事务回滚，令牌仍可用。
+
+**server 保证什么，不保证什么。** 两种方式下，server 都保证未经确认不执行，也保证执行的内容与摘要一致。
+
+- elicitation 方式下，答复走协议的独立通道，不是模型填的工具参数。由人回答还是由客户端自动回答，是客户端的实现。
+- 令牌方式下，是否真的有人看过摘要，取决于 agent 是否照 `next_step` 做。
+
+README 要写明这两点。
+
+环境变量 `FLOWFORGE_CONFIRM=token` 让 server 对所有客户端都走令牌方式。它是 server 的配置，用于在同一个客户端里演示两种方式。
+
+### 6.5 审计
+
+每次工具调用写一行，由 `server.py` 的包装函数统一写。用例不直接写审计。
+
+| 字段 | 内容 |
+| --- | --- |
+| `at`、`actor_id`、`tool` | 何时、谁、调了什么 |
+| `target_type`、`target_id` | 对哪条流程或哪笔单 |
+| `outcome` | `ok`、`denied`、`failed`、`confirmation_required`、`declined` |
+| `error_code` | 失败时的错误码 |
+| `detail` | 审批意见、引擎事件列表、表单改动前后的值 |
+
+成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。
+
+## 7. 存储
+
+| 表 | 关键列 |
+| --- | --- |
+| `departments` | `id`、`name`、`manager_id` |
+| `users` | `id`、`name`、`department_id`、`roles` |
+| `processes` | `key`、`name`、`current_version_id` |
+| `process_versions` | `id`、`process_key`、`version_no`、`status`（draft 或 published）、`definition` |
+| `instances` | `id`、`version_id`、`applicant_id`、`status`、`form`、`round`、`next_seq` |
+| `tokens` | `id`、`instance_id`、`node_id`、`arrived_via` |
+| `tasks` | `id`、`instance_id`、`token_id`、`node_id`、`round`、`status`、`acted_by`、`comment`、`cancelled_by` |
+| `task_candidates` | `task_id`、`user_id` |
+| `notifications` | `id`、`instance_id`、`node_id`、`recipient_id` |
+| `confirmation_tokens` | `token_hash`、`user_id`、`fingerprint`、`expires_at`、`used_at` |
+| `audit_log` | 见 6.5 节 |
+
+版本的两条不变量放在数据库约束里：一条流程最多一个草稿（部分唯一索引），`store` 不提供修改已发布版本的函数。实例记 `version_id`，所以新版本发布后在途单据仍读旧定义。
+
+**并发。** 五个进程写同一个文件。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。换 PostgreSQL 时把这一步换成对实例行加锁。
+
+**建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，演示前用。
+
+`store` 提供的读写接口保持很小：
+
+```python
+def load_instance(tx: Tx, instance_id: InstanceId) -> tuple[ValidatedDefinition, InstanceState]
+def save_instance(tx: Tx, state: InstanceState) -> None
+def load_directory(tx: Tx) -> Directory
+```
+
+`Directory` 是组织数据的内存快照，每次调用加载一次。种子数据只有十几个用户，这样做够用。内核因此不需要回调数据库。
+
+## 8. 测试的三个接缝
+
+| 层 | 怎么测 | 需要什么 |
+| --- | --- | --- |
+| `core` | 直接构造值，断言返回值 | 无数据库，无 SDK |
+| `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
+| `server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
+
+确认机制测两组：
+
+- elicitation 方式：接受、拒绝，各在新旧两种协议下测一遍，共四个用例。
+- 令牌方式：不带令牌、带有效令牌、令牌过期、令牌重复使用、令牌用于另一个操作、签发之后状态变了，共六个用例。
+
+客户端一侧用 SDK 自带的进程内客户端。测试不依赖任何具体的 MCP 客户端产品。
+
+## 9. 第一阶段的构建顺序
+
+每一步以一个能跑的检查收尾，过了再做下一步。
+
+1. 脚手架、`definition.py`、`validation.py`。检查：校验器每条规则各有通过和失败的测试。
+2. `engine.py`。检查：采购流程 3000 与 8000 走不同路径，设备流程两个分支都批准后才汇合。
+3. `store.py` 和 `usecases.py`，不含确认。检查：用临时库从建草稿跑到批准；改阈值发新版本后，旧单据仍按旧版本流转。
+4. `server.py`：身份、角色表、信封、审计。检查：进程内客户端列出全部工具；员工调 `create_process` 得到 `PERMISSION_DENIED`，审计里有这一行。
+5. `confirm.py`。检查：第 8 节的十个用例。
+6. `.mcp.json` 和 `docs/demo.md`。检查：在一个 MCP 客户端里按文档手动跑通。演示用 Claude Code，server 里没有针对它的代码。
+
+## 10. 决定
+
+以下各项都已由你确认：
+
+- 确认保留 MCP elicitation，按客户端声明的协议能力选用，没有声明时走两步令牌。server 不为任何一个客户端做适配，也不验证某个客户端怎么呈现确认请求。
+- 多一个只读工具 `get_definition_schema`。
+- 申请人不能审批自己的单。候选人集合排除申请人，为空时返回 `NO_ASSIGNEE`，所以部门经理自己提单会失败。
+- 第一阶段只做 stdio。Streamable HTTP 和 Docker 一起放第二阶段。
+- 流程图必须无环。退回修改由引擎处理，不靠连线回指。
+- 用 `mcp>=2.4,<3` 的 `MCPServer`。1.x 的 FastMCP 写法在当前 SDK 里已不存在。
+- 并行配对用穷举检查。它复用引擎，不写第二套图算法，保守之处见 5.2 节。
+
+## 11. 仍未证明的事
+
+- 穷举校验在两个网关判断同一字段时可能误报。这是推断，没有构造过反例。
+- 新协议下，摘要文本在两轮之间变化时 SDK 是否重新提问。这是从 `resolve.py` 的文档字符串推断的，没有跑过。执行前用例会重新检查状态，所以不依赖它。
+
+各个客户端怎么呈现 elicitation 请求，不在这个项目的验证范围内。

@@ -1,0 +1,35 @@
+{
+  "key": "equipment_request",
+  "name": "Equipment Request",
+  "form_fields": [
+    {"name": "equipment", "type": "enum", "options": ["laptop", "monitor", "phone"]},
+    {"name": "estimated_cost", "type": "number"},
+    {"name": "needed_by", "type": "date", "required": false}
+  ],
+  "nodes": [
+    {"type": "startEvent", "id": "submitted", "name": "Request submitted"},
+    {"type": "parallelGateway", "id": "split", "name": "Review in parallel"},
+    {
+      "type": "userTask",
+      "id": "it_review",
+      "name": "IT review",
+      "assignee": {"kind": "role", "role": "it"}
+    },
+    {
+      "type": "userTask",
+      "id": "finance_review",
+      "name": "Finance review",
+      "assignee": {"kind": "role", "role": "finance"}
+    },
+    {"type": "parallelGateway", "id": "merge", "name": "Both reviews done"},
+    {"type": "endEvent", "id": "done", "name": "Approved"}
+  ],
+  "flows": [
+    {"id": "to_split", "source": "submitted", "target": "split"},
+    {"id": "to_it", "source": "split", "target": "it_review"},
+    {"id": "to_finance", "source": "split", "target": "finance_review"},
+    {"id": "it_done", "source": "it_review", "target": "merge"},
+    {"id": "finance_done", "source": "finance_review", "target": "merge"},
+    {"id": "to_done", "source": "merge", "target": "done"}
+  ]
+}
