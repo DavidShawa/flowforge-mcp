@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy.exc import IntegrityError, StatementError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
 from flowforge.core.definition import ProcessDefinition, Scalar
 from flowforge.core.directory import Role, UserId
@@ -28,6 +29,7 @@ from flowforge.store import (
     AuditEntry,
     ConfirmationToken,
     Store,
+    StoreBusy,
     Tx,
     find_confirmation,
     insert_audit,
@@ -271,6 +273,34 @@ def test_a_second_writer_waits_for_the_first_and_sees_its_commit(store: Store, p
 
     assert seen == ["first"]
     assert audited_tools(store) == ["first", "second"]
+
+
+def test_a_lock_that_is_not_free_in_time_is_reported_as_busy(store: Store, path: Path) -> None:
+    impatient = Store(path, busy_timeout=0.05)
+    with store.write():
+        with impatient.read() as tx:  # readers do not wait for a writer
+            assert list_audit(tx) == []
+        for attempt in (impatient.write, impatient.preview):
+            with pytest.raises(StoreBusy), attempt():
+                raise AssertionError("the lock is taken")
+        for begin in (impatient.initialize, impatient.reset):
+            with pytest.raises(StoreBusy):
+                begin()
+    with impatient.write() as tx:
+        insert_audit(tx, audit("next"))
+    assert audited_tools(store) == ["next"]
+
+
+def test_a_new_file_that_stays_locked_is_reported_as_busy(path: Path) -> None:
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(StoreBusy):
+            Store(path, busy_timeout=0.05).initialize()
+
+
+def test_another_database_error_is_not_busy(store: Store) -> None:
+    with pytest.raises(OperationalError, match="no such table"), store.write() as tx:
+        tx.execute(text("SELECT * FROM missing"))
 
 
 def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:

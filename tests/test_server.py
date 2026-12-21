@@ -1,6 +1,7 @@
 import logging
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ from flowforge.core.directory import UserId
 from flowforge.examples import load_example
 from flowforge.policy import POLICY
 from flowforge.server import App, build_server
-from flowforge.store import AuditEntry, Store, list_audit
+from flowforge.store import AuditEntry, Store, Tx, list_audit
 
 pytestmark = pytest.mark.anyio
 
@@ -241,3 +242,61 @@ async def test_an_unexpected_exception_is_logged_and_audited_but_not_shown(
     [entry] = audit(store)
     assert (entry.outcome, entry.error_code) == ("failed", "INTERNAL_ERROR")
     assert (entry.target_type, entry.target_id) == ("process", "purchase_approval")
+
+
+BUSY = {
+    "code": "BUSY",
+    "message": "Another process is using the database, so nothing was changed. "
+    "Try the same call again shortly.",
+    "details": None,
+}
+
+
+@pytest.mark.parametrize("tool", ["create_process", "publish_process", "get_process"])
+async def test_a_busy_database_is_reported_in_the_envelope(
+    store: Store, path: Path, caplog: pytest.LogCaptureFixture, tool: str
+) -> None:
+    await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
+    impatient = Store(path, busy_timeout=0.05)
+    with caplog.at_level(logging.ERROR), store.write():
+        busy = await call(impatient, "alice", tool, **ARGUMENTS[tool])
+
+    assert busy["error"] == BUSY
+    # The lock was still taken when the audit row was due, so the log has it instead.
+    [record] = caplog.records
+    for part in ("alice", tool, "purchase_approval", "BUSY"):
+        assert part in record.getMessage()
+    assert len(audit(store)) == 1
+
+
+async def test_a_busy_call_is_audited_when_the_lock_is_free_again(
+    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    impatient = Store(path, busy_timeout=0.05)
+    attempts = impatient.write
+
+    @contextmanager
+    def busy_once() -> Iterator[Tx]:
+        monkeypatch.undo()
+        with store.write(), attempts() as tx:
+            yield tx
+
+    monkeypatch.setattr(impatient, "write", busy_once)
+    busy = await call(impatient, "alice", "create_process", **ARGUMENTS["create_process"])
+
+    assert busy["error"] == BUSY
+    [entry] = audit(store)
+    assert (entry.outcome, entry.error_code) == ("failed", "BUSY")
+
+
+async def test_a_failed_call_keeps_its_answer_when_the_audit_row_cannot_be_written(
+    store: Store, path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    execute(path, "ALTER TABLE audit_log RENAME TO misplaced")
+    with caplog.at_level(logging.ERROR):
+        refused = await call(store, "dana", "create_process", **ARGUMENTS["create_process"])
+
+    assert refused["error"]["code"] == "PERMISSION_DENIED"
+    [record] = caplog.records
+    for part in ("dana", "create_process", "process", "purchase_approval", "PERMISSION_DENIED"):
+        assert part in record.getMessage()

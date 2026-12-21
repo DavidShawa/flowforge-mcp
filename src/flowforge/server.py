@@ -24,7 +24,7 @@ from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, Token
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.policy import require_role
-from flowforge.store import AuditEntry, Store, insert_audit
+from flowforge.store import AuditEntry, Store, StoreBusy, insert_audit
 from flowforge.usecases import (
     ApprovalView,
     DefinitionSchemaView,
@@ -43,7 +43,7 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class ErrorInfo(BaseModel):
-    code: ErrorCode | Literal["INTERNAL_ERROR"]
+    code: ErrorCode | Literal["BUSY", "INTERNAL_ERROR"]
     message: str
     details: dict[str, Any] | None = None
 
@@ -103,15 +103,30 @@ def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: An
             answer = usecase(tx, principal, **arguments)
             insert_audit(tx, audit(answer))
     except Exception as error:
-        if not isinstance(error, DomainError):
+        if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)
         answer = error
-        with app.store.write() as tx:
-            insert_audit(tx, audit(answer))
+        _audit_failure(app.store, audit(answer))
 
     if isinstance(answer, Done):
         return ToolResult(ok=True, data=answer.data)
     return ToolResult(ok=False, error=_error_info(answer))
+
+
+def _audit_failure(store: Store, entry: AuditEntry) -> None:
+    """The caller gets the answer even when its row cannot be written. Then the log has the row."""
+    try:
+        with store.write() as tx:
+            insert_audit(tx, entry)
+    except Exception:
+        logger.exception(
+            "No audit row could be written for actor=%r tool=%r target=%r %r code=%r",
+            entry.actor_id,
+            entry.tool,
+            entry.target_type,
+            entry.target_id,
+            entry.error_code,
+        )
 
 
 def _tool_name(ctx: Ctx) -> str:
@@ -122,6 +137,12 @@ def _tool_name(ctx: Ctx) -> str:
 def _error_info(error: Exception) -> ErrorInfo:
     if isinstance(error, DomainError):
         return ErrorInfo(code=error.code, message=error.message, details=error.details)
+    if isinstance(error, StoreBusy):
+        return ErrorInfo(
+            code="BUSY",
+            message="Another process is using the database, so nothing was changed. "
+            "Try the same call again shortly.",
+        )
     return ErrorInfo(
         code="INTERNAL_ERROR",
         message="The server failed unexpectedly and changed nothing. Its log has the details.",

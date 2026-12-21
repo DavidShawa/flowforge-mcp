@@ -215,6 +215,7 @@ def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
         for task in instance.tasks
         if task.status == "pending"
     ]
+    left_out = ", ".join(map(literal, view.not_provided))
     # The form comes last, so that a long value cannot push the other lines out of sight.
     return [
         f"Approve {literal(view.node_name)} for request {instance.instance_id}?",
@@ -225,11 +226,7 @@ def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
         + (f"waits for {' and '.join(waiting)}" if waiting else "the request is complete"),
         *([f"Notifies: {names(view.notified, ', ')}"] if view.notified else []),
         f"Comment: {literal(view.comment) if view.comment else 'none'}",
-        *(
-            [f"Not provided: {', '.join(map(literal, view.not_provided))}"]
-            if view.not_provided
-            else []
-        ),
+        *([f"Not provided: {left_out}"] if left_out else []),
         "Form:",
         *(f"  {literal(name)}: {literal(value)}" for name, value in instance.form.items()),
     ]

@@ -15,6 +15,7 @@ from sqlalchemy import (
     Connection,
     DateTime,
     Dialect,
+    ExceptionContext,
     ForeignKey,
     Index,
     Integer,
@@ -246,18 +247,24 @@ class AuditEntry:
     detail: dict[str, Any] | None = None
 
 
+class StoreBusy(Exception):
+    """Another process held the lock for longer than the busy timeout. Nothing was changed."""
+
+
 class Store:
     """Owns the SQLite file. All datetimes in and out are timezone-aware UTC."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, busy_timeout: float = BUSY_TIMEOUT_SECONDS) -> None:
         self._path = path
+        self._busy_timeout = busy_timeout
         self._engine = create_engine(
             URL.create("sqlite", database=str(path)),
             # isolation_level None stops the driver from issuing its own BEGIN.
-            connect_args={"timeout": BUSY_TIMEOUT_SECONDS, "isolation_level": None},
+            connect_args={"timeout": busy_timeout, "isolation_level": None},
         )
         event.listen(self._engine, "connect", _enforce_foreign_keys)
         event.listen(self._engine, "begin", _begin)
+        event.listen(self._engine, "handle_error", _raise_when_busy)
         self._writer = self._engine.execution_options(begin="BEGIN IMMEDIATE")
 
     def initialize(self) -> None:
@@ -294,7 +301,7 @@ class Store:
 
     def _prepare_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + BUSY_TIMEOUT_SECONDS
+        deadline = time.monotonic() + self._busy_timeout
         with closing(self._engine.raw_connection()) as conn:
             while True:
                 try:
@@ -302,10 +309,23 @@ class Store:
                     return
                 except sqlite3.OperationalError as error:
                     # SQLite can skip the busy timeout when two connections switch to WAL at once.
-                    busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
-                    if not busy or time.monotonic() > deadline:
+                    if not _is_busy(error):
                         raise
+                    if time.monotonic() > deadline:
+                        raise StoreBusy from error
                     time.sleep(0.01)
+
+
+def _is_busy(error: BaseException | None) -> bool:
+    return (
+        isinstance(error, sqlite3.OperationalError)
+        and error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    )
+
+
+def _raise_when_busy(context: ExceptionContext) -> None:
+    if _is_busy(context.original_exception):
+        raise StoreBusy from context.original_exception
 
 
 def _enforce_foreign_keys(connection: sqlite3.Connection, _record: object) -> None:
