@@ -28,8 +28,8 @@ const labelOf = (flow) => flow.condition ?? (flow.is_default ? t.otherwise : nul
  * Draws a version of a process. With a request, its route lies on top.
  *
  * `people` turns candidates into a department and a line of text, and `assignee` does the rule of a
- * step. `route` lists the flows that the
- * request has only just taken: they are played, and the promise is done when they have been.
+ * step. `route` lists the flows that the request has only just taken: they are played, and the
+ * promise is done when they have been.
  * `refusal` puts a mark on the step where somebody was refused.
  * Steps that are not among the `known` signatures are marked as new.
  */
@@ -110,10 +110,12 @@ export async function drawDiagram(canvas, { version, request, people, assignee, 
   for (const id of new Set([...sources, ...resting])) {
     if (!ahead.has(id)) at.set(id, put(id));
   }
-  reveal(canvas, nodes.get(played[0]?.source ?? resting[0]));
+  const rejected = request.tasks.find((task) => task.id === request.returned_by);
+  const current = rejected?.node_id ?? resting[0];
+  reveal(canvas, nodes.get(played[0]?.source ?? current));
 
   if (refusal) {
-    const id = refusal.nodeId ?? resting[0];
+    const id = refusal.nodeId ?? current;
     nodes.get(id)?.append(h("span", { class: "refusal" }, icon("refused"), refusal.text));
   }
 
@@ -140,12 +142,31 @@ export async function drawDiagram(canvas, { version, request, people, assignee, 
 }
 
 /** What identifies a drawn step, so that a changed one can be told from an old one. */
-export const signature = (node) => JSON.stringify([node.id, node.type, node.name, node.assignee]);
+export const signature = (node) =>
+  JSON.stringify([node.id, node.type, node.name, node.assignee, node.completion]);
 
-/** Who has to act at a node now, and the ply of their department. */
+/**
+ * The people at a step, by how their tasks stand. A rejected or cancelled task counts only until
+ * the request is resubmitted, because then there is a new task in its place.
+ */
+export function standings(request, nodeId) {
+  const back = request.returned_by;
+  const tasks = request.tasks.filter((task) => task.node_id === nodeId);
+  const asked = (some) => [...new Set(some.flatMap((task) => task.candidates))];
+  return {
+    approved: tasks.filter((task) => task.status === "approved").map((task) => task.acted_by),
+    pending: asked(tasks.filter((task) => task.status === "pending")),
+    rejected: tasks.filter((task) => back && task.id === back).map((task) => task.acted_by),
+    cancelled: asked(tasks.filter((task) => back && task.cancelled_by === back)),
+  };
+}
+
+/** Who has the request at a node now, and the ply of their department. */
 export function holder(request, nodeId, people) {
-  const task = request.tasks.findLast((t) => t.node_id === nodeId && t.status === "pending");
-  return task ? people(task.candidates) : { text: null, ply: null, department: null };
+  const { pending, rejected, cancelled } = standings(request, nodeId);
+  if (pending.length) return people(pending);
+  if (rejected.length || cancelled.length) return people([request.applicant_id]);
+  return { text: null, ply: null, department: null };
 }
 
 const reached = (request, version, nodeId) =>
@@ -159,23 +180,30 @@ function arrow(id) {
   );
 }
 
+const MARKS = { approved: "check", pending: "person", rejected: "choice", cancelled: "cancelled" };
+export const decisionMark = (status) => icon(MARKS[status]);
+
 function paint(element, node, request, people, assignee) {
-  const task = request?.tasks.findLast((t) => t.node_id === node.id);
   const passed = request?.passed.has(node.id);
-  let line = assignee(node.assignee);
-  let mark = { userTask: "person", sendTask: "mail" }[node.type];
+  const everyone = node.completion === "all";
+  const at = request ? standings(request, node.id) : {};
+  // The state of the step is the first of these that somebody's task has.
+  const found = ["rejected", "pending", "cancelled", "approved"].filter((one) => at[one]?.length);
+  let lines = [{ mark: { userTask: "person", sendTask: "mail" }[node.type], text: assignee(node.assignee) }];
   let state = "idle";
-  element.classList.remove("pending", "passed", "ply-0", "ply-1", "ply-2", "ply-3", "ply-mixed");
-  if (task?.status === "pending") {
-    const { text, ply } = people(task.candidates);
-    state = "pending";
-    line = text;
-    element.classList.add("pending", ply);
-  } else if (task?.status === "approved") {
-    state = "approved";
-    mark = "check";
-    line = people([task.acted_by]).text;
-    element.classList.add("passed");
+  element.classList.remove("pending", "passed", "rejected", "cancelled", "ply-0", "ply-1", "ply-2", "ply-3", "ply-mixed");
+  if (found.length) {
+    [state] = found;
+    // Only a countersigned step has more than one kind. There is room for two of them.
+    const kinds = found.length > 1 && at.approved.length ? ["approved", state] : [state];
+    lines = kinds.map((kind) => {
+      const { text } = people(at[kind], everyone);
+      const said = { rejected: t.rejectedBy(text), cancelled: t.decisions.cancelled }[kind] ?? text;
+      const many = kinds.length > 1 && at[kind].length > 1;
+      return { mark: MARKS[kind], text: many ? t.manyPeople(at[kind].length) : said, title: text, kind };
+    });
+    element.classList.add(state === "approved" ? "passed" : state);
+    if (state === "pending") element.classList.add(people(at.pending).ply);
   } else if (request?.at.includes(node.id)) {
     state = "joining";
     element.classList.add("passed");
@@ -184,15 +212,23 @@ function paint(element, node, request, people, assignee) {
     element.classList.add("passed");
     const told = request.notified[node.id];
     if (told) {
-      mark = "check";
-      line = t.told(people(told).text);
+      lines = [{ mark: "check", text: t.told(people(told).text) }];
     }
   }
   const spoken = request ? h("span", { class: "unseen" }, `, ${t.states[state]}`) : null;
   if (kindOf(node) === "task") {
     element.replaceChildren(
       h("span", { class: "name", title: node.name }, node.name),
-      h("span", { class: "who", title: line }, icon(mark), h("span", {}, line)),
+      ...lines.map(({ mark, text, title = text, kind }) =>
+        h(
+          "span",
+          { class: `who ${lines.length > 1 ? "short" : ""}`, title },
+          icon(mark),
+          lines.length > 1 ? h("span", { class: "unseen" }, `${t.decisions[kind]}${t.colon}`) : null,
+          h("span", { class: "text" }, text),
+        ),
+      ),
+      ...(everyone ? [h("span", { class: "everyone" }, t.everyone)] : []),
       ...(spoken ? [spoken] : []),
     );
     return;

@@ -1,4 +1,4 @@
-import { drawDiagram, holder, signature } from "./diagram.js";
+import { decisionMark, drawDiagram, holder, signature, standings } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
 
@@ -197,11 +197,14 @@ function assignee(rule) {
 }
 
 /** Names of the people, and their department and its ply when they share one. */
-function people(ids) {
+function people(ids, everyone = false) {
   const plies = new Set(ids.map((id) => plyOf(board.people[id]?.department_id)));
   const whole = (name) => name.replaceAll(" ", "\u00a0"); // lines break between names, not in them
   return {
-    text: ids.length > 3 ? t.manyPeople(ids.length) : anyOf(ids.map((id) => whole(nameOf(id)))),
+    text:
+      ids.length > 3
+        ? t.manyPeople(ids.length)
+        : (everyone ? allOf : anyOf)(ids.map((id) => whole(nameOf(id)))),
     ply: plies.size === 1 ? [...plies][0] : "ply-mixed",
     department: plies.size === 1 ? board.departments[board.people[ids[0]]?.department_id] : null,
   };
@@ -290,7 +293,8 @@ function processLink(process) {
 
 function requestLink(request) {
   const subject = { kind: "request", id: request.id };
-  const plies = holders(request).map(({ ply }) => h("span", { class: `swatch ${ply}` }));
+  const having = request.status === "returned" ? [people([request.applicant_id])] : holders(request);
+  const plies = having.map(({ ply }) => h("span", { class: `swatch ${ply}` }));
   return railLink(
     subject,
     unseen.has(address(subject)),
@@ -302,6 +306,7 @@ function requestLink(request) {
 /** The first thing on the form says best what a request is about. */
 const subjectLine = (request) => text(Object.values(request.form)[0] ?? "");
 
+/** Every step that waits, with who has the request there. */
 function holders(request) {
   const nodes = new Set(request.tasks.filter((t) => t.status === "pending").map((t) => t.node_id));
   return [...nodes].map((id) => ({ id, ...holder(request, id, people) }));
@@ -309,6 +314,7 @@ function holders(request) {
 
 function standing(request) {
   if (request.status === "completed") return t.completed;
+  if (request.status === "returned") return t.returnedTo(nameOf(request.applicant_id));
   const departments = holders(request).map(({ ply }) => {
     const index = Number(ply.at(-1));
     return Number.isNaN(index) ? t.severalDepartments : Object.values(board.departments)[index];
@@ -391,14 +397,19 @@ function drawEmpty(canvas) {
 
 function drawRequest(request, process, version) {
   const applicant = board.people[request.applicant_id];
-  const chips = holders(request).map(({ id, ply }) => {
-    const { name } = version.nodes.find((node) => node.id === id);
-    return h("span", { class: `chip ${ply}` }, t.waitingFor(name));
-  });
-  const done = h("span", { class: "chip" }, icon("check"), t.completed);
+  const stepName = (id) => version.nodes.find((node) => node.id === id).name;
+  const chips = {
+    running: () =>
+      holders(request).map(({ id, ply }) => h("span", { class: `chip ${ply}` }, t.waitingFor(stepName(id)))),
+    returned: () =>
+      h("span", { class: `chip ${plyOf(applicant.department_id)}` }, icon("returned"), standing(request)),
+    completed: () => h("span", { class: "chip" }, icon("check"), t.completed),
+  }[request.status]();
+  const round = request.round > 1 ? h("span", { class: "chip" }, t.round(request.round)) : null;
+  const rejected = request.tasks.find((task) => task.id === request.returned_by);
   render(
     $("heading"),
-    h("h1", {}, request.id, h("span", { class: "chips" }, chips.length ? chips : done)),
+    h("h1", {}, request.id, h("span", { class: "chips" }, chips, round)),
     h(
       "p",
       {},
@@ -409,6 +420,22 @@ function drawRequest(request, process, version) {
         version: String(version.version_no),
       }),
     ),
+    rejected
+      ? h(
+          "div",
+          { class: "rejection" },
+          h(
+            "p",
+            {},
+            sentence(t.rejection, {
+              who: h("strong", {}, nameOf(rejected.acted_by)),
+              step: stepName(rejected.node_id),
+              applicant: applicant.name,
+            }),
+          ),
+          h("p", {}, t.quote(rejected.comment)),
+        )
+      : null,
     h(
       "dl",
       { class: "form" },
@@ -418,18 +445,41 @@ function drawRequest(request, process, version) {
     ),
   );
 
-  const rows = request.tasks.map((task) => {
+  const row = (task) => {
     const { text: names, ply } = people(task.acted_by ? [task.acted_by] : task.candidates);
     return h(
       "tr",
       {},
-      h("th", { scope: "row" }, version.nodes.find((node) => node.id === task.node_id).name),
+      h("th", { scope: "row" }, stepName(task.node_id)),
       h("td", {}, h("span", { class: "person" }, h("span", { class: `swatch ${ply}` }), names)),
-      h("td", {}, t.decisions[task.status]),
+      h("td", {}, h("span", { class: `decision ${task.status}` }, decisionMark(task.status), t.decisions[task.status])),
       h("td", {}, task.comment ?? ""),
     );
-  });
-  render($("details"), h("h2", {}, t.approvals), table(t.approvalColumns, rows));
+  };
+  const rounds = [...Map.groupBy(request.tasks, (task) => task.round)].map(([no, tasks]) => [
+    request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, t.round(no))) : null,
+    ...tasks.map(row),
+  ]);
+  render($("details"), h("h2", {}, t.approvals), countersigns(request, version), table(t.approvalColumns, ...rounds));
+}
+
+/** Who has approved each countersigned step that is open now, and who still has to. */
+function countersigns(request, version) {
+  return version.nodes
+    .filter((node) => node.completion === "all")
+    .map((node) => ({ name: node.name, ...standings(request, node.id) }))
+    .filter(({ pending }) => pending.length)
+    .map(({ name, approved, pending }) =>
+      h(
+        "p",
+        { class: "countersign" },
+        sentence(t.countersign, {
+          step: h("strong", {}, name),
+          approved: approved.length ? allOf(approved.map(nameOf)) : t.nobodyYet,
+          awaited: allOf(pending.map(nameOf)),
+        }),
+      ),
+    );
 }
 
 function drawProcess(process, version) {
@@ -460,12 +510,18 @@ function drawProcess(process, version) {
     ),
   );
 
+  const type = (field) =>
+    field.options
+      ? t.oneOf(anyOf(field.options))
+      : typeof field.min === "number"
+        ? t.atLeast(t.types[field.type], number(field.min))
+        : t.types[field.type];
   const rows = version.form.map((field) =>
     h(
       "tr",
       {},
       h("th", { scope: "row" }, words(field.name)),
-      h("td", {}, field.options ? t.oneOf(anyOf(field.options)) : t.types[field.type]),
+      h("td", {}, type(field)),
       h("td", {}, field.required ? t.yes : t.no),
     ),
   );
@@ -506,9 +562,9 @@ function markProblems(canvas, version) {
   }
 }
 
-function table(heads, rows) {
+function table(heads, ...groups) {
   const head = h("tr", {}, heads.map((text) => h("th", { scope: "col" }, text)));
-  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, head), h("tbody", {}, rows)));
+  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, head), groups.map((rows) => h("tbody", {}, rows))));
 }
 
 // --- Activity ---
@@ -562,6 +618,23 @@ function dayBefore(entry, above) {
   return h("li", { class: "day" }, date);
 }
 
+/** What a resubmission changed on the form: each field with its old and its new value. */
+function formChanges(changes) {
+  const value = (one) => (one === null ? h("span", { class: "empty" }, t.empty) : h("span", {}, text(one)));
+  const lines = Object.entries(changes).map(([name, { before, after }]) =>
+    h(
+      "p",
+      { class: "change" },
+      `${words(name)}${t.colon}`,
+      value(before),
+      icon("arrow"),
+      h("span", { class: "unseen" }, ` ${t.becomes} `),
+      h("strong", {}, value(after)),
+    ),
+  );
+  return lines.length ? lines : h("p", { class: "change" }, t.unchanged);
+}
+
 function activityRow(entry) {
   const wasRefused = refused(entry);
   const initials = nameOf(entry.actor_id).split(" ").map((word) => word[0]).join("");
@@ -575,6 +648,7 @@ function activityRow(entry) {
       {},
       h("p", {}, describe(entry)),
       entry.comment ? h("p", { class: "comment" }, t.quote(entry.comment)) : null,
+      entry.changes ? formChanges(entry.changes) : null,
       h("p", { class: "call" }, wasRefused ? icon("refused") : null, h("code", {}, entry.error_code ? `${entry.tool} ${entry.error_code}` : entry.tool)),
     ),
     h("time", { datetime: entry.at }, clock.format(new Date(entry.at))),
@@ -583,7 +657,7 @@ function activityRow(entry) {
 
 // --- Words ---
 
-const number = (value) => value.toLocaleString("en-US");
+const number = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
 const words = (name) => name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " ");
 
 function text(value) {

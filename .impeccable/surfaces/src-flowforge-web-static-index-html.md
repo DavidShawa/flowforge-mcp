@@ -9,7 +9,7 @@ related_targets: []
 
 Operate mode. The live view of the workflow system: one page, read-only, served on this machine beside the MCP client.
 
-Audience: the developer running the demo, and clients watching it. Job: see what the agent just did, where each request stands, who holds it, and what was refused. Constraints: often half a desktop screen wide; also recorded.
+Audience: the developer running the demo, and clients watching it. Job: see what the agent just did, where each request stands, who holds it, who sent it back and why, and what was refused. Constraints: often half a desktop screen wide; also recorded.
 
 ## Direction contract
 

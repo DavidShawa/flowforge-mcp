@@ -335,6 +335,12 @@ h1 {
   margin-top: 2px;
   color: var(--ink-soft);
 }
+.rejection {
+  max-width: 80ch;
+  margin-top: 8px;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -574,11 +580,22 @@ h1 {
   font-size: var(--small);
   line-height: 1.2;
 }
-.who span {
+.who .text {
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+.who.short .text {
+  -webkit-line-clamp: 1;
+  word-break: break-all;
+}
+.task:has(.short) .name {
+  -webkit-line-clamp: 1;
+}
+.task:has(.short) {
+  gap: 2px;
+  padding-block: 7px;
 }
 .draft .task {
   border-style: dashed;
@@ -592,8 +609,18 @@ h1 {
   background: var(--ply);
   box-shadow: 0 6px 14px -6px oklch(0.27 0.075 264 / 0.45);
 }
-.task.pending .who {
+.task.pending .who,
+.task.rejected .who {
   color: var(--ink);
+}
+.task.rejected {
+  border: 2px solid var(--ink);
+}
+.task.cancelled {
+  border-color: var(--rule-strong);
+}
+.task.cancelled .name {
+  color: var(--ink-soft);
 }
 .gateway,
 .event {
@@ -678,6 +705,31 @@ h1 {
 .copy {
   margin-inline-start: 5px;
   font-weight: 400;
+}
+.everyone {
+  position: absolute;
+  top: calc(100% - 7px);
+  left: 50%;
+  padding: 0 6px 1px;
+  border: 1px solid var(--print);
+  border-radius: 2px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  translate: -50% 0;
+}
+.pending .everyone,
+.passed .everyone,
+.rejected .everyone {
+  border-color: var(--ink);
+}
+.cancelled .everyone {
+  border-color: var(--rule-strong);
+}
+.everyone ~ .refusal {
+  top: calc(100% + 12px);
 }
 .refusal {
   position: absolute;
@@ -831,6 +883,23 @@ tbody th {
   font-weight: 500;
   overflow-wrap: anywhere;
 }
+.round th {
+  padding-top: 14px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+  font-weight: 400;
+}
+.decision {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.decision.cancelled {
+  color: var(--ink-soft);
+}
+.countersign {
+  padding-bottom: 12px;
+}
 .problems {
   color: var(--refusal);
 }
@@ -875,6 +944,16 @@ tbody th {
 }
 .comment {
   overflow-wrap: anywhere;
+}
+.change {
+  overflow-wrap: anywhere;
+}
+.change .icon {
+  margin-inline: 6px;
+  vertical-align: -2.5px;
+}
+.change .empty {
+  color: var(--ink-soft);
 }
 .call {
   display: flex;
@@ -980,6 +1059,13 @@ time {
   }
   .activity {
     border: 0;
+  }
+  th,
+  td {
+    padding-right: 8px;
+  }
+  tbody th {
+    min-width: 5.5em;
   }
   .jump select,
   #language,

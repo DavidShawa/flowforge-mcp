@@ -123,6 +123,118 @@ def test_a_join_keeps_the_copy_that_arrived_first(store: Store) -> None:
     assert sorted(board(store).requests[0].at) == ["finance_review", "merge"]
 
 
+def countersigned(store: Store) -> str:
+    """A request that fiona has approved and that still needs frank."""
+    definition = load_example("purchase_approval")
+    [finance] = [node for node in definition["nodes"] if node["id"] == "finance_review"]
+    finance["completion"] = "all"
+    call(store, "alice", "create_process", definition=definition)
+    call(store, "alice", "publish_process", process_key="purchase_approval")
+    form = {"item": "Oscilloscope", "amount": 8000}
+    call(store, "dana", "start_process_instance", process_key="purchase_approval", form=form)
+    decide(store, "maya", "approve_request")
+    decide(store, "fiona", "approve_request")
+    return "REQ-0001"
+
+
+def decide(store: Store, user_id: str, tool: str, **arguments: Any) -> None:
+    """Acts on the first task that waits for this person."""
+    waiting = call(store, user_id, "list_pending_approvals").items
+    call(store, user_id, tool, task_id=waiting[0].task_id, **arguments)
+
+
+def at_finance(store: Store) -> list[tuple[int, str, list[str], str | None]]:
+    [request] = board(store).requests
+    return [
+        (task.round, task.status, task.candidates, task.acted_by)
+        for task in request.tasks
+        if task.node_id == "finance_review"
+    ]
+
+
+def test_a_countersigned_step_shows_who_has_approved_and_who_is_awaited(store: Store) -> None:
+    countersigned(store)
+    [version] = board(store).processes[0].versions
+    assert {node.id: node.completion for node in version.nodes if node.completion} == {
+        "manager_approval": "any",
+        "finance_review": "all",
+    }
+    assert at_finance(store) == [
+        (1, "approved", ["fiona"], "fiona"),
+        (1, "pending", ["frank"], None),
+    ]
+
+
+def test_a_rejected_request_shows_who_sent_it_back_and_why(store: Store) -> None:
+    countersigned(store)
+    assert board(store).requests[0].returned_by is None
+
+    decide(store, "frank", "reject_request", comment="Rent one instead")
+    [request] = board(store).requests
+    assert (request.status, request.round, request.at) == ("returned", 1, ["finance_review"])
+    [rejected] = [task for task in request.tasks if task.id == request.returned_by]
+    assert (rejected.node_id, rejected.status) == ("finance_review", "rejected")
+    assert (rejected.acted_by, rejected.comment) == ("frank", "Rent one instead")
+    newest = board(store).activity[0]
+    assert (newest.tool, newest.request_id, newest.comment, newest.changes, newest.route) == (
+        "reject_request",
+        "REQ-0001",
+        "Rent one instead",
+        None,
+        [],
+    )
+
+
+def test_a_cancelled_task_names_the_rejection_that_cancelled_it(store: Store) -> None:
+    publish(store, "equipment_request")
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    call(store, "dana", "start_process_instance", process_key="equipment_request", form=form)
+    decide(store, "ines", "reject_request", comment="Pick a monitor")
+    [request] = board(store).requests
+    assert request.returned_by is not None
+    assert {task.node_id: (task.status, task.cancelled_by) for task in request.tasks} == {
+        "it_review": ("rejected", None),
+        "finance_review": ("cancelled", request.returned_by),
+    }
+
+
+def test_a_resubmission_starts_a_round_and_shows_what_changed(store: Store) -> None:
+    request_id = countersigned(store)
+    decide(store, "frank", "reject_request", comment="Rent one instead")
+    form = {"item": "Oscilloscope", "amount": 6000, "justification": "Rented"}
+    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
+
+    [request] = board(store).requests
+    assert (request.status, request.round, request.returned_by) == ("running", 2, None)
+    assert request.form == form
+    assert at_finance(store) == [
+        (1, "approved", ["fiona"], "fiona"),
+        (1, "rejected", ["frank"], "frank"),
+        (2, "pending", ["frank"], None),
+    ]
+    newest = board(store).activity[0]
+    assert newest.tool == "resubmit_request" and newest.changes is not None
+    assert {name: (c.before, c.after) for name, c in newest.changes.items()} == {
+        "amount": (8000, 6000),
+        "justification": (None, "Rented"),
+    }
+
+    decide(store, "frank", "reject_request", comment="Still too much")
+    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
+    assert board(store).requests[0].round == 3
+    assert board(store).activity[0].changes == {}
+
+
+def test_a_form_field_shows_its_smallest_value(store: Store) -> None:
+    publish(store, "purchase_approval")
+    [version] = board(store).processes[0].versions
+    assert {field.name: field.min for field in version.form} == {
+        "item": None,
+        "amount": 0.01,
+        "justification": None,
+    }
+
+
 def test_every_version_is_shown_and_only_drafts_have_issues(store: Store) -> None:
     publish(store, "purchase_approval")
     call(store, "alice", "create_draft_from_published", process_key="purchase_approval")

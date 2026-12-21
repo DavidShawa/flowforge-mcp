@@ -119,6 +119,11 @@ components:
     typography: "{typography.slip}"
     rounded: "{rounded.slip}"
     padding: "1px 7px 2px"
+  countersign-tag:
+    backgroundColor: "{colors.sheet}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.slip}"
+    padding: "0 6px 1px"
   refusal-tag:
     backgroundColor: "{colors.refusal}"
     textColor: "{colors.sheet}"
@@ -183,7 +188,7 @@ The four plies follow the order of the list of departments.
 ### Named Rules
 **The Ply Rule.** The four ply colours belong to departments and the logo. Never use one for decoration, status or emphasis. Keep a department name or the legend in view wherever a ply appears.
 
-**The Red Means Refused Rule.** Red is only for refusals, problems and a lost connection. Always pair it with words, and with the refusal icon where it marks a refused call or a problem in a list.
+**The Red Means Refused Rule.** Red is only for refusals, problems and a lost connection. Always pair it with words, and with the refusal icon where it marks a refused call or a problem in a list. A rejection is a decision and not a refused call, so it is drawn in ink with a cross.
 
 **The Mixed Holder Rule.** When the people who can act are in several departments, or the department has no ply, use Sheet instead of picking a colour.
 
@@ -201,7 +206,7 @@ The four plies follow the order of the list of departments.
 - **Body** (400, 0.875rem, 1.45): Sentences, tables, activity and links. Weight 500 marks field values, row headings and rail links, and 700 marks people in the activity list. The text of the empty state stays within 68ch.
 - **Control** (500, 0.8125rem, 1.45): Status chips and the language button. Task names use the same size at 700, with a line height of 1.25.
 - **Small** (400, 0.75rem, 1.45): Table heads, times, the legend, diagram labels and secondary rail text. Rail group headings use weight 500.
-- **Slip** (700, 0.6875rem, 1.35): Slips and refusal tags. Badge initials share the size and weight. Form field labels share the size at 400.
+- **Slip** (700, 0.6875rem, 1.35): Slips and refusal tags. Badge initials share the size and weight. Form field labels and countersign tags share the size at 400.
 - **Code** (400, 0.75rem, 1.4): Tool names and error codes.
 
 ### Named Rules
@@ -216,7 +221,7 @@ The page fills the window. A 232px rail lists processes and requests. The rest i
 Side gutters are 24px, then 20px from 960px down and 16px from 700px down. Table rows have 8px and activity rows 9px of padding above and below. Small gaps are mostly 6px, 8px or 10px.
 
 - **Half a desktop screen (960px and below):** The rail becomes a sticky top bar and its lists become a select box. The page scrolls as one.
-- **Phone (700px and below):** The deck becomes one column, details first. The switch and notice move above the title. The logo loses its name. The select box, language button, switch and checkbox row are at least 44px high.
+- **Phone (700px and below):** The deck becomes one column, details first. Table cells move closer together, so that comments fit. The switch and notice move above the title. The logo loses its name. The select box, language button, switch and checkbox row are at least 44px high.
 
 The diagram fits itself to the canvas. It runs left to right when there is room and grows up to 1.3x, limited by both width and height. When it does not fit, it runs top to bottom at its normal size. If the vertical form would be too wide as well, it stays horizontal and the canvas scrolls. Above 960px the canvas is between `clamp(236px, 37dvh, 340px)` and 56dvh high. Below that it grows with its content.
 
@@ -233,7 +238,7 @@ The system is flat. Regions are separated by tone (carbon, desk, sheet) and by 1
 
 ## Shapes
 
-Corners are small, like cut paper. Slips, refusal tags and swatches use 2px. Chips, form fields, notices, badges and version links use 3px. Buttons, rail links, the select box and tasks use 4px. Only the switch is a pill (10px), and only dots, the switch knob and events are circles.
+Corners are small, like cut paper. Slips, refusal tags, countersign tags and swatches use 2px. Chips, form fields, notices, badges and version links use 3px. Buttons, rail links, the select box and tasks use 4px. Only the switch is a pill (10px), and only dots, the switch knob and events are circles.
 
 Printed borders are thin: 1px for form fields, chips and notices, and 1.5px for diagram steps. In the diagram, tasks are rectangles, gateways are squares turned by 45 degrees, and events are circles. An end event has a 4px ring. Lines bend with an 8px radius.
 
@@ -252,7 +257,11 @@ Plain and solid.
 ### Chips
 Stamped status labels beside the title.
 - **Style:** 1px Ink border, 3px corners, weight 500. The fill is the ply of the department that holds the request.
-- **State:** One chip per waiting step. A completed request gets one white chip with a check icon.
+- **State:** One chip per waiting step. A completed request gets one white chip with a check icon. A returned request gets one chip with a return arrow and the applicant's name, on the ply of the applicant's department.
+- **Round:** From the second round on, a white chip with the round follows.
+
+### Rejection Note
+Two lines below the title while a request is returned. The first says who rejected it, at which step, and that it waits for the applicant. The second is the comment. Ink text, at most 80ch, without a box or an icon.
 
 ### Form Field Strip
 The request's data as a row of printed boxes.
@@ -274,8 +283,11 @@ The request's data as a row of printed boxes.
 
 ### Tables and Activity
 - **Style:** No containers. Rows are separated by 1px rules.
+- **Decision:** An icon and a word. A check is approved, a person is waiting, a cross is rejected and a dash is cancelled. The cancelled one is Soft Ink.
+- **Rounds:** From the second round on, a small Soft Ink heading separates the rounds of the approvals table.
+- **Countersign line:** A sentence above the approvals table for each countersign step that is open: who has approved, and who is still awaited.
 - **Swatch:** A 12px square with a thin translucent Ink border, before a person or department.
-- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon.
+- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700.
 
 ### Notice
 The newest call, shown at the top right for as long as it is a refused one. White, with a 1px red border, red text and the refusal icon.
@@ -286,13 +298,16 @@ The signature component. The request's route lies over the process.
 - **Not reached:** White with a Printing Blue border. Lines are Strong Rule at 1.5px.
 - **Passed:** Desk fill with an Ink border. The route is Ink at 2.5px.
 - **Waiting:** The department's ply, a 2px Ink border and the waiting shadow.
+- **Rejected:** White with a 2px Ink border and no shadow. A cross and the name of the person who rejected it.
+- **Cancelled:** White with a Strong Rule border, a Soft Ink name, a dash and the word. A resubmission makes it wait again.
+- **Countersign:** A white tag on the lower edge says that everyone must approve. Once somebody has approved, the step has one line with a check for those who have and one line for the rest. Each line is a name, or a count for several people, and the step name is then cut to one line.
 - **Draft:** Dashed task borders and dashed lines.
 - **Problem:** The step or line turns red. A label on it turns bold.
-- **Refused:** A red tag on the lower edge of the step names the person.
+- **Refused:** A red tag on the lower edge of the step names the person. It sits below the countersign tag when there is one.
 - **Legend:** Every diagram has one below it, with all departments and their plies.
 
 ### Slip
-A small tag with the request number. It rests on the top edge of a waiting step in that department's ply, with the department name after the number. It is white when no single department holds the request.
+A small tag with the request number. It rests on the top edge of a waiting step in that department's ply, with the department name after the number. It is white when no single department holds the request. While a request is returned, its slips stay at the steps they had reached and take the ply of the applicant's department.
 
 The slip travels along the flows that the server recorded, 520ms per flow with `cubic-bezier(.45, 0, .15, 1)`, and the Ink route is drawn behind it. It separates into copies at a fork and becomes one again at the join. The colour changes on arrival. Under reduced motion or in a hidden tab the travel is skipped and the final state is drawn at once.
 

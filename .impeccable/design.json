@@ -268,7 +268,7 @@
       },
       "slip": {
         "displayName": "Slip",
-        "purpose": "Slips and refusal tags. Badge initials share the size and weight. Form field labels share the size at 400."
+        "purpose": "Slips and refusal tags. Badge initials share the size and weight. Form field labels and countersign tags share the size at 400."
       },
       "code": {
         "displayName": "Code",
@@ -341,7 +341,7 @@
       "name": "Status Chip",
       "kind": "chip",
       "refersTo": "chip",
-      "description": "The step a request waits for, on the ply of the department that holds it.",
+      "description": "The step a request waits for, on the ply of the department that holds it. A returned request names its applicant instead.",
       "html": "<span class=\"ds-chip\">等待：Finance review</span>",
       "css": ".ds-chip { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--ink); border-radius: 3px; background: var(--ply-2); color: var(--ink); font-size: 0.8125rem; font-weight: 500; }"
     },
@@ -367,6 +367,14 @@
       "description": "The step that has to be acted on now, with the request slip on its top edge and a refusal tag below.",
       "html": "<div class=\"ds-task\"><span class=\"ds-slip\">REQ-0001 <span>Finance</span></span><strong>Finance review</strong><span class=\"ds-who\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 8.2a2.7 2.7 0 1 0 0-5.4 2.7 2.7 0 0 0 0 5.4Z\"/><path d=\"M2.8 13.6c.6-2.4 2.6-3.6 5.2-3.6s4.6 1.2 5.2 3.6\"/></svg>Fiona Walsh 或 Frank Osei</span><span class=\"ds-refusal\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Z\"/><path d=\"m3.9 3.9 8.2 8.2\"/></svg>Ines Costa 被拒绝</span></div>",
       "css": ".ds-task { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; position: relative; display: flex; box-sizing: border-box; flex-direction: column; justify-content: center; gap: 4px; width: 160px; height: 76px; margin: 14px 0; padding: 9px 11px 5px; border: 2px solid var(--ink); border-radius: 4px; background: var(--ply-2); color: var(--ink); box-shadow: 0 6px 14px -6px oklch(0.27 0.075 264 / 0.45); } .ds-task strong { font-size: 0.8125rem; line-height: 1.25; } .ds-who { display: flex; gap: 5px; font-size: 0.75rem; line-height: 1.2; } .ds-who svg { flex: none; } .ds-slip, .ds-refusal { position: absolute; left: 50%; border-radius: 2px; font-size: 0.6875rem; font-weight: 700; line-height: 1.35; white-space: nowrap; } .ds-slip { top: 0; padding: 1px 7px 2px; border: 1.5px solid var(--ink); background: var(--ply-2); translate: -50% -50%; } .ds-slip span { margin-left: 5px; font-weight: 400; } .ds-refusal { top: calc(100% - 7px); display: flex; align-items: center; gap: 4px; padding: 2px 7px; background: var(--refusal); color: var(--sheet); translate: -50% 0; }"
+    },
+    {
+      "name": "Countersign Step",
+      "kind": "custom",
+      "refersTo": "countersign-tag",
+      "description": "A waiting step that everyone has to approve: who has approved, who is awaited, and the tag on the lower edge.",
+      "html": "<div class=\"ds-countersign\"><strong>Finance sign-off</strong><span><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m3.5 8.5 3 3 6-7\"/></svg>Fiona Walsh</span><span><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 8.2a2.7 2.7 0 1 0 0-5.4 2.7 2.7 0 0 0 0 5.4Z\"/><path d=\"M2.8 13.6c.6-2.4 2.6-3.6 5.2-3.6s4.6 1.2 5.2 3.6\"/></svg>Frank Osei</span><em>需每人都批准</em></div>",
+      "css": ".ds-countersign { font: 0.75rem/1.2 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; position: relative; display: flex; box-sizing: border-box; flex-direction: column; justify-content: center; gap: 2px; width: 160px; height: 76px; padding: 7px 11px; border: 2px solid oklch(0.27 0.075 264); border-radius: 4px; background: oklch(0.93 0.135 100); color: oklch(0.27 0.075 264); box-shadow: 0 6px 14px -6px oklch(0.27 0.075 264 / 0.45); } .ds-countersign strong { font-size: 0.8125rem; line-height: 1.25; } .ds-countersign span { display: flex; gap: 5px; } .ds-countersign em { position: absolute; top: calc(100% - 7px); left: 50%; padding: 0 6px 1px; border: 1px solid; border-radius: 2px; background: oklch(1 0 0); font-size: 0.6875rem; font-style: normal; line-height: 1.35; white-space: nowrap; translate: -50% 0; }"
     },
     {
       "name": "Refusal Notice",
@@ -403,7 +411,7 @@
       },
       {
         "name": "The Red Means Refused Rule",
-        "body": "Red is only for refusals, problems and a lost connection. Always pair it with words, and with the refusal icon where it marks a refused call or a problem in a list.",
+        "body": "Red is only for refusals, problems and a lost connection. Always pair it with words, and with the refusal icon where it marks a refused call or a problem in a list. A rejection is a decision and not a refused call, so it is drawn in ink with a cross.",
         "section": "colors"
       },
       {

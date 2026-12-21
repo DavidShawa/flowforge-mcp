@@ -20,6 +20,7 @@ from flowforge.core.definition import (
     UserTask,
 )
 from flowforge.core.directory import Directory
+from flowforge.core.engine import rejected_task
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
@@ -54,6 +55,7 @@ class DiagramNode(BaseModel):
     type: str
     name: str
     assignee: RecipientRule | None  # who approves, or who is notified
+    completion: Literal["any", "all"] | None  # only for a step that is approved
     place: Place
 
 
@@ -85,10 +87,12 @@ class ProcessBoard(BaseModel):
 class TaskBoard(BaseModel):
     id: str
     node_id: str
+    round: int
     status: Literal["pending", "approved", "rejected", "cancelled"]
     candidates: list[str]
     acted_by: str | None
     comment: str | None
+    cancelled_by: str | None  # the task whose rejection cancelled this one
 
 
 class RequestBoard(BaseModel):
@@ -97,11 +101,18 @@ class RequestBoard(BaseModel):
     version_no: int
     applicant_id: str
     status: Literal["running", "returned", "completed"]
+    round: int
+    returned_by: str | None  # the task that was rejected, while the request is returned
     form: dict[str, Scalar]
     at: list[str]  # the node of every token
     tasks: list[TaskBoard]
     taken: list[str]  # ids of the flows it went through
     notified: dict[str, list[str]]  # user ids by node
+
+
+class Change(BaseModel):
+    before: Scalar | None  # None when the field was empty
+    after: Scalar | None
 
 
 class Activity(BaseModel):
@@ -117,6 +128,7 @@ class Activity(BaseModel):
     request_id: str | None
     task_id: str | None
     comment: str | None
+    changes: dict[str, Change] | None  # to the form, by field. Only for a resubmission
     route: list[str]  # ids of the flows that this call moved the request through
 
 
@@ -213,6 +225,7 @@ def _draw(drawn: _Drawing) -> tuple[tuple[DiagramNode, ...], tuple[DiagramFlow, 
                 type=nodes[id_].type,
                 name=nodes[id_].name,
                 assignee=assignee(nodes[id_]),
+                completion=getattr(nodes[id_], "completion", None),
                 place=grid.nodes[id_],
             )
             for id_ in ids
@@ -248,16 +261,20 @@ def _request(record: InstanceRecord, history: Sequence[AuditEntry]) -> RequestBo
         version_no=record.version.version_no,
         applicant_id=state.applicant,
         status=state.status,
+        round=state.round,
+        returned_by=rejected_task(state).id if state.status == "returned" else None,
         form=dict(state.form),
         at=[token.node_id for token in state.tokens],
         tasks=[
             TaskBoard(
                 id=task.id,
                 node_id=task.node_id,
+                round=task.round,
                 status=task.status,
                 candidates=sorted(task.candidates),
                 acted_by=task.acted_by,
                 comment=task.comment,
+                cancelled_by=task.cancelled_by,
             )
             for task in state.tasks
         ],
@@ -292,5 +309,6 @@ def _activity(id_: int, entry: AuditEntry) -> Activity:
         request_id=request_id,
         task_id=detail.get("task_id") or (entry.target_id if entry.target_type == "task" else None),
         comment=detail.get("comment"),
+        changes=detail.get("changes"),
         route=_route(entry),
     )
