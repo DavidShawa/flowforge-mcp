@@ -11,6 +11,7 @@ from sqlalchemy import (
     JSON,
     URL,
     Column,
+    ColumnElement,
     Connection,
     DateTime,
     Dialect,
@@ -18,20 +19,32 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    Row,
     String,
     Table,
     TypeDecorator,
     UniqueConstraint,
     create_engine,
+    delete,
     event,
+    func,
     insert,
     select,
+    update,
 )
 from sqlalchemy.orm import Session
 
 from flowforge.core.definition import ProcessDefinition, ValidatedDefinition
 from flowforge.core.directory import Department, Directory, Role, User, UserId
-from flowforge.core.engine import InstanceId, InstanceState, Notified, TaskId
+from flowforge.core.engine import (
+    InstanceId,
+    InstanceState,
+    Notified,
+    Task,
+    TaskId,
+    Token,
+)
+from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.seed import DEPARTMENTS, USERS
 
 Tx = Session
@@ -328,24 +341,85 @@ def load_directory(tx: Tx) -> Directory:
     )
 
 
+def _version(row: Row[Any]) -> VersionRecord:
+    return VersionRecord(
+        id=row.id,
+        process_key=row.process_key,
+        version_no=row.version_no,
+        status=row.status,
+        definition=ProcessDefinition.model_validate(row.definition),
+    )
+
+
+def _find_version(tx: Tx, *where: ColumnElement[bool]) -> VersionRecord | None:
+    row = tx.execute(select(process_versions).where(*where)).one_or_none()
+    return _version(row) if row else None
+
+
 def load_process(tx: Tx, key: str) -> ProcessRecord:
     """Raises NOT_FOUND."""
-    raise NotImplementedError
+    row = tx.execute(select(processes).where(processes.c.key == key)).one_or_none()
+    if row is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"No process with key '{key}'.")
+    return ProcessRecord(
+        key=row.key,
+        name=row.name,
+        current=_find_version(tx, process_versions.c.id == row.current_version_id),
+        draft=_find_version(tx, process_versions.c.process_key == key, _is_draft),
+    )
+
+
+def _load_draft(tx: Tx, key: str) -> VersionRecord:
+    draft = load_process(tx, key).draft
+    if draft is None:
+        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' has no draft.")
+    return draft
+
+
+def _insert_version(tx: Tx, definition: ProcessDefinition, version_no: int) -> VersionRecord:
+    row = tx.execute(
+        insert(process_versions)
+        .values(
+            process_key=definition.key,
+            version_no=version_no,
+            status="draft",
+            definition=definition.model_dump(mode="json"),
+        )
+        .returning(process_versions)
+    ).one()
+    return _version(row)
 
 
 def insert_process(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """New process with version 1 as a draft. Raises INVALID_STATE when the key exists."""
-    raise NotImplementedError
+    key = definition.key
+    if tx.scalar(select(processes.c.key).where(processes.c.key == key)):
+        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' already exists.")
+    tx.execute(insert(processes).values(key=key, name=definition.name))
+    return _insert_version(tx, definition, 1)
 
 
 def insert_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """Next version as a draft. Raises INVALID_STATE when a draft already exists."""
-    raise NotImplementedError
+    key = definition.key
+    if load_process(tx, key).draft:
+        raise DomainError(ErrorCode.INVALID_STATE, f"Process '{key}' already has a draft.")
+    versions = select(func.max(process_versions.c.version_no)).where(
+        process_versions.c.process_key == key
+    )
+    return _insert_version(tx, definition, tx.scalars(versions).one() + 1)
 
 
 def replace_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """Raises NOT_FOUND without a process, INVALID_STATE without a draft."""
-    raise NotImplementedError
+    draft = _load_draft(tx, definition.key)
+    row = tx.execute(
+        update(process_versions)
+        .where(process_versions.c.id == draft.id)
+        .values(definition=definition.model_dump(mode="json"))
+        .returning(process_versions)
+    ).one()
+    return _version(row)
 
 
 def publish_draft(tx: Tx, key: str) -> VersionRecord:
@@ -353,52 +427,198 @@ def publish_draft(tx: Tx, key: str) -> VersionRecord:
 
     Raises NOT_FOUND without a process, INVALID_STATE without a draft.
     """
-    raise NotImplementedError
+    draft = _load_draft(tx, key)
+    row = tx.execute(
+        update(process_versions)
+        .where(process_versions.c.id == draft.id)
+        .values(status="published")
+        .returning(process_versions)
+    ).one()
+    tx.execute(
+        update(processes)
+        .where(processes.c.key == key)
+        .values(name=draft.definition.name, current_version_id=draft.id)
+    )
+    return _version(row)
 
 
 def next_instance_id(tx: Tx) -> InstanceId:
     """`REQ-0001`, `REQ-0002`, ..."""
-    raise NotImplementedError
+    # Length first, because REQ-10000 sorts before REQ-9999 as text.
+    newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
+    newest = tx.scalar(select(instances.c.id).order_by(*newest_first).limit(1))
+    number = int(newest.removeprefix("REQ-")) + 1 if newest else 1
+    return InstanceId(f"REQ-{number:04d}")
+
+
+def _instance_values(state: InstanceState) -> dict[str, Any]:
+    return {
+        "applicant_id": state.applicant,
+        "status": state.status,
+        "form": dict(state.form),
+        "round": state.round,
+        "next_seq": state.next_seq,
+    }
 
 
 def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
-    raise NotImplementedError
+    version = _find_version(tx, process_versions.c.id == version_id)
+    if version is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"No process version with id {version_id}.")
+    # load_instance() takes being published as proof that the definition is valid.
+    if version.status != "published":
+        raise DomainError(ErrorCode.INVALID_STATE, "A draft version cannot be run.")
+    tx.execute(
+        insert(instances).values(id=state.id, version_id=version_id, **_instance_values(state))
+    )
+    _save_tokens_and_tasks(tx, state)
 
 
 def save_instance(tx: Tx, state: InstanceState) -> None:
     """Make the stored rows equal to `state`. The instance must exist."""
-    raise NotImplementedError
+    updated = tx.scalar(
+        update(instances)
+        .where(instances.c.id == state.id)
+        .values(_instance_values(state))
+        .returning(instances.c.id)
+    )
+    if updated is None:
+        raise _no_instance(state.id)
+    _save_tokens_and_tasks(tx, state)
+
+
+def _no_instance(instance_id: InstanceId) -> DomainError:
+    return DomainError(ErrorCode.NOT_FOUND, f"No request with id '{instance_id}'.")
+
+
+def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
+    tx.execute(delete(tokens).where(tokens.c.instance_id == state.id))
+    for position, token in enumerate(state.tokens):
+        tx.execute(
+            insert(tokens).values(asdict(token) | {"instance_id": state.id, "position": position})
+        )
+
+    stored = set(tx.scalars(select(tasks.c.id).where(tasks.c.instance_id == state.id)))
+    if dropped := stored - {task.id for task in state.tasks}:
+        raise ValueError(f"tasks are never deleted, but the state lacks {sorted(dropped)}")
+    tx.execute(delete(task_candidates).where(task_candidates.c.task_id.in_(stored)))
+    for position, task in enumerate(state.tasks):
+        values = asdict(task) | {"instance_id": state.id, "position": position}
+        del values["candidates"]
+        if task.id in stored:
+            tx.execute(update(tasks).where(tasks.c.id == task.id).values(values))
+        else:
+            tx.execute(insert(tasks).values(values))
+        for user_id in task.candidates:
+            tx.execute(insert(task_candidates).values(task_id=task.id, user_id=user_id))
 
 
 def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
     """Raises NOT_FOUND."""
-    raise NotImplementedError
+    row = tx.execute(select(instances).where(instances.c.id == instance_id)).one_or_none()
+    if row is None:
+        raise _no_instance(instance_id)
+    version = _version(
+        tx.execute(select(process_versions).where(process_versions.c.id == row.version_id)).one()
+    )
+    token_rows = tx.execute(
+        select(tokens).where(tokens.c.instance_id == instance_id).order_by(tokens.c.position)
+    )
+    task_rows = tx.execute(
+        select(tasks).where(tasks.c.instance_id == instance_id).order_by(tasks.c.position)
+    ).all()
+    candidates: dict[TaskId, set[UserId]] = {task.id: set() for task in task_rows}
+    for candidate in tx.execute(
+        select(task_candidates).where(task_candidates.c.task_id.in_(candidates))
+    ):
+        candidates[candidate.task_id].add(candidate.user_id)
+    state = InstanceState(
+        id=row.id,
+        applicant=row.applicant_id,
+        form=row.form,
+        status=row.status,
+        round=row.round,
+        next_seq=row.next_seq,
+        tokens=tuple(Token(token.id, token.node_id, token.arrived_via) for token in token_rows),
+        tasks=tuple(
+            Task(
+                id=task.id,
+                token_id=task.token_id,
+                node_id=task.node_id,
+                round=task.round,
+                candidates=frozenset(candidates[task.id]),
+                status=task.status,
+                acted_by=task.acted_by,
+                comment=task.comment,
+                cancelled_by=task.cancelled_by,
+            )
+            for task in task_rows
+        ),
+    )
+    return InstanceRecord(version, ValidatedDefinition(version.definition), state)
 
 
 def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
     """Raises NOT_FOUND."""
-    raise NotImplementedError
+    instance_id: InstanceId | None = tx.scalar(
+        select(tasks.c.instance_id).where(tasks.c.id == task_id)
+    )
+    if instance_id is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"No task with id '{task_id}'.")
+    return instance_id
 
 
 def instances_awaiting(tx: Tx, user_id: UserId) -> list[InstanceId]:
     """Instances with a pending task that lists the user as a candidate, oldest first."""
-    raise NotImplementedError
+    awaiting = (
+        select(tasks.c.instance_id)
+        .join(task_candidates)
+        .where(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
+    )
+    return list(
+        tx.scalars(
+            select(instances.c.id)
+            .where(instances.c.id.in_(awaiting))
+            .order_by(func.length(instances.c.id), instances.c.id)
+        )
+    )
 
 
 def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notified]) -> None:
-    raise NotImplementedError
+    for notified in events:
+        for recipient in sorted(notified.recipients):
+            tx.execute(
+                insert(notifications).values(
+                    instance_id=instance_id, node_id=notified.node_id, recipient_id=recipient
+                )
+            )
 
 
 def insert_confirmation(tx: Tx, token: ConfirmationToken) -> None:
-    raise NotImplementedError
+    tx.execute(insert(confirmation_tokens).values(asdict(token)))
 
 
 def find_confirmation(tx: Tx, token_hash: str) -> ConfirmationToken | None:
-    raise NotImplementedError
+    row = tx.execute(
+        select(confirmation_tokens).where(confirmation_tokens.c.token_hash == token_hash)
+    ).one_or_none()
+    return ConfirmationToken(**row._asdict()) if row else None
 
 
 def mark_confirmation_used(tx: Tx, token_hash: str, at: datetime) -> None:
-    raise NotImplementedError
+    """Raises CONFIRMATION_INVALID when the token is unknown or already used."""
+    marked = tx.scalar(
+        update(confirmation_tokens)
+        .where(
+            confirmation_tokens.c.token_hash == token_hash, confirmation_tokens.c.used_at.is_(None)
+        )
+        .values(used_at=at)
+        .returning(confirmation_tokens.c.token_hash)
+    )
+    if marked is None:
+        raise DomainError(
+            ErrorCode.CONFIRMATION_INVALID, "The confirmation token is unknown or already used."
+        )
 
 
 def insert_audit(tx: Tx, entry: AuditEntry) -> None:
