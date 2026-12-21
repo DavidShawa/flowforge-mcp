@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v13（2026-12-21，加了登录的方案，见 6.1.1，还没有实现。模块重新拆分过，行为没有变。第二阶段的功能都已写好，Docker 和 Claude Code 连 HTTP 都手动测过一次）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
+版本：v15（2026-12-21，登录已写好并经过两次独立复查，见 6.1.1。第二阶段的功能都已写好。Docker 和 Claude Code 连 HTTP 都手动测过一次，但那是在加登录之前）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -39,7 +39,7 @@ flowchart LR
 有两种跑法：
 
 - **stdio**：一个用户一个进程。示例配置起五个进程，共用一个 SQLite 文件。进程之间不通信，数据库是唯一的共享点。
-- **HTTP**：`flowforge serve-http` 只起一个进程，所有用户都连它。每次请求按 Bearer token 认人，见 6.1 和 7.2 节。
+- **HTTP**：`flowforge serve-http` 只起一个进程，所有用户都连它。每个人在浏览器里登录，每次请求按 Bearer token 认人，见 6.1、6.1.1 和 7.2 节。
 
 两种跑法可以同时用同一个文件。图里从“解析身份”往后的部分完全一样。
 
@@ -72,7 +72,7 @@ src/flowforge/
 		errors.py        ErrorCode、DomainError
 	audit_detail.py      审计记录里 detail 的类型，以及写和读它的一对函数
 	examples/            三份示例定义（JSON）
-	seed.py              种子数据：部门和用户
+	seed.py              种子数据：部门和用户，以及公开的演示密码
 	policy.py            角色表
 	store/               数据库。别的模块只从 flowforge.store 导入
 		schema.py        全部的表
@@ -82,6 +82,7 @@ src/flowforge/
 		visibility.py    谁能看哪些单据，以及用到这条规则的查询
 		audit.py         审计记录
 		confirmations.py 确认令牌
+		sign_ins.py      登录用的五张表：密码、客户端、登录、token、登录记录
 	views.py             单据、任务和审计行的返回形状。工具和页面共用
 	usecases/            每个工具一个函数
 		authoring.py     建草稿、改草稿、校验、发布、派生新草稿，读流程和定义的 schema
@@ -92,7 +93,8 @@ src/flowforge/
 		guards.py        几个用例共用的检查：能不能看、草稿合不合格、参数对不对
 		done.py          Done：结果，加上审计要记的内容
 	confirm.py           预演、指纹、令牌、摘要
-	identity.py          Bearer token 对应哪个用户，读 FLOWFORGE_TOKENS
+	identity.py          一个请求代表谁，以及 FLOWFORGE_TOKENS 里的固定 token
+	signin/              登录：授权服务器、登录页、密码。各文件见 6.1.1
 	calls.py             一次调用外面的全部步骤：身份、角色、确认、事务、审计、信封
 	tools.py             agent 读到的全部文字：server 说明、19 个工具、参数说明
 	server.py            build_server()：把工具和身份装成 MCPServer
@@ -103,12 +105,12 @@ src/flowforge/
 		layout.py        流程图布局，纯函数
 		static/          页面本身，没有构建步骤。app.js 是整页，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
-	__main__.py          flowforge serve | serve-http | watch | reset
+	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | reset
 tests/
 README.md                英文说明
 docs/demo.md             手动演示步骤，有测试照着跑
 .mcp.json                示例客户端配置：五个身份的 server 条目
-.env.example             serve-http 的示例 token，都是公开的假值
+.env.example             固定 token 的写法，默认注释掉，都是公开的假值
 Dockerfile、docker-compose.yml
 ```
 
@@ -118,8 +120,9 @@ Dockerfile、docker-compose.yml
 - `audit_detail` 只依赖 `core`。写审计的 `usecases` 和 `calls`，读审计的 `store` 和 `web`，都经过它。
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
+- `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
 - `confirm`、`calls`、`tools`、`server` 一层叠一层。`http` 把 `server` 和 `web` 装进一个进程。
-- 只有 `identity`、`calls`、`tools`、`server` 和 `http` 用到 MCP SDK。
+- 只有 `identity`、`signin`、`calls`、`tools`、`server` 和 `http` 用到 MCP SDK。
 
 `calls.py` 和 `server.py` 要分开。工具要用 `calls` 里的函数，`build_server()` 又要用工具，放在一个文件里就成了循环导入。
 
@@ -382,68 +385,84 @@ def resolve_principal(ctx: Context) -> Principal
 只有这一个函数知道身份从哪来。
 
 - **stdio**：进程启动时读 `FLOWFORGE_USER` 并查库。用户不存在时进程拒绝启动。
-- **HTTP**：每个请求都带 Bearer token，token 对应哪个用户，这次调用就算谁的。
+- **HTTP**：每个请求都带 Bearer token，token 对应哪个用户，这次调用就算谁的。角色在每次调用时从 `users` 表现查。
 
-HTTP 的 token 来自环境变量 `FLOWFORGE_TOKENS`，写成 `alice=TOKEN,dana=TOKEN`。规则如下：
+token 通常来自登录，见 6.1.1。脚本和无人值守的 agent 不能开浏览器，给它们用环境变量 `FLOWFORGE_TOKENS` 里的固定 token，写成 `alice=TOKEN,dana=TOKEN`。默认没有。规则如下：
 
-- 启动时全部检查一遍。没有设、用户不存在、token 重复或含有不允许的字符，进程都拒绝启动。报错只说是第几项，不把内容打印出来，因为里面可能有密钥。
+- 设了就在启动时全部检查一遍。用户不存在、token 重复或含有不允许的字符，进程都拒绝启动。报错只说是第几项，不把内容打印出来，因为里面可能有密钥。
 - 用来核对的表里只有 token 的 SHA-256。核对时和每一个都比一遍，耗时不会透露哪个最接近。
 - token 不对或没有带，SDK 直接返回 401，到不了工具。
 - MCP 会话属于建立它的用户。换一个人的 token 去用同一个会话，得到 404。
-- token 不会过期，也不能在运行中更换。改了要重启进程。这只够演示用。
-- 这些固定 token 是配置文件里现成的凭证，一个 agent 能拿到全部。第三阶段加登录来解决，见 6.1.1。
+- 固定 token 不会过期，也不能在运行中更换。改了要重启进程。每一个都是长期有效的凭证。
 
-### 6.1.1 登录（第三阶段的方案，还没有实现）
+### 6.1.1 登录
 
-要解决的问题和规则见 PRD 3.2.1。这里写怎么放进现有结构。
+规则见 PRD 3.2.1。这里写它怎么放进现有结构。
 
 **不变的部分。** `resolve_principal` 仍然是唯一知道身份从哪来的函数。它下面的东西都不知道有登录这回事：权限、用例、引擎、审计都只看 `Principal`。所以登录只动边界层。
 
-**SDK 已经有的。** 实测装着的是 SDK 2.4.0。它的 `mcp/server/auth` 里有授权服务器的全部端点，只要实现一个 `OAuthAuthorizationServerProvider`：
+**谁提供哪个端点。** SDK 2.4.0 的 `mcp/server/auth` 有授权服务器的全部端点，我们实现它的 `OAuthAuthorizationServerProvider`，也就是 `signin/provider.py` 的 `SignIn`：
 
 | 端点 | 谁提供 |
 | --- | --- |
-| `/.well-known/oauth-protected-resource` 和 401 里的指引 | SDK |
+| `/.well-known/oauth-protected-resource/mcp` 和 401 里的指引 | SDK |
 | `/.well-known/oauth-authorization-server` | SDK |
 | `/register`（客户端登记） | SDK 调我们的 provider |
 | `/authorize` | SDK 校验参数后调我们的 provider，我们把人带到登录页 |
 | `/token`（换 token、续期） | SDK 校验 PKCE 后调我们的 provider |
 | `/revoke` | SDK 调我们的 provider |
-| `/login` 和确认页 | 我们自己写 |
+| `/sign-in` 登录页 | 我们自己写 |
 
-SDK 现在用的 `token_verifier`（固定 token）和 `auth_server_provider` 不能同时给。两种都开时，由我们的 provider 在 `load_access_token` 里两种都认。
+**比过的两种形状。**
 
-**新模块。**
+| | A：登录页加确认页 | B：一页里输密码并同意 |
+| --- | --- | --- |
+| 两页之间怎么记住人 | 要一个浏览器会话和 cookie | 不用记 |
+| 跨站提交 | 要另外防，因为 cookie 会自动带上 | 提交里就有密码，别的网站编不出来 |
+| 同一个浏览器里登录两个人 | 要先退出 | 每次都问密码，直接就行 |
 
-- `signin/`：provider、登录页和确认页、密码核对。它在 `identity` 旁边，引用 `core` 和 `store`，不引用 `usecases`。`tests/test_core_boundary.py` 的分层表要加上它。
-- `store/` 加一个文件管登录用的表。只加新表，不动旧表：
+选 B。
 
-| 表 | 内容 |
+**一套账号。** `users` 表是唯一的名单。密码是它旁边的一张新表，因为旧表不能改。没有行就表示还在用演示密码，所以新建数据库时不用给每个人算一次 scrypt。token 只指向用户编号，`Principal` 每次由 `identity.current_principal()` 从 `load_directory` 现算。固定 token 也走这个函数。
+
+**模块。** `signin/` 在 `identity` 上面、`calls` 下面，不引用 `usecases` 和 `calls`：
+
+| 文件 | 内容 |
 | --- | --- |
-| `oauth_clients` | 登记过的客户端：名字、回跳地址 |
-| `sign_ins` | 一次登录：谁、哪个客户端、什么时候、什么时候退出 |
-| `oauth_codes` | 授权码的摘要，几分钟过期，只能用一次 |
-| `oauth_tokens` | token 和续期凭证的摘要，属于哪次登录，什么时候过期 |
-| `sign_in_attempts` | 登录失败的记录，用来限制重试 |
+| `provider.py` | `SignIn`：SDK 端点调的函数，以及登录页的同意和拒绝 |
+| `clients.py` | 客户端能登记什么，回跳地址的规则 |
+| `passwords.py` | scrypt，核对密码，设密码 |
+| `memory.py` | 只活几分钟的东西：`Expiring` 和 `Tries` |
+| `page.py`、`page.css`、`words.py` | 登录页、它的样式、两种语言的全部文字 |
 
-作废一次登录，就是把它名下的 token 全部删掉，所以 token 要挂在 `sign_ins` 上，而不是直接挂在用户上。
+库里的五张新表见第 7 节，读写它们的函数在 `store/sign_ins.py`。
 
-**几个容易错的地方。**
+只活几分钟的东西放在内存里：等人登录的请求（10 分钟）、授权码（有效 1 分钟，用过的再记 1 小时，好认出第二次使用）、输错密码的次数（15 分钟）。只有一个进程，重启时丢了就重新登录一次。没登录的人也能让它们变多，所以都有上限。请求和授权码最多各 1000 条，满了就丢最旧的。输错的次数记在 4096 个固定的格子里，用户名按摘要落到其中一格，从不丢弃。所以乱填一堆名字，既冲不掉真用户的次数，也试不出哪些用户存在。代价是乱填可以让别人也要等，但知道用户名的人本来就能让那个人等。
 
-- 登记是公开的，谁都能登记一个客户端。所以确认页必须写明客户端的名字和回跳地址，人点了同意才发授权码。回跳地址只接受本机地址和 https。
-- `/authorize` 到登录页之间的状态放在 server 这边，页面上只带一个随机编号，这样参数不会在浏览器里被改。
-- 登录页是这个 server 上第一个能写入的网页。它要防跨站提交，不能被别的网站嵌进框架里。
+**一次登录从哪里算起。** 人按下同意的那一刻就写 `sign_ins`，不等客户端来换 token。这样在换 token 之前改了密码，这次登录也会作废。核对密码和写库之间密码被改掉时，写库的事务会再比一次。
+
+**几个容易错的地方，和现在的做法。**
+
+- 登记是公开的，谁都能登记一个客户端，名字也由它自己写。登录页写明名字和回跳地址，全部转义，看不见的字符和控制字符在登记时就去掉。没有带来过登录的客户端只留最新的 1000 个，每个最多 10 个地址，每个地址 500 个字符。
+- 登记的客户端一律当作没有密钥的公开客户端，靠 PKCE。登记的答复里写明这一点。作用域（scope）没有意义，登记和 `/authorize` 时要什么都不报错，也不给。续期时要作用域，SDK 会回答 `invalid_scope`。
+- `/authorize` 到登录页之间的参数放在 server 这边，页面上只带一个随机编号，这样参数不会在浏览器里被改。
+- 登录页不能被别的网站嵌进框架里，也没有脚本。它和 SDK 的登录端点由 `http.py` 统一检查 Host 头。
+- CSP 里故意没有 `form-action`。浏览器把它也用在提交之后的每一次跳转上，而回跳地址之后还会跳到哪里，只有客户端知道。页面没有脚本，写进去的内容都转义了，所以少了它不影响安全。
+- 连按两次登录按钮，两次得到同一个回跳地址。否则浏览器只看第二次的回答，而那个请求已经用掉了。
+- 授权码或续期凭证第二次出现，就结束那次登录。续期在一个 `BEGIN IMMEDIATE` 事务里先看再标记，所以同时来的两次只有一次成功。授权码的标记在内存里，看和标记之间没有 `await`。
+- 用过的续期凭证留到那次登录结束，过期了也留，否则认不出第二次使用。过期的 access token 和已结束的登录的 token，在发新 token 时顺便删掉。
+- 每次核对密码都算一次 scrypt，不管有没有这个用户、有没有设过密码，所以从耗时看不出来。它在线程里算，同时最多四个，再有 32 个在排队时，新来的直接得到“正忙”，免得有人灌请求让大家都等。次数在核对之前就加上，所以同时发很多次也绕不过去。
+- 固定 token 和登录可以同时开，由同一个 `load_access_token` 认。
+- 登录要用 https，或者 `localhost` 和 `127.0.0.1`。SDK 只认这两个名字的 http 地址。`--host` 写了别的地址（包括 0.0.0.0）又没有 `--public-url` 时，只能用固定 token，没有就拒绝启动。容器里监听 0.0.0.0，所以启动命令写明了 `--public-url http://127.0.0.1:8322`。
+- 演示密码只在请求确实来自本机时默认有效。`--public-url` 和 `--allow-host` 都说明有东西从别处转发请求过来，所以写了其中一个就不认。
+- 过期的 access token 也能用来退出登录。否则客户端以为退出了，30 天的续期凭证却还有效。
+- `/authorize` 的参数有错时，SDK 按规范直接跳回客户端登记的地址，不先显示页面。登记是公开的，所以一个以本 server 地址开头的链接，可以把人带到别的网站。这是 SDK 的行为，没有改。认清地址栏再输密码。
+- 一次登录记着它是为哪个地址发的。换了 `--public-url`，旧 token 就不认了。
+- MCP 会话属于客户端和用户这一对。续期后两者都没变，会话继续可用。
+- 数据库正忙时，登录端点返回 503 和 `Retry-After`，登录页请人再试一次，那次请求和授权码都不会作废。
 - 实时页面和 REST 仍然不分身份、不要登录，规则不变，见 7.2 节。登录只管 `/mcp`。
-- MCP 会话属于建立它的用户，这条已经有了。token 续期后还是同一个人，会话要继续可用。
 
-**测试接缝。** 用 SDK 自带的 OAuth 客户端走完整流程，测试代替人去提交登录页和确认页。每条规则一个用例：密码错、授权码用两次、PKCE 不对、token 过期、给别的 server 的 token、续期凭证重用、退出后旧 token 失效、不同意时不发授权码。
-
-**动手前还没证实的事。**
-
-- Claude Code 对同一个地址的两个条目，会不会共用一次登录。它的文档只说“按端点保存登录”。如果共用，一个会话里就没法同时是两个人，这正好是我们要的效果，但演示文档要按实际情况写。
-- Claude Code 在非交互方式下不能登录，文档写明了。所以无人值守的验收仍然要用固定 token，或者先登录好再跑。
-- 协议草案把客户端登记标成了过时，推荐客户端用一个网址当自己的编号。SDK 2.4.0 的 server 端只有登记，没有后一种。先做登记，Claude Code 和 Inspector 都支持。
-- SDK 的端点在 `--host` 不是本机地址、又没有 TLS 时会怎样，没有试过。
+**和方案不同的一处。** 换 token 和续期的请求里也可以带 `resource`。SDK 2.4.0 不把它交给 provider，所以那里写了别的地址不会报 `invalid_target`，只是被忽略。发出的 token 仍然只对这个 server 有效。`/authorize` 里写别的地址会被拒绝。
 
 ### 6.2 权限
 
@@ -604,7 +623,7 @@ README 写明了这两点。
 
 成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。查不到或看不到的单据和任务，记的是 `failed` 和 `NOT_FOUND`，不是 `denied`。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
 
-没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。
+没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。登录和退出不是工具调用，记在 `sign_in_events`，不在这里。
 
 ### 6.6 其余运行层工具
 
@@ -634,16 +653,23 @@ README 写明了这两点。
 | `idempotency_keys` | `user_id` 加 `key` 为主键、`process_key`、`form`（第一次提交的）、`instance_id` |
 | `confirmation_tokens` | `token_hash`、`user_id`、`fingerprint`、`expires_at`、`used_at` |
 | `audit_log` | 见 6.5 节 |
+| `passwords` | `user_id` 为主键、`scrypt`（参数、盐和摘要）、`set_at`。没有行就是演示密码 |
+| `oauth_clients` | `id`、`name`、`redirect_uris`、`registered_at` |
+| `sign_ins` | 一次登录：`id`（随机）、`user_id`、`client_id`、`resource`、`started_at`、`ended_at` |
+| `sign_in_tokens` | `token_hash` 为主键、`sign_in_id`、`kind`（access 或 refresh）、`expires_at`、`used_at` |
+| `sign_in_events` | `at`、`user_id`（用户名不存在时是空的）、`client_name`、`event` |
+
+一次登录结束，它名下的 token 就都不认了，所以 token 挂在 `sign_ins` 上，而不是直接挂在用户上。
 
 版本的两条不变量放在数据库约束里：一条流程最多一个草稿（部分唯一索引），`store` 不提供修改已发布版本的函数。实例记 `version_id`，所以新版本发布后在途单据仍读旧定义。
 
 `completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients` 和 `idempotency_keys` 是后加的四张表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。换 PostgreSQL 时把这一步换成对实例行加锁。
 
-**建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，演示前用。
+**建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，密码和登录也一起清掉，演示前用。
 
 `store` 是一个包，每个文件管一类数据，见第 4 节。对外的函数有三十多个，都从 `flowforge.store` 导入，读写库的都以事务 `tx` 为第一个参数。给引擎准备输入、保存输出的是这四个：
 
@@ -674,9 +700,10 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 `flowforge serve-http` 默认监听 127.0.0.1:8322：
 
-| 地址 | 内容 | 要 token 吗 |
+| 地址 | 内容 | 要登录吗 |
 | --- | --- | --- |
 | `/mcp` | MCP，Streamable HTTP | 要 |
+| `/sign-in`、`/authorize`、`/token`、`/register`、`/revoke`、`/.well-known/...` | 登录用的，见 6.1.1 | 不要 |
 | `/` 和 `/events` | 实时页面和它的事件流 | 不要 |
 | `/health` | 能读数据库就返回 `{"status": "ok"}` | 不要 |
 | `/api/processes` | 全部流程和它们的每个版本，包括草稿 | 不要 |
@@ -686,16 +713,16 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
 - **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`steps` 里的 `approved_by` 和 `waiting_for` 与 `get_instance` 的 `current_nodes` 同名同义，只是 `steps` 列出全部节点，见 7.1 节。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
-- **为什么页面和 REST 不要 token**：它们不分身份，显示全部数据，所以默认只给本机看。
-- **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp` 和 `/health`，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
-- **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。
-- **防外部网站**：所有地址都检查 Host 头，外部网站不能把自己的域名指到这个端口来读数据。Origin 头只在 `/mcp` 上检查，不认识的来源得到 403。页面和 REST 不看 Origin：它们只读，也不发 CORS 头，所以浏览器不会把内容交给别的网站。
-- **反向代理**：监听 127.0.0.1 时页面总是在的。前面放一个反向代理，页面也就跟着公开了，要由代理挡住除 `/mcp` 以外的地址。
+- **为什么页面和 REST 不要登录**：它们不分身份，显示全部数据，所以默认只给本机看。
+- **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp`、`/health` 和登录用的地址，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
+- **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。`--public-url` 的主机名自动加进来。
+- **防外部网站**：所有地址都检查 Host 头，外部网站不能把自己的域名指到这个端口来读数据。Origin 头只在 `/mcp` 上检查，不认识的来源得到 403。`/token`、`/register`、`/revoke` 和 `/.well-known/` 由 SDK 发 CORS 头，因为有的客户端跑在浏览器里。它们不靠 cookie，所以别的网站拿不到多余的东西。页面和 REST 不看 Origin：它们只读，也不发 CORS 头，所以浏览器不会把内容交给别的网站。
+- **反向代理**：监听 127.0.0.1 时页面总是在的。前面放一个反向代理，页面也就跟着公开了，要由代理挡住除 `/mcp` 和登录地址以外的地址。设了 `--public-url` 时，启动输出会提醒这一点。
 - **停止**：收到信号后最多等 2 秒，不会被一直连着的客户端拖住。
 
-**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`，对外由 compose 限制在 127.0.0.1。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。没有自动测试去构建镜像。自动测试只验证启动命令和健康检查命令本身。
+**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`、`--demo-passwords` 和 `--public-url http://127.0.0.1:8322`，对外由 compose 限制在 127.0.0.1。没有 `.env` 也能启动。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，谁都能用公开的密码登录，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。那是在加登录之前。没有自动测试去构建镜像。自动测试只验证启动命令和健康检查命令本身。
 
-## 8. 测试的四个接缝
+## 8. 测试的五个接缝
 
 | 层 | 怎么测 | 需要什么 |
 | --- | --- | --- |
@@ -703,6 +730,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
 | `calls`、`tools`、`server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
 | `http` 和 `web` | 起一个真的进程，用 SDK 的 HTTP 客户端和普通 HTTP 请求去连 | 空闲端口 |
+| `signin` | 同上。用 SDK 自带的 OAuth 客户端走完整流程，测试代替人去提交登录页，其余规则用手写的请求一条一条试 | 空闲端口。时间靠改库里的过期时间，或者给 `SignIn` 一个假的时钟 |
 
 几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
 
@@ -738,10 +766,16 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 ## 11. 仍未证明的事
 
-- Docker 只手动测过一次，见 7.2 节。没有自动测试去构建镜像。
-- Claude Code 连 HTTP 只手动测过一次，五个用户都用过。自动测试用的是 SDK 自己的客户端。
+- Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。之后改过启动命令，也让 compose 不再需要 `.env`，这两处没有在容器里试过。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。没有自动测试去构建镜像。
+- Claude Code 连 HTTP 只手动测过一次，五个固定 token 都用过。自动测试用的是 SDK 自己的客户端。
+- 登录没有用 Claude Code 试过。手动试过的是：SDK 的 OAuth 客户端配真的 Chrome，两个人各一个会话，员工发起、经理批准；以及 MCP Inspector 2.20 的命令行方式。
+- Claude Code 对同一个地址的两个条目，会不会共用一次登录。它的文档只说“按端点保存登录”。演示文档因此让两个人各开一个会话，并写明共用时要先退出。
+- Claude Code 在非交互方式下不能登录，文档写明了。所以无人值守的验收仍然要用固定 token，或者先登录好再跑。
+- 协议草案把客户端登记标成了过时，推荐客户端用一个网址当自己的编号。SDK 2.4.0 的 server 端只有登记，没有后一种。
+- `--public-url` 没有在真的 TLS 反向代理后面试过。自动测试只换 Host 头，看地址写得对不对。
+- 退出登录时已经打开的 MCP 事件流会不会立刻断开，没有试过。新的请求会得到 401。
 - Claude Desktop 没有试过，也不打算试。
-- MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。它的网页界面没有打开过。
+- MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。它的网页界面没有打开过。
 
 原来的两条设计前提都已实测：
 

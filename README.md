@@ -24,7 +24,8 @@ flowchart LR
         server["server.py<br/>puts the MCP server together"]
         tools["tools.py<br/>the 19 tools, all that an agent reads"]
         calls["calls.py<br/>role, transaction, audit row, envelope"]
-        identity["identity.py<br/>bearer token to user"]
+        signin["signin/<br/>OAuth server, sign-in page, passwords"]
+        identity["identity.py<br/>who a request acts for"]
         confirm["confirm.py<br/>preview, fingerprint, token"]
         usecases["usecases/<br/>one function per tool"]
         policy["policy.py<br/>roles of each tool"]
@@ -46,7 +47,8 @@ flowchart LR
     server --> tools
     tools --> calls
     calls --> confirm
-    calls --> identity
+    calls --> signin
+    signin --> identity
     confirm --> usecases
     usecases --> policy
     usecases --> views
@@ -88,7 +90,7 @@ Then ask for something:
 
 [docs/demo.md](docs/demo.md) continues from there in 21 steps, each with a prompt and the expected result. A test runs the same steps against the servers from `.mcp.json`.
 
-The user belongs to the connection, and no tool argument can change it. Five servers in one client are a shortcut for the demo, because they let the model choose who to act as. In real use, each person has one connection.
+The user belongs to the connection, and no tool argument can change it. Five servers in one client are a shortcut for the demo, because they let the model choose who to act as. In real use, each person has one connection and signs in, see [HTTP](#http).
 
 ## Live page
 
@@ -100,50 +102,84 @@ Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest 
 
 ## HTTP
 
-`serve-http` serves every user from one process on one port: MCP at `/mcp`, the live page at `/` and REST under `/api`. A bearer token says which user a call acts for.
+`serve-http` serves every user from one process on one port: MCP at `/mcp`, the live page at `/` and REST under `/api`. Each person signs in through the browser, and the client then acts as that person.
 
 ```sh
-cp .env.example .env
-uv run --env-file .env flowforge serve-http
+uv run flowforge serve-http
 ```
 
-With `--host`, the server listens on another IPv4 address. On an address that other machines can reach, it serves only `/mcp` and `/health`, because the page and REST need no login:
-
-| Option | What it does |
-| --- | --- |
-| `--allow-host NAME` | Lets clients use this host name or address, such as `192.168.1.20`. Repeat it for more. Without it, a client that uses any name but `--host`, `localhost` or `127.0.0.1` is refused |
-| `--with-page` | Serves the page and REST too. This shows all data to anyone who can reach the port |
-
-The tokens in `.env.example` are public. Replace them in `.env` before anyone else can reach the port. An MCP call without a known token gets the status 401.
-
-For Claude Code, an entry in `.mcp.json` has this shape:
+An entry for an MCP client has only the address:
 
 ```json
 {
   "mcpServers": {
-    "flowforge-dana": {
+    "flowforge": {
       "type": "http",
-      "url": "http://127.0.0.1:8322/mcp",
-      "headers": { "Authorization": "Bearer fake-demo-token-dana" }
+      "url": "http://127.0.0.1:8322/mcp"
     }
   }
 }
 ```
 
-The shape follows the [Claude Code documentation](https://code.claude.com/docs/en/mcp). A Claude Code session used all five users this way in a manual test. The automated HTTP tests connect with the client of the MCP Python SDK.
+Use the address exactly as the server prints it. `localhost` instead of `127.0.0.1` is another address to OAuth.
+
+1. The client connects without a token, gets the status 401 and learns where to sign in.
+2. It opens a page in the browser. The page names the client and the address it returns to, and asks for a user id and a password. You allow or deny.
+3. The client gets a token that belongs to you alone. It expires after an hour, and the client renews it by itself.
+
+The accounts are the users of the platform, with the roles they have there. A changed role counts on the next call. Until a user gets a password of their own, the public demo password `brightwater-demo` works:
+
+| Command | What it does |
+| --- | --- |
+| `flowforge set-password USER` | Asks for a new password, or reads one line from a pipe. Ends the sign-ins of that user |
+| `flowforge sign-ins` | Lists who signed in, failed to or signed out, when and with which client |
+| `flowforge reset` | Clears passwords and sign-ins too |
+
+The server is its own OAuth authorization server and follows the authorization part of the MCP specification. Clients register themselves. Tokens are stored as hashes, survive a restart and work for this server only. A client that signs out ends all tokens of that sign-in. So does a refresh token or a code that is used twice.
+
+### Letting others in
+
+Passwords must not cross a network without TLS. So put a proxy with TLS in front, and tell the server its address:
+
+```sh
+uv run flowforge set-password dana
+uv run flowforge serve-http --public-url https://flow.example
+```
+
+The proxy has to pass on `/mcp`, `/sign-in`, `/authorize`, `/token`, `/register`, `/revoke` and `/.well-known/`. Keep it from passing on anything else, because the page and REST need no login.
+
+| Option | What it does |
+| --- | --- |
+| `--public-url URL` | How clients reach the server: an https address without a path. The demo password is then refused |
+| `--demo-passwords` | Accepts the public demo password although others can reach the server |
+| `--host ADDRESS` | Listens on another IPv4 address. If other machines can reach it, the server has no page and no REST, and without `--public-url` nobody can sign in from there |
+| `--allow-host NAME` | Lets clients use this host name or address, such as `192.168.1.20`. Repeat it for more. The demo password is then refused. Without it, a client that uses any name but `--host`, `localhost`, `127.0.0.1` or the public one is refused |
+| `--with-page` | Serves the page and REST on any address. This shows all data to anyone who can reach the port |
+
+### Scripts and unattended agents
+
+They cannot open a browser. For them, `FLOWFORGE_TOKENS` adds fixed bearer tokens beside sign-in. It is off unless you set it. Each token is a long-lived credential: it does not expire, and whoever has it acts as that user. [.env.example](.env.example) shows the format, with public tokens that you have to replace:
+
+```sh
+cp .env.example .env   # then take the # away in front of FLOWFORGE_TOKENS
+uv run --env-file .env flowforge serve-http
+```
+
+The client sends one as `Authorization: Bearer TOKEN`.
+
+The automated tests sign in with the OAuth client of the MCP Python SDK. By hand, the same client signed in two people through Chrome, and the MCP Inspector 2.20 signed in from its command line. Claude Code was tested over HTTP with fixed tokens, but not with sign-in yet.
 
 ## Docker
 
 ```sh
-cp .env.example .env
 docker compose up --build
 ```
 
-This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the database in a volume. The container runs with `--with-page`, and `docker-compose.yml` publishes the port on 127.0.0.1 only.
+This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the database in a volume. It needs no `.env` file, and reads one if it is there. The container runs with `--with-page` and `--demo-passwords`, and `docker-compose.yml` publishes the port on 127.0.0.1 only.
 
-Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in front, Docker publishes the port to the network, and everyone there can read every request and the whole audit log. Use `-p 127.0.0.1:8322:8322`.
+Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in front, Docker publishes the port to the network. Everyone there can then read every request and the whole audit log, and sign in as any user with the public password. Use `-p 127.0.0.1:8322:8322`.
 
-Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. No automated test builds the image.
+Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. No automated test builds the image.
 
 ## REST
 
@@ -223,17 +259,22 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-`scripts/check` runs all four at once, with the tests in four groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
+`scripts/check` runs all four at once, with the tests in five groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
 
 ## Known limits
 
 - **A resubmission does not repeat earlier decisions.** Gateways that the request has already passed are not decided again. After a rejection, an applicant can raise the amount above a threshold without the extra step. The approvers who are asked again see the new amount, and the audit log keeps the old and the new value.
-- **The page and REST have no login.** They show everything to whoever can reach the port. That is why they are off on any address but a local one, unless you add `--with-page`. The Docker image has that option, so `docker run -p 8322:8322` without `127.0.0.1:` shows everything to the network. A reverse proxy on this machine also makes them reachable, even when the server listens on 127.0.0.1.
+- **The page and REST have no login.** Sign-in protects `/mcp` only. The page and REST show everything to whoever can reach the port. That is why they are off on any address but a local one, unless you add `--with-page`. The Docker image has that option, so `docker run -p 8322:8322` without `127.0.0.1:` shows everything to the network. A reverse proxy on this machine also makes them reachable, even when the server listens on 127.0.0.1.
 - **IPv4 only.** `serve-http` refuses an IPv6 address.
-- **Bearer tokens are static demo secrets.** They do not expire, changing them needs a restart, and the server has no TLS.
+- **The server has no TLS.** People can sign in at `localhost` and `127.0.0.1`, or through a proxy with TLS that `--public-url` names.
+- **Sign-in does not limit what one person can do.** Someone who signs in as five users in one client gives its agent all five. An agent that knows a password can sign in by itself, even without a browser.
+- **The demo password is public.** It is refused as soon as others can reach the server, or when `--public-url` or `--allow-host` says that they can, unless you add `--demo-passwords`. The Docker image has that option.
+- **Wrong passwords make everybody wait.** After five wrong tries in a row, a user has to wait 30 seconds before each further try, whoever made them.
+- **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
+- **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
 - **One SQLite file on one machine.** Writes happen one at a time. Every tool call writes an audit row, and a call that waits more than five seconds gets `BUSY`.
 - **No migrations.** A new version of the code can add tables to an existing file, but it cannot change a table. After such a change, run `reset`.
-- **People are seed data.** No tool adds or changes users, roles or departments.
+- **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
 - **A request cannot be withdrawn.** It ends only when it is completed.
 - **The validator is strict about parallel branches.** When two gateways test the same field, it can refuse a process whose bad path no real form would take.

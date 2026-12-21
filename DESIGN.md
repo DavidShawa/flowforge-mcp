@@ -322,6 +322,14 @@ The slip travels along the flows that the server recorded, 520ms per flow with `
 
 This is the only choreographed motion. State changes use short transitions of 150ms to 250ms, and a new or changed step fades from Rule over 1400ms. Reduced motion turns these off too.
 
+### Sign-in Page
+A page of its own at `/sign-in`. It uses the same paper and ink, without a script or any file of the live page.
+- **Frame:** A Carbon Blue bar with the logo and the language link, then one column of at most 480px on Desk. No card and no shadow.
+- **Who asks:** The form field strip as two printed boxes, one below the other: the client, and the address it returns to. Both are data and are shown as written.
+- **Inputs:** White, with a 1px Printing Blue outline, 3px corners and a small Printing Blue label above. They are at least 40px high, 44px on a phone, and their text is 1rem.
+- **Allow and Deny:** Allow is the primary button and comes first. Deny is the only second button in the system: Printing Blue text and outline without a fill, and Rule on hover.
+- **Refused:** The notice, above the inputs.
+
 ## Do's and Don'ts
 
 ### Do:
@@ -330,7 +338,7 @@ This is the only choreographed motion. State changes use short transitions of 15
 - **Do** put Ink text on every ply.
 - **Do** make a refusal as visible as a success: in the notice, on the step and in the activity list.
 - **Do** separate content with 1px rules and tone.
-- **Do** put new interface words in `words.js` in both languages.
+- **Do** put new interface words in `words.js` in both languages, and those of the sign-in page in `signin/words.py`.
 - **Do** draw the final state directly when motion is reduced or the tab is hidden.
 
 ### Don't:

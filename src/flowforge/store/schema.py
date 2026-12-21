@@ -204,3 +204,56 @@ audit_log = Table(
     Column("error_code", String),
     Column("detail", JSON(none_as_null=True)),
 )
+
+# --- Sign-in over HTTP. The accounts are the rows of `users`. ---
+
+passwords = Table(
+    "passwords",
+    metadata,
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+    Column("scrypt", String, nullable=False),
+    Column("set_at", UtcDateTime, nullable=False),
+)
+
+oauth_clients = Table(
+    "oauth_clients",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String),
+    Column("redirect_uris", JSON, nullable=False),
+    Column("registered_at", UtcDateTime, nullable=False),
+)
+
+sign_ins = Table(
+    "sign_ins",
+    metadata,
+    # Random, so that a code from before a reset can never point to a later sign-in.
+    Column("id", String, primary_key=True),
+    Column("user_id", ForeignKey("users.id"), nullable=False),
+    Column("client_id", ForeignKey("oauth_clients.id"), nullable=False),
+    Column("resource", String, nullable=False),
+    Column("started_at", UtcDateTime, nullable=False),
+    Column("ended_at", UtcDateTime),
+)
+
+sign_in_tokens = Table(
+    "sign_in_tokens",
+    metadata,
+    Column("token_hash", String, primary_key=True),
+    Column("sign_in_id", ForeignKey("sign_ins.id"), nullable=False),
+    Column("kind", String, nullable=False),
+    Column("expires_at", UtcDateTime, nullable=False),
+    Column("used_at", UtcDateTime),
+)
+
+sign_in_events = Table(
+    "sign_in_events",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("at", UtcDateTime, nullable=False),
+    # Empty when nobody has the name that was typed. It could be a password, so it is not kept.
+    Column("user_id", ForeignKey("users.id")),
+    # A copy, because a client that never led to a sign-in is deleted.
+    Column("client_name", String),
+    Column("event", String, nullable=False),
+)

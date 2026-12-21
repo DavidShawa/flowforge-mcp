@@ -2,6 +2,9 @@
 
 from flowforge.core.directory import Department, DepartmentId, Role, User, UserId
 
+# Works for every user without a password of their own. It is public, so it protects nothing.
+DEMO_PASSWORD = "brightwater-demo"
+
 DEPARTMENTS = [
     Department(DepartmentId("operations"), "Operations", UserId("marcus")),
     Department(DepartmentId("engineering"), "Engineering", UserId("maya")),

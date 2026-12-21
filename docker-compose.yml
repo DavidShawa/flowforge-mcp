@@ -1,10 +1,13 @@
-# First: cp .env.example .env
 services:
   flowforge:
     build: .
-    env_file: .env
+    # Optional. .env.example says what can be in it.
+    env_file:
+      - path: .env
+        required: false
     ports:
-      # Only this machine. The page and REST need no token and show everything.
+      # Only this machine. The page and REST show everything without a login, and the demo password
+      # that signs in as any user is public.
       - "127.0.0.1:8322:8322"
     volumes:
       - data:/data

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Runs every check at once: the tests in four groups, mypy and ruff. Exits 1 if any of them fails.
+# Runs every check at once: the tests in five groups, mypy and ruff. Exits 1 if any of them fails.
 set -u
 cd "$(dirname "$0")/.."
 
-group_1=() group_2=() group_3=() group_4=()
+group_1=() group_2=() group_3=() group_4=() group_5=()
 for file in tests/test_*.py; do
     case "$(basename "$file")" in
+        test_sign_in.py) group_5+=("$file") ;;
         test_c*) group_1+=("$file") ;;
         test_s* | test_u*) group_2+=("$file") ;;
         test_d* | test_e* | test_f*) group_3+=("$file") ;;
@@ -25,6 +26,7 @@ start "tests 1" uv run pytest -q "${group_1[@]}"
 start "tests 2" uv run pytest -q "${group_2[@]}"
 start "tests 3" uv run pytest -q "${group_3[@]}"
 start "tests 4" uv run pytest -q "${group_4[@]}"
+start "tests 5" uv run pytest -q "${group_5[@]}"
 start "mypy" uv run mypy
 start "ruff check" uv run ruff check
 start "ruff format" uv run ruff format --check

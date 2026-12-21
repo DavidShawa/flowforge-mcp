@@ -25,21 +25,25 @@ from flowforge.examples import load_example
 from flowforge.store import Store, list_audit
 
 ROOT = Path(__file__).parent.parent
-[TOKENS] = re.findall(r"^FLOWFORGE_TOKENS=(.*)$", (ROOT / ".env.example").read_text(), re.M)
+# Off by default, so the line in the example is a comment.
+[TOKENS] = re.findall(r"^# FLOWFORGE_TOKENS=(.*)$", (ROOT / ".env.example").read_text(), re.M)
 FORM = {"item": "Oscilloscope", "amount": 8000}
 
 
 @contextmanager
-def serving(path: Path, *options: str) -> Iterator[tuple[str, subprocess.Popen[str]]]:
+def serving(
+    path: Path, *options: str, tokens: str = TOKENS
+) -> Iterator[tuple[str, subprocess.Popen[str]]]:
     process = subprocess.Popen(
         [sys.executable, "-m", "flowforge", "serve-http", *options, "--port", "0"],
-        env=os.environ | {"FLOWFORGE_DB": str(path), "FLOWFORGE_TOKENS": TOKENS},
+        env=os.environ | {"FLOWFORGE_DB": str(path), "FLOWFORGE_TOKENS": tokens},
         stdout=subprocess.PIPE,
         text=True,
     )
     try:
         assert process.stdout is not None
         [_, mcp, _] = [process.stdout.readline() for _ in range(3)]
+        # With --public-url, the address of this process comes last.
         yield mcp.split()[-1].removesuffix("/mcp"), process
     finally:
         process.kill()
@@ -394,8 +398,6 @@ def test_the_health_check_of_the_container_passes_and_fails(empty_url: str) -> N
 @pytest.mark.parametrize(
     ("tokens", "complaint"),
     [
-        (None, "set FLOWFORGE_TOKENS"),
-        ("", "set FLOWFORGE_TOKENS"),
         ("alice=secret-1,mallory=secret-2", "entry 2 of FLOWFORGE_TOKENS is for an unknown user"),
         ("secret-1=alice", "unknown user"),
         ("alice=", "entry 1"),
@@ -405,11 +407,8 @@ def test_the_health_check_of_the_container_passes_and_fails(empty_url: str) -> N
         ("alice=secret-1,dana=secret-1", "entry 2 of FLOWFORGE_TOKENS repeats"),
     ],
 )
-def test_it_refuses_to_start_without_good_tokens(
-    tmp_path: Path, tokens: str | None, complaint: str
-) -> None:
-    env = {} if tokens is None else {"FLOWFORGE_TOKENS": tokens}
-    result = flowforge(tmp_path, "serve-http", "--port", "0", **env)
+def test_it_refuses_to_start_with_bad_tokens(tmp_path: Path, tokens: str, complaint: str) -> None:
+    result = flowforge(tmp_path, "serve-http", "--port", "0", FLOWFORGE_TOKENS=tokens)
     assert result.returncode != 0
     assert complaint in result.stderr and "Traceback" not in result.stderr
     assert "secret" not in result.stdout + result.stderr

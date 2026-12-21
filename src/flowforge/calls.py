@@ -17,8 +17,9 @@ from flowforge.audit_detail import write_detail
 from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, TokenRequired
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
-from flowforge.identity import BearerTokens
+from flowforge.identity import FixedTokens, current_principal
 from flowforge.policy import require_role
+from flowforge.signin import SignIn
 from flowforge.store import AuditEntry, Outcome, Store, StoreBusy, TargetType, insert_audit
 from flowforge.usecases import Done
 
@@ -48,7 +49,8 @@ def _utc_now() -> datetime:
 @dataclass(frozen=True)
 class App:
     store: Store
-    caller: Principal | BearerTokens  # one user for the whole process, or one for each request
+    # One user for the whole process, or what tells the user of each request.
+    caller: Principal | SignIn | FixedTokens
     now: Callable[[], datetime] = _utc_now
     always_use_tokens: bool = False
 
@@ -58,8 +60,8 @@ Ctx = Context[App, Any]
 
 def resolve_principal(ctx: Ctx) -> Principal:
     """The only function that knows where the identity of a caller comes from."""
-    caller = ctx.request_context.lifespan_context.caller
-    return caller.current_principal() if isinstance(caller, BearerTokens) else caller
+    app = ctx.request_context.lifespan_context
+    return app.caller if isinstance(app.caller, Principal) else current_principal(app.store)
 
 
 # --- One call: policy, transaction, audit row, envelope ---

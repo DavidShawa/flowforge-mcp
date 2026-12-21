@@ -1,0 +1,218 @@
+/* The look of the live page, see DESIGN.md. A copy, because this page works without the other. */
+:root {
+  --ink: oklch(0.27 0.075 264);
+  --carbon: oklch(0.29 0.105 264);
+  --carbon-high: oklch(0.38 0.115 264);
+  --on-carbon: oklch(0.97 0.012 264);
+  --print: oklch(0.5 0.15 262);
+  --rule: oklch(0.87 0.028 262);
+  --desk: oklch(0.955 0.014 262);
+  --sheet: oklch(1 0 0);
+  --refusal: oklch(0.51 0.19 27);
+  --ply-2: oklch(0.93 0.135 100);
+  --ply-3: oklch(0.875 0.1 148);
+
+  color: var(--ink);
+  background: var(--desk);
+  font: 0.875rem / 1.45 "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+p,
+dl,
+dd {
+  margin: 0;
+}
+svg {
+  flex: none;
+}
+:focus-visible {
+  outline: 2px solid var(--print);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 24px;
+  background: var(--carbon);
+  color: var(--on-carbon);
+}
+header a {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  color: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+header a:hover {
+  background: oklch(1 0 0 / 0.1);
+}
+header a:focus-visible {
+  outline-color: var(--sheet);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+.brand svg {
+  width: 26px;
+  height: 26px;
+}
+.ply-3 {
+  fill: var(--ply-3);
+}
+.ply-2 {
+  fill: var(--ply-2);
+}
+.sheet {
+  fill: var(--sheet);
+}
+.mark {
+  fill: none;
+  stroke: var(--carbon);
+  stroke-width: 1.8;
+}
+main {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 40px 24px;
+}
+h1 {
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+h1 + p {
+  margin-top: 10px;
+}
+dl {
+  margin: 18px 0 14px;
+  border: 1px solid var(--print);
+  border-radius: 3px;
+  background: var(--sheet);
+}
+dl div {
+  padding: 5px 12px 7px;
+}
+dl div + div {
+  border-top: 1px solid var(--print);
+}
+dt,
+label {
+  color: var(--print);
+  font-size: 0.75rem;
+}
+dd {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+small {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+form {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule);
+}
+.notice {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 5px 10px 6px;
+  border: 1px solid var(--refusal);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: var(--refusal);
+}
+.notice svg {
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+label {
+  display: block;
+  margin-bottom: 4px;
+}
+input {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 14px;
+  padding: 6px 12px;
+  border: 1px solid var(--print);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: inherit;
+  font: inherit;
+  /* Below 16px, a phone zooms in when the field gets the focus. */
+  font-size: 1rem;
+}
+.answers {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+button {
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--print);
+  border-radius: 4px;
+  background: var(--print);
+  color: var(--sheet);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+  transition: background-color 150ms;
+}
+button:hover {
+  background: var(--carbon-high);
+}
+button:active {
+  background: var(--carbon);
+}
+.second {
+  background: transparent;
+  color: var(--print);
+}
+.second:hover,
+.second:active {
+  background: var(--rule);
+}
+@media (max-width: 700px) {
+  header {
+    padding: 8px 16px;
+  }
+  main {
+    padding: 24px 16px;
+  }
+  header a,
+  input,
+  button {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}

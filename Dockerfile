@@ -17,6 +17,8 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 FLOWFORGE_DB=/data/flowforge.db
 USER flowforge
 EXPOSE 8322
-# --with-page shows all data to anyone who can reach the port. docker-compose.yml publishes it on
-# 127.0.0.1 only. With docker run, write -p 127.0.0.1:8322:8322 and not -p 8322:8322.
-CMD ["flowforge", "serve-http", "--host", "0.0.0.0", "--with-page", "--port", "8322"]
+# --with-page shows all data to anyone who can reach the port, and --demo-passwords lets them sign in
+# as any user with a public password. docker-compose.yml publishes the port on 127.0.0.1 only. With
+# docker run, write -p 127.0.0.1:8322:8322 and not -p 8322:8322. --public-url is the address on the
+# machine that runs the container, so another port there needs another --public-url.
+CMD ["flowforge", "serve-http", "--host", "0.0.0.0", "--with-page", "--demo-passwords", "--public-url", "http://127.0.0.1:8322", "--port", "8322"]

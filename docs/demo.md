@@ -256,32 +256,50 @@ Expected: `PERMISSION_DENIED`. Only an admin can read it without naming a reques
 
 Expected: the calls that were refused because of who made them, starting with the newest. The attempt by Ines Costa in step 6 is not one of them. It was answered with `NOT_FOUND`, so its outcome is `failed`.
 
-## Connect over HTTP instead
+## Two people, two sessions
 
-One process can serve every user on one port. The bearer token of a request says who it acts for. Stop the live page first if you like, because this process has it too.
+Everything above ran in one session, because `.mcp.json` gives it five users over stdio. That is a shortcut for the demo: the model picks who it acts for, and nobody proves who they are. Over HTTP, a connection belongs to the person who signed in, so this part needs two sessions.
+
+Start the server on the same `flowforge.db`. It has the live page too, so you can stop `flowforge watch` first:
 
 ```sh
-cp .env.example .env
-uv run --env-file .env flowforge serve-http
+uv run flowforge serve-http
 ```
 
-It uses the same `flowforge.db`. MCP is at `http://127.0.0.1:8322/mcp`, and the live page is at `http://127.0.0.1:8322`. Register one entry for each user that you want to act as:
+Make two empty folders, one for Dana and one for Maya. Put this `.mcp.json` into both. It has an address and no secret:
 
 ```json
 {
   "mcpServers": {
-    "flowforge-dana": {
+    "flowforge": {
       "type": "http",
-      "url": "http://127.0.0.1:8322/mcp",
-      "headers": { "Authorization": "Bearer fake-demo-token-dana" }
+      "url": "http://127.0.0.1:8322/mcp"
     }
   }
 }
 ```
 
-This is the shape in the Claude Code documentation. A Claude Code session used all five users this way in a manual test. The automated tests connect with the client of the MCP Python SDK.
+Start a client in Dana's folder and let it connect to `flowforge`. It opens a page in the browser that names the client and the address it returns to. Sign in as `dana` with the demo password `brightwater-demo`, and allow it. In that session:
 
-A call without a known token gets the HTTP status 401. The tokens in `.env.example` are public, so replace them before anyone else can reach the port.
+> Start a purchase request for a lab microscope for 12000 USD. Then try to approve it yourself.
+
+Expected: `start_process_instance` creates the request. The approval is refused with `NOT_ASSIGNEE`, because Dana Lee is the applicant. There is no other user in this session to try it with.
+
+Start a client in Maya's folder and sign in as `maya`. The page asks for a password every time, so the browser does not mix the two up. If this client is signed in as Dana already, it shares sign-ins between folders. Sign out there and sign in again as Maya. In that session:
+
+> What is waiting for my approval? Approve the microscope.
+
+Expected: the list has Dana's request. After the confirmation, it moves on to the finance review, because the amount is above 10,000.
+
+The operator sees who signed in, when and with which client:
+
+```sh
+uv run flowforge sign-ins
+```
+
+Both sign-ins are listed, the newest first. The audit log names `dana` for the start and `maya` for the approval.
+
+The automated tests sign in this way with the client of the MCP Python SDK. This part has not been tried in Claude Code yet.
 
 ## What was recorded
 

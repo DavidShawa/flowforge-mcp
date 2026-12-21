@@ -26,14 +26,24 @@ MAY_IMPORT: dict[str, set[str]] = {
     "usecases": {"audit_detail", "core", "examples", "policy", "store", "views"},
     "confirm": {"core", "store", "usecases", "views"},
     "identity": {"core", "store"},
-    "calls": {"audit_detail", "confirm", "core", "identity", "policy", "store", "usecases"},
+    "signin": {"core", "identity", "seed", "store"},
+    "calls": {
+        "audit_detail",
+        "confirm",
+        "core",
+        "identity",
+        "policy",
+        "signin",
+        "store",
+        "usecases",
+    },
     "tools": {"calls", "confirm", "core", "store", "usecases", "views"},
-    "server": {"calls", "identity", "tools"},
+    "server": {"calls", "identity", "signin", "tools"},
     "web": {"audit_detail", "core", "store", "views"},
-    "http": {"calls", "server", "web"},
-    "__main__": {"calls", "core", "http", "identity", "server", "store", "web"},
+    "http": {"calls", "identity", "server", "signin", "store", "web"},
+    "__main__": {"calls", "core", "http", "identity", "server", "signin", "store", "web"},
 }
-MAY_IMPORT_THE_MCP_SDK = {"calls", "http", "identity", "server", "tools"}
+MAY_IMPORT_THE_MCP_SDK = {"calls", "http", "identity", "server", "signin", "tools"}
 
 
 def imports_of(path: Path) -> Iterator[str]:

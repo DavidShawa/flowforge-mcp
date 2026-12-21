@@ -37,7 +37,7 @@ def create_app(
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # Keeps a website from reading the page by pointing its own name at this machine.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=names)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=names, www_redirect=False)
     app.include_router(create_health(store))
     if not with_page:
         return app

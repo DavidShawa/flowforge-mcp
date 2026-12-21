@@ -3,15 +3,33 @@ import os
 import re
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
+from getpass import getpass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flowforge.calls import App
 from flowforge.core.directory import Principal, UserId
 from flowforge.identity import read_tokens
 from flowforge.server import build_server
-from flowforge.store import Store, load_directory
+from flowforge.signin import UnfitPassword, set_password
+from flowforge.store import (
+    SignInEvent,
+    SignInEventName,
+    Store,
+    load_directory,
+    newest_sign_in_events,
+)
 
 HOST_NAME = re.compile(r"[A-Za-z0-9._-]+")
+DEFAULT_PORTS = {"http": 80, "https": 443}
+WHAT_HAPPENED: dict[SignInEventName, str] = {
+    "signed_in": "signed in",
+    "failed": "sign-in failed",
+    "signed_out": "signed out",
+    "reused": "ended: a code or refresh token was used twice",
+    "password_changed": "ended: new password",
+}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -20,14 +38,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         description="Demo MCP server: an agent builds approval workflows, then runs them.",
         epilog="FLOWFORGE_DB names the SQLite file. The default is flowforge.db in this directory. "
         "FLOWFORGE_CONFIRM=token makes the MCP servers confirm with tokens, whatever the client "
-        "supports. FLOWFORGE_TOKENS has the bearer tokens for serve-http, as "
-        "alice=TOKEN,dana=TOKEN.",
+        "supports. FLOWFORGE_TOKENS gives serve-http fixed bearer tokens for scripts, besides "
+        "sign-in, as alice=TOKEN,dana=TOKEN.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="serve MCP over stdio for the user named by FLOWFORGE_USER")
     http = commands.add_parser(
         "serve-http",
-        help="serve MCP over HTTP for the users in FLOWFORGE_TOKENS, with the live page and REST",
+        help="serve MCP over HTTP for everyone who signs in, with the live page and REST",
     )
     http.add_argument("--port", type=int, default=8322, help="the default is %(default)s")
     http.add_argument(
@@ -35,7 +53,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="127.0.0.1",
         type=address,
         help="the IPv4 address to listen on, by default %(default)s. On an address that other "
-        "machines can reach, only MCP and /health are served, unless you add --with-page",
+        "machines can reach, the page and REST are off, unless you add --with-page",
     )
     http.add_argument(
         "--with-page",
@@ -50,11 +68,38 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=client_name,
         metavar="NAME",
         help="a host name or IPv4 address, without a port, that clients may use to reach this "
-        "server. Repeat it for more. localhost, 127.0.0.1 and --host always work",
+        "server. Repeat it for more. localhost, 127.0.0.1 and --host always work. The demo "
+        "password is then refused",
+    )
+    http.add_argument(
+        "--public-url",
+        type=public_origin,
+        metavar="URL",
+        help="how clients reach this server when a proxy with TLS is in front of it, such as "
+        "https://flow.example. Without it, people can sign in only from this machine",
+    )
+    http.add_argument(
+        "--demo-passwords",
+        action="store_true",
+        help="accept the public demo password although others can reach this server. Then anyone "
+        "who reaches it can sign in as any user without a password of their own",
     )
     watch = commands.add_parser("watch", help="show every change live on a local web page")
     watch.add_argument("--port", type=int, default=8321, help="the default is %(default)s")
-    commands.add_parser("reset", help="delete all processes and requests, keep the seed users")
+    password = commands.add_parser(
+        "set-password",
+        help="give a user a password for serve-http, and end their sign-ins. Asks for it, or "
+        "reads one line from a pipe",
+    )
+    password.add_argument("user", metavar="USER", help="the id of the user, such as dana")
+    events = commands.add_parser("sign-ins", help="list who signed in and out, newest first")
+    events.add_argument(
+        "--limit", type=int, default=50, help="how many to list, by default %(default)s"
+    )
+    commands.add_parser(
+        "reset",
+        help="delete all processes, requests, passwords and sign-ins, keep the seed users",
+    )
     arguments = parser.parse_args(argv)
 
     path = Path(os.environ.get("FLOWFORGE_DB") or "flowforge.db")
@@ -63,6 +108,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         case "reset":
             store.reset()
             print(f"Reset {path}.")
+        case "set-password":
+            store.initialize()
+            change_password(store, arguments.user)
+        case "sign-ins":
+            store.initialize()
+            with store.read() as tx:
+                for event in newest_sign_in_events(tx, max(arguments.limit, 0)):
+                    print(sign_in_line(event))
         case "watch":
             from flowforge import web  # the MCP servers start faster without it
 
@@ -82,6 +135,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 arguments.port,
                 with_page=arguments.with_page,
                 client_names=arguments.allow_host,
+                public_url=arguments.public_url,
+                demo_passwords=arguments.demo_passwords,
             )
 
 
@@ -110,8 +165,35 @@ def client_name(text: str) -> str:
     return text
 
 
+def public_origin(text: str) -> str:
+    """Written as browsers and clients write it, because OAuth compares it as text."""
+    parts = urlsplit(text)
+    try:
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        host, port = "", None
+    is_safe = parts.scheme == "https" or (
+        parts.scheme == "http" and host in ("localhost", "127.0.0.1")
+    )
+    is_bare = parts.path in ("", "/") and not (parts.query or parts.fragment or "@" in parts.netloc)
+    if not (is_safe and is_bare and HOST_NAME.fullmatch(host)):
+        raise argparse.ArgumentTypeError(
+            f"'{text}' is not an https address without a path, such as https://flow.example. "
+            "http works only for localhost and 127.0.0.1."
+        )
+    end = "" if port in (None, DEFAULT_PORTS[parts.scheme]) else f":{port}"
+    return f"{parts.scheme}://{host}{end}"
+
+
 def serve_http(
-    store: Store, host: str, port: int, *, with_page: bool, client_names: Sequence[str]
+    store: Store,
+    host: str,
+    port: int,
+    *,
+    with_page: bool,
+    client_names: Sequence[str],
+    public_url: str | None,
+    demo_passwords: bool,
 ) -> None:
     from flowforge import http  # the stdio servers start faster without it
 
@@ -119,8 +201,17 @@ def serve_http(
     store.initialize()
     tokens = read_tokens(store)
     try:
-        app = App(store, tokens, always_use_tokens=always_use_tokens)
-        http.serve(app, host, port, with_page=with_page, client_names=client_names)
+        http.serve(
+            store,
+            host,
+            port,
+            fixed_tokens=tokens,
+            public_url=public_url,
+            demo_passwords=demo_passwords,
+            with_page=with_page,
+            client_names=client_names,
+            always_use_tokens=always_use_tokens,
+        )
     except OSError as error:
         sys.exit(f"flowforge: {host} port {port} cannot be used: {error.strerror}.")
 
@@ -130,6 +221,30 @@ def read_confirm() -> bool:
     if confirm not in (None, "", "token"):
         sys.exit(f"flowforge: FLOWFORGE_CONFIRM is '{confirm}', but it can only be 'token'.")
     return confirm == "token"
+
+
+def change_password(store: Store, name: str) -> None:
+    with store.read() as tx:
+        users = load_directory(tx).users
+    if name not in users:
+        sys.exit(f"flowforge: there is no such user. The users are: {', '.join(sorted(users))}.")
+    if sys.stdin.isatty():
+        password = getpass(f"New password for {name}: ")
+        if getpass("The same again: ") != password:
+            sys.exit("flowforge: the two passwords differ. Nothing was changed.")
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    try:
+        set_password(store, UserId(name), password, datetime.now(UTC))
+    except UnfitPassword as error:
+        sys.exit(f"flowforge: {error} Nothing was changed.")
+    print(f"{name} has a new password. Every earlier sign-in of {name} has ended.")
+
+
+def sign_in_line(event: SignInEvent) -> str:
+    user = event.user_id or "(no such user)"
+    client = event.client_name or "(no name)"
+    return f"{event.at:%Y-%m-%d %H:%M:%SZ}  {user:14}  {client}  {WHAT_HAPPENED[event.event]}"
 
 
 def find_principal(store: Store, user_id: UserId) -> Principal:

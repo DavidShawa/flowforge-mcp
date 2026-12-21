@@ -18,7 +18,11 @@ CHINESE_ON_PURPOSE = {
     "src/flowforge/web/static/index.html": {"这个页面需要"},
     "tests/test_usecases.py": {"审批"},
 }
-BOTH_LANGUAGES = {"src/flowforge/web/static/words.js", "tests/test_conventions.py"}
+BOTH_LANGUAGES = {
+    "src/flowforge/signin/words.py",
+    "src/flowforge/web/static/words.js",
+    "tests/test_conventions.py",
+}
 
 
 def test_a_table_that_a_database_file_may_already_have_is_never_changed(
@@ -55,8 +59,18 @@ def test_code_and_the_english_documents_have_no_chinese() -> None:
                     found[name] = words
     assert found == CHINESE_ON_PURPOSE, (
         "Code, comments, tool texts, tests, README.md and docs/ are in English. "
-        "Chinese for the live page belongs in web/static/words.js."
+        "Chinese for the live page belongs in web/static/words.js, and for the sign-in page in "
+        "signin/words.py."
     )
+
+
+def test_the_sign_in_page_has_the_colours_of_the_live_page() -> None:
+    def colours(name: str) -> set[tuple[str, str]]:
+        text = (ROOT / "src/flowforge" / name).read_text("utf-8")
+        return set(re.findall(r"^  (--[\w-]+): (oklch.*);$", text, re.M))
+
+    copied = colours("signin/page.css")
+    assert copied and copied <= colours("web/static/style.css")
 
 
 def test_the_readme_lists_every_tool_and_marks_those_for_admins() -> None:

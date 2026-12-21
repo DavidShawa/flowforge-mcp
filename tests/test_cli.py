@@ -16,13 +16,15 @@ from flowforge.examples import load_example
 from flowforge.store import Store, insert_process, list_audit, load_process
 
 
-def flowforge(cwd: Path, *command: str, **env: str) -> subprocess.CompletedProcess[str]:
+def flowforge(
+    cwd: Path, *command: str, typed: str = "", **env: str
+) -> subprocess.CompletedProcess[str]:
     inherited = {key: value for key, value in os.environ.items() if key[:10] != "FLOWFORGE_"}
     return subprocess.run(
         [sys.executable, "-m", "flowforge", *command],
         cwd=cwd,
         env=inherited | env,
-        stdin=subprocess.DEVNULL,
+        input=typed,
         capture_output=True,
         text=True,
         timeout=30,
