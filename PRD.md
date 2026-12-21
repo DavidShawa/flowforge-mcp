@@ -270,7 +270,7 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 3. 发起 3000 USD 与 8000 USD 两笔采购单，干跑与实际流转都能看出条件分支。
 4. 审批人在对话里查待办、看详情、让 agent 拟审批意见；批准与驳回必须人工确认才执行；越权操作被结构化拒绝。
 5. 全程审计日志可查：谁、何时、对哪条单、做了什么、意见是什么。
-6. Docker 一键启动，Claude Code 与 MCP Inspector 能连上并列出全部工具。Docker 手动测过一次，可以用。Claude Code 也手动测过一次，用五个用户连过 HTTP。MCP Inspector 还没有试过。
+6. Docker 一键启动，Claude Code 与 MCP Inspector 能连上并列出全部工具。Docker 手动测过一次，可以用。Claude Code 也手动测过一次，用五个用户连过 HTTP。MCP Inspector 2.20 用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。它的网页界面没有打开过。
 
 ## 10. 非目标
 

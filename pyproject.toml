@@ -3,6 +3,8 @@ name = "flowforge-mcp"
 version = "0.1.0"
 description = "Demo MCP server: an agent builds approval workflows, then runs them. Mock data only."
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.135",
     "mcp>=2.4,<3",

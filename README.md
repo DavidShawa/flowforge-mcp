@@ -237,3 +237,7 @@ uv run ruff format --check
 - **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
 - **A request cannot be withdrawn.** It ends only when it is completed.
 - **The validator is strict about parallel branches.** When two gateways test the same field, it can refuse a process whose bad path no real form would take.
+
+## License
+
+[MIT](LICENSE)

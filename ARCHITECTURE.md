@@ -687,7 +687,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 - Docker 只手动测过一次，见 7.2 节。没有自动测试去构建镜像。
 - Claude Code 连 HTTP 只手动测过一次，五个用户都用过。自动测试用的是 SDK 自己的客户端。
-- 没有用 MCP Inspector 试过。
+- Claude Desktop 没有试过，也不打算试。
+- MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。它的网页界面没有打开过。
 
 原来的两条设计前提都已实测：
 
