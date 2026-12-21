@@ -62,7 +62,7 @@ src/flowforge/
 		engine.py        InstanceState、Command、Event、start()、apply()、advance()
 		directory.py     Principal、Directory
 		errors.py        ErrorCode、DomainError
-	examples/            两份示例定义（JSON）
+	examples/            三份示例定义（JSON）
 	usecases.py          每个工具一个函数
 	store.py             表、事务、状态读写、种子数据
 	confirm.py           预演、指纹、令牌、摘要
@@ -335,7 +335,7 @@ class ToolResult(BaseModel, Generic[T]):
 
 最后两个只存在于 `server.py`，不是领域错误。`NOT_FOUND` 查的是流程时，`details.known_processes` 列出调用者能看到的流程。
 
-`create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第四个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
+`create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第二个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
 
 ### 6.4 确认
 
@@ -379,7 +379,7 @@ async def approve_request(
 
 ```json
 {
-	"summary": "Approve purchase request PR-0002 (USD 8,000, Dana Lee). Next step: Finance review.",
+	"summary": "Approve purchase request REQ-0002 (USD 8,000, Dana Lee). Next step: Finance review.",
 	"confirmation_token": "cf_...",
 	"expires_at": "2026-12-21T10:15:00Z",
 	"next_step": "Show the summary to the user. Call this tool again with confirmation_token only after the user explicitly agrees."

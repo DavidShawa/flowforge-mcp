@@ -27,7 +27,7 @@ from flowforge.core.directory import Directory, Role
 from flowforge.core.engine import FlowTaken, Token, TokenId, advance
 from flowforge.core.form import listed, mismatch
 
-MAX_MOVES = 400_000  # over all paths together, because a path costs what its tokens do
+MAX_MOVES = 100_000  # over all paths together, because a path costs what its tokens do
 # Two tokens on one node already prove a defect. Without a cap they can double at every fork.
 MAX_VISITS_PER_NODE = 4
 
