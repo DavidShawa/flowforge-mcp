@@ -37,7 +37,7 @@ Expected: `create_process` returns `PERMISSION_DENIED`. The tool is visible to e
 
 > As the admin, create a purchase approval process with the key `purchase_approval`. The form has an item, an amount in USD and an optional justification. The applicant's department manager approves first. Above 5,000 USD, someone in finance reviews it too. When it is approved, notify olivia in office administration.
 
-Expected: the agent reads `get_definition_schema`, then calls `create_process`. The draft is version 1. If the first attempt has mistakes, the validation report names the element and the agent corrects it with `update_process_draft`.
+Expected: the agent reads `get_definition_schema`, whose example is a different process, then calls `create_process`. The draft is version 1. If the first attempt has mistakes, the validation report names the element and the agent corrects it with `update_process_draft`.
 
 ## 3. Break it on purpose
 
@@ -55,7 +55,7 @@ Expected: the draft is valid.
 
 Expected: nothing is published until you confirm. How the question reaches you depends on what your client declares:
 
-- A client with MCP elicitation shows a confirmation request with the version and the full outline.
+- A client with MCP elicitation shows a confirmation request with the version, the form fields and every step.
 - Any other client gets `CONFIRMATION_REQUIRED` with a summary and a one-time token. The agent shows you the summary and calls again with the token after you agree.
 
 Decline once and check that nothing changed. Then publish and accept.
@@ -68,7 +68,7 @@ Expected: the request starts as `REQ-0001` and waits at the department manager.
 
 > As the manager, show what is waiting for me and approve it with the comment "Needed for the lab".
 
-Expected: the summary says that the next step is the finance review. After you confirm, the request is there.
+Expected: the summary says that the request then waits for the finance review, and that an approval cannot be undone. After you confirm, the request is there.
 
 ## 6. The wrong person cannot approve
 
@@ -110,7 +110,7 @@ Expected: `REQ-0004` starts on version 1.
 
 > As the admin, raise the finance threshold of the purchase process from 5,000 to 10,000 USD and publish it.
 
-Expected: the agent uses `create_draft_from_published` and `update_process_draft`. The confirmation says that version 2 replaces version 1.
+Expected: the agent uses `create_draft_from_published` and `update_process_draft`. The confirmation says that version 2 replaces version 1, and it shows the finance condition before and after.
 
 > As the employee, request a second spectrum analyzer for 8,000 USD. Then approve both requests as the manager.
 
@@ -124,10 +124,10 @@ Expected: `CONFIRMATION_REQUIRED` first, and the approval only on the second cal
 
 ## What was recorded
 
-Every tool call above left one row, including the refused and declined ones. Phase 1 has no tool for reading them, so this looks at the file directly without changing it:
+Every tool call above left one row, including the refused and declined ones. Phase 1 has no tool for reading them, so this reads the table directly. It works while the servers run and after they have stopped:
 
 ```sh
-sqlite3 -readonly flowforge.db \
+sqlite3 flowforge.db \
   "SELECT at, actor_id, tool, target_id, outcome, error_code FROM audit_log ORDER BY id"
 ```
 

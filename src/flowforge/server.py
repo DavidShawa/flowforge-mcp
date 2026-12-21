@@ -365,7 +365,8 @@ def get_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[ProcessView]:
     """Show a process: its definition and a readable outline of the steps, branches and approvers.
 
     Use it to learn which form fields a request needs, or who approves what. data.current is the
-    published version. data.draft is only shown to admins. It changes nothing.
+    published version. data.draft is only shown to admins. It changes nothing. An unknown key is
+    refused with NOT_FOUND, which lists the processes you can see.
 
     Next: start_process_instance starts a request, with data.current.definition.form_fields as the
     form to fill in.

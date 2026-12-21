@@ -1,8 +1,13 @@
 """Follows docs/demo.md with the servers from .mcp.json. The headings below are its steps."""
 
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +15,12 @@ import anyio
 import pytest
 from mcp import Client, StdioServerParameters, types
 
+from flowforge.core.directory import UserId
 from flowforge.examples import load_example
+from flowforge.store import AuditEntry, Store, insert_audit, list_audit
 
 ROOT = Path(__file__).parent.parent
+DEMO = (ROOT / "docs/demo.md").read_text("utf-8")
 ROLES = ("admin", "employee", "manager", "finance", "it")
 
 
@@ -186,3 +194,28 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             await demo.ok("manager", "approve_request", **arguments)
             assert await demo.refused("manager", "approve_request", **arguments) == "INVALID_STATE"
             assert len(demo.questions) == asked
+
+
+@pytest.mark.skipif(not shutil.which("sqlite3"), reason="needs the sqlite3 command")
+def test_the_audit_command_works_whether_or_not_a_server_is_running(tmp_path: Path) -> None:
+    [command] = re.findall(r"```sh\n(sqlite3 .*?)```", DEMO, re.DOTALL)
+    path = tmp_path / "flowforge.db"
+    env = os.environ | {"FLOWFORGE_DB": str(path)}
+    subprocess.run([sys.executable, "-m", "flowforge", "reset"], env=env, check=True)
+
+    def rows() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(command, shell=True, cwd=tmp_path, capture_output=True, text=True)
+
+    assert [file.name for file in tmp_path.iterdir()] == ["flowforge.db"]  # nothing has it open
+    closed = rows()
+    assert (closed.returncode, closed.stdout, closed.stderr) == (0, "", "")
+
+    store = Store(path)
+    entry = AuditEntry(datetime.now(UTC), UserId("dana"), "get_process", None, None, "ok")
+    with store.write() as tx:
+        insert_audit(tx, entry)
+    with store.read() as tx:
+        assert list_audit(tx) == [entry]
+        running = rows()
+    assert (running.returncode, running.stderr) == (0, "")
+    assert "|dana|get_process|" in running.stdout
