@@ -1,0 +1,448 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-21T03:52:52+00:00",
+  "title": "Design System: Flowforge",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(0.27 0.075 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.049 264)",
+          "oklch(0.264 0.064 264)",
+          "oklch(0.379 0.075 264)",
+          "oklch(0.493 0.075 264)",
+          "oklch(0.607 0.075 264)",
+          "oklch(0.721 0.060 264)",
+          "oklch(0.836 0.037 264)",
+          "oklch(0.950 0.015 264)"
+        ]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "oklch(0.47 0.055 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.036 264)",
+          "oklch(0.264 0.047 264)",
+          "oklch(0.379 0.055 264)",
+          "oklch(0.493 0.055 264)",
+          "oklch(0.607 0.055 264)",
+          "oklch(0.721 0.044 264)",
+          "oklch(0.836 0.028 264)",
+          "oklch(0.950 0.011 264)"
+        ]
+      },
+      "carbon": {
+        "role": "primary",
+        "displayName": "Carbon Blue",
+        "canonical": "oklch(0.29 0.105 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.068 264)",
+          "oklch(0.264 0.089 264)",
+          "oklch(0.379 0.105 264)",
+          "oklch(0.493 0.105 264)",
+          "oklch(0.607 0.105 264)",
+          "oklch(0.721 0.084 264)",
+          "oklch(0.836 0.052 264)",
+          "oklch(0.950 0.021 264)"
+        ]
+      },
+      "carbon-high": {
+        "role": "primary",
+        "displayName": "Raised Carbon",
+        "canonical": "oklch(0.38 0.115 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.075 264)",
+          "oklch(0.264 0.098 264)",
+          "oklch(0.379 0.115 264)",
+          "oklch(0.493 0.115 264)",
+          "oklch(0.607 0.115 264)",
+          "oklch(0.721 0.092 264)",
+          "oklch(0.836 0.058 264)",
+          "oklch(0.950 0.023 264)"
+        ]
+      },
+      "on-carbon": {
+        "role": "neutral",
+        "displayName": "On Carbon",
+        "canonical": "oklch(0.97 0.012 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.008 264)",
+          "oklch(0.264 0.010 264)",
+          "oklch(0.379 0.012 264)",
+          "oklch(0.493 0.012 264)",
+          "oklch(0.607 0.012 264)",
+          "oklch(0.721 0.010 264)",
+          "oklch(0.836 0.006 264)",
+          "oklch(0.950 0.002 264)"
+        ]
+      },
+      "on-carbon-soft": {
+        "role": "neutral",
+        "displayName": "Soft On Carbon",
+        "canonical": "oklch(0.83 0.045 264)",
+        "tonalRamp": [
+          "oklch(0.150 0.029 264)",
+          "oklch(0.264 0.038 264)",
+          "oklch(0.379 0.045 264)",
+          "oklch(0.493 0.045 264)",
+          "oklch(0.607 0.045 264)",
+          "oklch(0.721 0.036 264)",
+          "oklch(0.836 0.022 264)",
+          "oklch(0.950 0.009 264)"
+        ]
+      },
+      "print": {
+        "role": "primary",
+        "displayName": "Printing Blue",
+        "canonical": "oklch(0.5 0.15 262)",
+        "tonalRamp": [
+          "oklch(0.150 0.098 262)",
+          "oklch(0.264 0.128 262)",
+          "oklch(0.379 0.150 262)",
+          "oklch(0.493 0.150 262)",
+          "oklch(0.607 0.150 262)",
+          "oklch(0.721 0.120 262)",
+          "oklch(0.836 0.075 262)",
+          "oklch(0.950 0.030 262)"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "oklch(0.87 0.028 262)",
+        "tonalRamp": [
+          "oklch(0.150 0.018 262)",
+          "oklch(0.264 0.024 262)",
+          "oklch(0.379 0.028 262)",
+          "oklch(0.493 0.028 262)",
+          "oklch(0.607 0.028 262)",
+          "oklch(0.721 0.022 262)",
+          "oklch(0.836 0.014 262)",
+          "oklch(0.950 0.006 262)"
+        ]
+      },
+      "rule-strong": {
+        "role": "neutral",
+        "displayName": "Strong Rule",
+        "canonical": "oklch(0.6 0.075 262)",
+        "tonalRamp": [
+          "oklch(0.150 0.049 262)",
+          "oklch(0.264 0.064 262)",
+          "oklch(0.379 0.075 262)",
+          "oklch(0.493 0.075 262)",
+          "oklch(0.607 0.075 262)",
+          "oklch(0.721 0.060 262)",
+          "oklch(0.836 0.037 262)",
+          "oklch(0.950 0.015 262)"
+        ]
+      },
+      "desk": {
+        "role": "neutral",
+        "displayName": "Desk",
+        "canonical": "oklch(0.955 0.014 262)",
+        "tonalRamp": [
+          "oklch(0.150 0.009 262)",
+          "oklch(0.264 0.012 262)",
+          "oklch(0.379 0.014 262)",
+          "oklch(0.493 0.014 262)",
+          "oklch(0.607 0.014 262)",
+          "oklch(0.721 0.011 262)",
+          "oklch(0.836 0.007 262)",
+          "oklch(0.950 0.003 262)"
+        ]
+      },
+      "sheet": {
+        "role": "neutral",
+        "displayName": "Sheet",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.150 0.000 0)",
+          "oklch(0.264 0.000 0)",
+          "oklch(0.379 0.000 0)",
+          "oklch(0.493 0.000 0)",
+          "oklch(0.607 0.000 0)",
+          "oklch(0.721 0.000 0)",
+          "oklch(0.836 0.000 0)",
+          "oklch(0.950 0.000 0)"
+        ]
+      },
+      "refusal": {
+        "role": "tertiary",
+        "displayName": "Refusal Red",
+        "canonical": "oklch(0.51 0.19 27)",
+        "tonalRamp": [
+          "oklch(0.150 0.124 27)",
+          "oklch(0.264 0.162 27)",
+          "oklch(0.379 0.190 27)",
+          "oklch(0.493 0.190 27)",
+          "oklch(0.607 0.190 27)",
+          "oklch(0.721 0.152 27)",
+          "oklch(0.836 0.095 27)",
+          "oklch(0.950 0.038 27)"
+        ]
+      },
+      "ply-0": {
+        "role": "tertiary",
+        "displayName": "Blue Ply",
+        "canonical": "oklch(0.86 0.075 232)",
+        "tonalRamp": [
+          "oklch(0.150 0.049 232)",
+          "oklch(0.264 0.064 232)",
+          "oklch(0.379 0.075 232)",
+          "oklch(0.493 0.075 232)",
+          "oklch(0.607 0.075 232)",
+          "oklch(0.721 0.060 232)",
+          "oklch(0.836 0.037 232)",
+          "oklch(0.950 0.015 232)"
+        ]
+      },
+      "ply-1": {
+        "role": "tertiary",
+        "displayName": "Pink Ply",
+        "canonical": "oklch(0.855 0.085 355)",
+        "tonalRamp": [
+          "oklch(0.150 0.055 355)",
+          "oklch(0.264 0.072 355)",
+          "oklch(0.379 0.085 355)",
+          "oklch(0.493 0.085 355)",
+          "oklch(0.607 0.085 355)",
+          "oklch(0.721 0.068 355)",
+          "oklch(0.836 0.043 355)",
+          "oklch(0.950 0.017 355)"
+        ]
+      },
+      "ply-2": {
+        "role": "tertiary",
+        "displayName": "Canary Ply",
+        "canonical": "oklch(0.93 0.135 100)",
+        "tonalRamp": [
+          "oklch(0.150 0.088 100)",
+          "oklch(0.264 0.115 100)",
+          "oklch(0.379 0.135 100)",
+          "oklch(0.493 0.135 100)",
+          "oklch(0.607 0.135 100)",
+          "oklch(0.721 0.108 100)",
+          "oklch(0.836 0.068 100)",
+          "oklch(0.950 0.027 100)"
+        ]
+      },
+      "ply-3": {
+        "role": "tertiary",
+        "displayName": "Green Ply",
+        "canonical": "oklch(0.875 0.1 148)",
+        "tonalRamp": [
+          "oklch(0.150 0.065 148)",
+          "oklch(0.264 0.085 148)",
+          "oklch(0.379 0.100 148)",
+          "oklch(0.493 0.100 148)",
+          "oklch(0.607 0.100 148)",
+          "oklch(0.721 0.080 148)",
+          "oklch(0.836 0.050 148)",
+          "oklch(0.950 0.020 148)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "The request number or process name. Letter spacing is -0.015em."
+      },
+      "head": {
+        "displayName": "Head",
+        "purpose": "Headings of the sections below the diagram."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Sentences, tables, activity and links. Weight 500 marks field values, row headings and rail links, and 700 marks people in the activity list. The text of the empty state stays within 68ch."
+      },
+      "control": {
+        "displayName": "Control",
+        "purpose": "Status chips and the language button. Task names use the same size at 700, with a line height of 1.25."
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Table heads, times, the legend, diagram labels and secondary rail text. Rail group headings use weight 500."
+      },
+      "slip": {
+        "displayName": "Slip",
+        "purpose": "Slips and refusal tags. Badge initials share the size and weight. Form field labels share the size at 400."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Tool names and error codes."
+      }
+    },
+    "shadows": [
+      {
+        "name": "waiting-step",
+        "value": "0 6px 14px -6px oklch(0.27 0.075 264 / 0.45)",
+        "purpose": "The task that has to be acted on now."
+      },
+      {
+        "name": "slip-in-motion",
+        "value": "0 5px 10px -3px oklch(0.27 0.075 264 / 0.5)",
+        "purpose": "The slip while it travels. It lies flat again when it arrives."
+      }
+    ],
+    "motion": [
+      {
+        "name": "settle",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The switch knob (200ms) and the fade of a new step (1400ms)."
+      },
+      {
+        "name": "slip-travel",
+        "value": "520ms cubic-bezier(.45, 0, .15, 1)",
+        "purpose": "The slip and the route drawn behind it, per flow. Skipped under reduced motion and in hidden tabs."
+      },
+      {
+        "name": "hover",
+        "value": "150ms",
+        "purpose": "Background changes of buttons, rail links and the switch."
+      },
+      {
+        "name": "step-state",
+        "value": "250ms",
+        "purpose": "Fill and border of a task when its state changes."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "half-desktop",
+        "value": "960px"
+      },
+      {
+        "name": "phone",
+        "value": "700px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The solid button for an action on the page.",
+      "html": "<button class=\"ds-button\" type=\"button\">复制提示词</button>",
+      "css": ".ds-button { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; min-height: 34px; padding: 6px 14px; border: 0; border-radius: 4px; background: var(--print); color: var(--sheet); font-weight: 500; cursor: pointer; transition: background-color 150ms; } .ds-button:hover { background: var(--carbon-high); } .ds-button:active { background: var(--carbon); } .ds-button:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-link",
+      "description": "Two-line links on the carbon rail. The current one is a white sheet, and a dot marks a change.",
+      "html": "<nav class=\"ds-rail\"><a class=\"ds-link\" href=\"#\" aria-current=\"true\"><span class=\"ds-name\">REQ-0001 Oscilloscope</span><span class=\"ds-sub\"><i class=\"ds-swatch\"></i>等待 Finance 处理</span></a><a class=\"ds-link\" href=\"#\"><span class=\"ds-name\">Purchase Approval</span><span class=\"ds-sub\">第 1 版</span><i class=\"ds-new\"></i></a></nav>",
+      "css": ".ds-rail { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; width: 232px; box-sizing: border-box; padding: 10px; background: var(--carbon); color: var(--on-carbon); } .ds-link { position: relative; display: block; padding: 7px 26px 8px 8px; border-radius: 4px; color: inherit; text-decoration: none; transition: background-color 150ms; } .ds-link:hover { background: oklch(1 0 0 / 0.08); } .ds-link:active { background: oklch(1 0 0 / 0.14); } .ds-link[aria-current] { background: var(--sheet); color: var(--ink); } .ds-name, .ds-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-name { font-weight: 500; } .ds-sub { color: var(--on-carbon-soft); font-size: 0.75rem; } [aria-current] .ds-sub { color: var(--ink-soft); } .ds-swatch { display: inline-block; box-sizing: border-box; width: 12px; height: 12px; margin-right: 6px; border: 1px solid oklch(0.27 0.075 264 / 0.35); border-radius: 2px; background: var(--ply-2); vertical-align: -1px; } .ds-new { position: absolute; top: 50%; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--sheet); translate: 0 -50%; } .ds-link:focus-visible { outline: 2px solid var(--sheet); outline-offset: 2px; }"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "The step a request waits for, on the ply of the department that holds it.",
+      "html": "<span class=\"ds-chip\">等待：Finance review</span>",
+      "css": ".ds-chip { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--ink); border-radius: 3px; background: var(--ply-2); color: var(--ink); font-size: 0.8125rem; font-weight: 500; }"
+    },
+    {
+      "name": "Follow Switch",
+      "kind": "input",
+      "description": "Turns following the newest change on and off.",
+      "html": "<label class=\"ds-switch\"><input type=\"checkbox\" role=\"switch\" checked>跟随最新动态</label>",
+      "css": ".ds-switch { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 9px; min-height: 32px; color: var(--ink); font-weight: 500; cursor: pointer; } .ds-switch input { appearance: none; position: relative; box-sizing: border-box; width: 36px; height: 20px; margin: 0; border: 1.5px solid var(--ink-soft); border-radius: 10px; background: var(--sheet); cursor: inherit; transition: background-color 150ms, border-color 150ms; } .ds-switch input::before { content: \"\"; position: absolute; inset: 2.5px auto auto 2.5px; width: 12px; height: 12px; border-radius: 50%; background: var(--ink-soft); transition: translate 200ms var(--settle), background-color 150ms; } .ds-switch input:checked { border-color: var(--print); background: var(--print); } .ds-switch input:checked::before { background: var(--sheet); translate: 16px 0; } @media (prefers-reduced-motion: reduce) { .ds-switch input, .ds-switch input::before { transition: none; } } .ds-switch input:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }"
+    },
+    {
+      "name": "Form Field Strip",
+      "kind": "custom",
+      "refersTo": "form-field",
+      "description": "Request data as printed boxes. Read-only.",
+      "html": "<dl class=\"ds-form\"><div><dt>Item</dt><dd>Oscilloscope</dd></div><div><dt>Amount</dt><dd>8,000</dd></div></dl>",
+      "css": ".ds-form { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; width: fit-content; margin: 0; overflow: hidden; border: 1px solid var(--print); border-radius: 3px; background: var(--sheet); color: var(--ink); } .ds-form div { flex: 1 1 auto; box-sizing: border-box; min-width: 112px; max-width: 420px; padding: 5px 12px 7px; box-shadow: 1px 0 var(--print), 0 1px var(--print); } .ds-form dt { color: var(--print); font-size: 0.6875rem; } .ds-form dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }"
+    },
+    {
+      "name": "Waiting Step with Slip",
+      "kind": "custom",
+      "refersTo": "task",
+      "description": "The step that has to be acted on now, with the request slip on its top edge and a refusal tag below.",
+      "html": "<div class=\"ds-task\"><span class=\"ds-slip\">REQ-0001 <span>Finance</span></span><strong>Finance review</strong><span class=\"ds-who\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 8.2a2.7 2.7 0 1 0 0-5.4 2.7 2.7 0 0 0 0 5.4Z\"/><path d=\"M2.8 13.6c.6-2.4 2.6-3.6 5.2-3.6s4.6 1.2 5.2 3.6\"/></svg>Fiona Walsh 或 Frank Osei</span><span class=\"ds-refusal\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Z\"/><path d=\"m3.9 3.9 8.2 8.2\"/></svg>Ines Costa 被拒绝</span></div>",
+      "css": ".ds-task { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; position: relative; display: flex; box-sizing: border-box; flex-direction: column; justify-content: center; gap: 4px; width: 160px; height: 76px; margin: 14px 0; padding: 9px 11px 5px; border: 2px solid var(--ink); border-radius: 4px; background: var(--ply-2); color: var(--ink); box-shadow: 0 6px 14px -6px oklch(0.27 0.075 264 / 0.45); } .ds-task strong { font-size: 0.8125rem; line-height: 1.25; } .ds-who { display: flex; gap: 5px; font-size: 0.75rem; line-height: 1.2; } .ds-who svg { flex: none; } .ds-slip, .ds-refusal { position: absolute; left: 50%; border-radius: 2px; font-size: 0.6875rem; font-weight: 700; line-height: 1.35; white-space: nowrap; } .ds-slip { top: 0; padding: 1px 7px 2px; border: 1.5px solid var(--ink); background: var(--ply-2); translate: -50% -50%; } .ds-slip span { margin-left: 5px; font-weight: 400; } .ds-refusal { top: calc(100% - 7px); display: flex; align-items: center; gap: 4px; padding: 2px 7px; background: var(--refusal); color: var(--sheet); translate: -50% 0; }"
+    },
+    {
+      "name": "Refusal Notice",
+      "kind": "custom",
+      "refersTo": "notice",
+      "description": "The newest call, for as long as it is a refused one.",
+      "html": "<p class=\"ds-notice\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Z\"/><path d=\"m3.9 3.9 8.2 8.2\"/></svg><span><strong>Ines Costa</strong> 无权批准 <a href=\"#\">REQ-0001</a></span></p>",
+      "css": ".ds-notice { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: flex; gap: 6px; width: fit-content; margin: 0; padding: 5px 10px 6px; border: 1px solid var(--refusal); border-radius: 3px; background: var(--sheet); color: var(--refusal); } .ds-notice svg { flex: none; margin-top: 3px; } .ds-notice a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px; } .ds-notice a:hover { text-decoration-thickness: 2px; } .ds-notice a:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }"
+    },
+    {
+      "name": "Activity Entry",
+      "kind": "custom",
+      "refersTo": "badge",
+      "description": "One call by one person, with the tool name and time.",
+      "html": "<div class=\"ds-entry\"><span class=\"ds-badge\" aria-hidden=\"true\">MC</span><div><strong>Maya Chen</strong> 批准了 <a href=\"#\">REQ-0002</a><br><code>approve_request</code></div><time>11:49:32</time></div>",
+      "css": ".ds-entry { font: 0.875rem/1.45 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; font-variant-numeric: tabular-nums; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 0 10px; padding: 9px 0; border-bottom: 1px solid var(--rule); color: var(--ink); } .ds-badge { display: grid; box-sizing: border-box; place-items: center; width: 28px; height: 28px; border: 1px solid oklch(0.27 0.075 264 / 0.35); border-radius: 3px; background: var(--ply-1); font-size: 0.6875rem; font-weight: 700; } .ds-entry a { color: var(--print); text-underline-offset: 0.2em; text-decoration-thickness: 1px; } .ds-entry a:hover { text-decoration-thickness: 2px; } .ds-entry code { color: var(--ink-soft); font: 0.75rem/1.4 ui-monospace, \"SF Mono\", Menlo, monospace; } .ds-entry time { color: var(--ink-soft); font-size: 0.75rem; line-height: 1.7; } .ds-entry a:focus-visible { outline: 2px solid var(--print); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Carbonless Form",
+    "overview": "The interface looks like a multi-part office form. A carbon-blue rail sits beside a pale blue desk, a white sheet carries the process diagram in blue printing ink, and each department has its own coloured ply. A request is a slip of paper that moves across the sheet and takes the colour of the department that holds it.\n\nThe system is dense, flat and quiet, so that a change stands out. Almost everything is blue on white or pale blue. The bright colours carry information: a ply says which department, and red says that something was refused, is wrong or is disconnected.",
+    "keyCharacteristics": [
+      "One process diagram owns the screen. Everything else supports it.",
+      "Blue structure, four reserved ply colours, one reserved red.",
+      "Ruled lines and thin borders instead of floating cards.",
+      "Compact Helvetica text with tabular numerals.",
+      "One choreographed motion: the slip travelling along its route."
+    ],
+    "rules": [
+      {
+        "name": "The Ply Rule",
+        "body": "The four ply colours belong to departments and the logo. Never use one for decoration, status or emphasis. Keep a department name or the legend in view wherever a ply appears.",
+        "section": "colors"
+      },
+      {
+        "name": "The Red Means Refused Rule",
+        "body": "Red is only for refusals, problems and a lost connection. Always pair it with words, and with the refusal icon where it marks a refused call or a problem in a list.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mixed Holder Rule",
+        "body": "When the people who can act are in several departments, or the department has no ply, use Sheet instead of picking a colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Rule",
+        "body": "Numerals are tabular everywhere, so amounts, times and request numbers line up.",
+        "section": "typography"
+      },
+      {
+        "name": "The Data Stays As Written Rule",
+        "body": "Names, form values and comments are data and are never translated. Interface words exist in Chinese, the default, and English, and both must fit every component.",
+        "section": "typography"
+      },
+      {
+        "name": "The Lifted Paper Rule",
+        "body": "A shadow means \"this is active now\". Containers at rest never have one.",
+        "section": "elevation & depth"
+      }
+    ],
+    "dos": [
+      "**Do** let the diagram take the full width and keep supporting detail below it.",
+      "**Do** use a ply only to show which department holds or acts, with a name or the legend in view.",
+      "**Do** put Ink text on every ply.",
+      "**Do** make a refusal as visible as a success: in the notice, on the step and in the activity list.",
+      "**Do** separate content with 1px rules and tone.",
+      "**Do** put new interface words in `words.js` in both languages.",
+      "**Do** draw the final state directly when motion is reduced or the tab is hidden."
+    ],
+    "donts": [
+      "**Don't** use red for emphasis, for decoration or for a step that is only waiting.",
+      "**Don't** give a ply colour to a status, a button or a chart.",
+      "**Don't** put shadows on containers at rest.",
+      "**Don't** translate names, form values or comments.",
+      "**Don't** add another choreographed motion that competes with the slip.",
+      "**Don't** shrink the diagram to make it fit. Turn it, then let it scroll."
+    ]
+  }
+}

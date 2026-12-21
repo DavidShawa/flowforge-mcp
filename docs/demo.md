@@ -13,6 +13,14 @@ uv run flowforge reset
 
 `reset` creates `flowforge.db` in the working directory with the demo company and no processes. Run it again whenever you want to start over.
 
+To see everything as it happens, run this in a second terminal and open the address that it prints, next to the client:
+
+```sh
+uv run flowforge watch
+```
+
+The page follows the latest change on its own. It only shows what is in the database, so publishing and approving stay in the client. It starts in Chinese, and the button at the bottom left switches to English.
+
 Start the client in the repository root. `.mcp.json` registers five servers that share that one file:
 
 | Server | Signed in as | Role |
@@ -124,7 +132,7 @@ Expected: `CONFIRMATION_REQUIRED` first, and the approval only on the second cal
 
 ## What was recorded
 
-Every tool call above left one row, including the refused and declined ones. Phase 1 has no tool for reading them, so this reads the table directly. It works while the servers run and after they have stopped:
+Every tool call above left one row, including the refused and declined ones. The live page lists the newest 200 under Activity, look-ups included when you tick the box. Phase 1 has no tool for reading them, so this reads the table directly. It works while the servers run and after they have stopped:
 
 ```sh
 sqlite3 flowforge.db \

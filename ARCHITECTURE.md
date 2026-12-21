@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v6（2026-12-21，第一阶段实现并经三份独立验证后修订）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
+版本：v8（2026-12-21，通知可以发给申请人）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -68,13 +68,18 @@ src/flowforge/
 	confirm.py           预演、指纹、令牌、摘要
 	policy.py            角色表
 	server.py            MCPServer、工具注册、身份、信封、审计
-	__main__.py          flowforge serve | reset
+	web/                 实时页面，只读
+		__init__.py      FastAPI 应用、事件流、启动
+		board.py         一次事务读出页面要的全部内容
+		layout.py        流程图布局，纯函数
+		static/          页面本身，没有构建步骤；words.js 放两种语言的全部文字
+	__main__.py          flowforge serve | watch | reset
 tests/
 docs/demo.md             手动演示步骤
 .mcp.json                示例客户端配置：五个身份的 server 条目
 ```
 
-依赖只有一个方向：`server` 调 `usecases`，`usecases` 调 `core` 和 `store`。`core` 不依赖其他三个。有一条测试扫描 `core/` 的 import 来守住这条规则。
+依赖只有一个方向：`server` 调 `usecases`，`web` 只读 `store`，`usecases` 调 `core` 和 `store`。`core` 不依赖其他三个。有一条测试扫描 `core/` 的 import 来守住这条规则。
 
 ## 5. 核心类型
 
@@ -94,6 +99,8 @@ class Condition(BaseModel):
 	op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in"]
 	value: Scalar | list[Scalar]
 
+class Applicant(BaseModel):
+	kind: Literal["applicant"]
 class ApplicantManager(BaseModel):
 	kind: Literal["applicant_manager"]
 class RoleRule(BaseModel):
@@ -103,12 +110,14 @@ class UserRule(BaseModel):
 	kind: Literal["user"]
 	user_id: str
 AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
+# 申请人能收通知，但永远不能审批
+RecipientRule = Annotated[Applicant | ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
 
 class StartEvent(BaseModel):       type: Literal["startEvent"];       id: str; name: str
 class UserTask(BaseModel):         type: Literal["userTask"];         id: str; name: str; assignee: AssigneeRule
 class ExclusiveGateway(BaseModel): type: Literal["exclusiveGateway"]; id: str; name: str; default_flow: str
 class ParallelGateway(BaseModel):  type: Literal["parallelGateway"];  id: str; name: str
-class SendTask(BaseModel):         type: Literal["sendTask"];         id: str; name: str; recipients: AssigneeRule
+class SendTask(BaseModel):         type: Literal["sendTask"];         id: str; name: str; recipients: RecipientRule
 class EndEvent(BaseModel):         type: Literal["endEvent"];         id: str; name: str
 Node = Annotated[StartEvent | UserTask | ExclusiveGateway | ParallelGateway | SendTask | EndEvent,
                  Field(discriminator="type")]
@@ -300,7 +309,7 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 对象级权限在用例里检查，因为它依赖数据：
 
 - 批准者必须是任务的候选人，否则返回 `NOT_ASSIGNEE`。
-- `get_instance` 的可见范围是申请人、在这笔单上有过任务的人、管理员。
+- `get_instance` 的可见范围是申请人、在这笔单上有过任务的人、管理员。返回里的 `notifications` 列出已经通知了谁。
 
 ### 6.3 返回信封与错误码
 
@@ -382,7 +391,7 @@ async def approve_request(
 	"summary": "Approve purchase request REQ-0002 (USD 8,000, Dana Lee). Next step: Finance review.",
 	"confirmation_token": "cf_...",
 	"expires_at": "2026-12-21T10:15:00Z",
-	"next_step": "Show the summary to the user. Call this tool again with confirmation_token only after the user explicitly agrees."
+	"next_step": "Show the summary to the user and wait for the answer. Call this tool again with the same arguments and confirmation_token only after the user has agreed to this summary."
 }
 ```
 
@@ -451,6 +460,16 @@ def load_directory(tx: Tx) -> Directory
 ```
 
 `Directory` 是组织数据的内存快照，每次调用加载一次。种子数据只有十几个用户，这样做够用。内核因此不需要回调数据库。
+
+## 7.1 实时页面
+
+`flowforge watch` 是数据库的第六个读者，和五个 MCP server 没有直接联系。
+
+- **怎么知道有变化**：每个打开的页面占一条专用的 SQLite 连接，每 0.25 秒读一次 `PRAGMA data_version`。别的连接提交过，这个数就会变。MCP server 不用为页面做任何事。
+- **推送什么**：变化后把整块内容重新读一遍，用 SSE 发给页面。先看有没有变化再读，所以两步之间的提交只会多发一次，不会漏。最多 100 张单据、200 条动态。
+- **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
+- **谁能看**：页面不分身份，显示全部数据，所以只监听 127.0.0.1，并检查 Host 头，防止外部网站借域名解析读到它。
+- **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码和每个工具都有对应的文字。流程名等内容只作为纯文本插入页面。
 
 ## 8. 测试的三个接缝
 
