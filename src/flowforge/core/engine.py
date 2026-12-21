@@ -193,7 +193,15 @@ def start(
         tokens=(Token(TokenId("K1"), start_event.id, None),),
         tasks=(),
     )
-    return _proceed(defn, directory, state)
+    first = _proceed(defn, directory, state)
+
+    # The form fixes the path, so approve every task in turn to find a later step nobody can do.
+    ahead, _ = first
+    while at_tasks := frozenset(
+        token.id for token in ahead.tokens if isinstance(defn.nodes[token.node_id], UserTask)
+    ):
+        ahead, _ = _proceed(defn, directory, ahead, at_tasks)
+    return first
 
 
 def apply(

@@ -272,11 +272,44 @@ def test_start_fails_when_the_applicant_is_the_only_candidate() -> None:
     assert caught.value.details == {"node_id": "manager_approval"}
 
 
-def test_approval_fails_when_the_next_step_cannot_be_staffed() -> None:
-    directory = people(FIONA)
-    state, _ = start_purchase(8000, applicant=FIONA, directory=directory)
+def test_start_fails_when_a_later_step_on_the_path_cannot_be_staffed() -> None:
     with pytest.raises(DomainError) as caught:
-        approve(PURCHASE, state, "manager_approval", MARK, directory)
+        start_purchase(8000, applicant=FIONA, directory=people(FIONA))
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "finance_review"}
+
+
+def test_start_ignores_an_unstaffed_step_on_a_branch_not_taken() -> None:
+    state, events = start_purchase(3000, applicant=FIONA, directory=people(FIONA))
+    assert pending(state).keys() == {"manager_approval"}
+    assert flows(events) == ["to_manager"]
+
+
+def test_start_checks_the_steps_behind_a_join() -> None:
+    raw = load_example("equipment_request")
+    next(f for f in raw["flows"] if f["id"] == "to_done")["target"] = "sign_off"
+    raw["nodes"].append(
+        {
+            "type": "userTask",
+            "id": "sign_off",
+            "name": "Sign-off",
+            "assignee": {"kind": "user", "user_id": "alice"},
+        }
+    )
+    raw["flows"].append({"id": "signed", "source": "sign_off", "target": "done"})
+    form = {"equipment": "laptop", "estimated_cost": 1200}
+
+    state, _ = start(definition(raw), DIRECTORY, InstanceId("E-1"), OLIVIA, form)
+    assert pending(state).keys() == {"it_review", "finance_review"}
+    with pytest.raises(DomainError) as caught:
+        start(definition(raw), DIRECTORY, InstanceId("E-1"), ALICE, form)
+    assert caught.value.details == {"node_id": "sign_off"}
+
+
+def test_approval_fails_when_the_next_step_lost_its_only_approver_since_the_start() -> None:
+    state, _ = start_purchase(8000)
+    with pytest.raises(DomainError) as caught:
+        approve(PURCHASE, state, "manager_approval", MARK, people())
     assert caught.value.code is ErrorCode.NO_ASSIGNEE
     assert caught.value.details == {"node_id": "finance_review"}
     assert pending(state).keys() == {"manager_approval"}
