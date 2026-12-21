@@ -3,7 +3,7 @@
   "name": "Equipment Request",
   "form_fields": [
     {"name": "equipment", "type": "enum", "options": ["laptop", "monitor", "phone"]},
-    {"name": "estimated_cost", "type": "number"},
+    {"name": "estimated_cost", "type": "number", "min": 0.01},
     {"name": "needed_by", "type": "date", "required": false}
   ],
   "nodes": [

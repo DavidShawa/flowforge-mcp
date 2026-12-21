@@ -12,16 +12,20 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
-from flowforge.core.definition import ProcessDefinition, Scalar
+from flowforge.core.definition import ProcessDefinition, Scalar, ValidatedDefinition
 from flowforge.core.directory import Role, UserId
 from flowforge.core.engine import (
     InstanceId,
     InstanceState,
     Notified,
+    Reject,
+    Resubmit,
     Task,
     TaskId,
     Token,
     TokenId,
+    apply,
+    start,
 )
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
@@ -573,6 +577,31 @@ def test_notifications_store_one_row_per_recipient(store: Store, path: Path) -> 
             ("REQ-0001", "b", "maya"),
             ("REQ-0001", "a", "maya"),
         ]
+
+
+def test_a_returned_instance_can_be_continued_after_a_round_trip(store: Store) -> None:
+    raw = load_example("equipment_request")
+    defn = ValidatedDefinition(ProcessDefinition.model_validate(raw))
+    form: dict[str, Scalar] = {"equipment": "laptop", "estimated_cost": 1800}
+    with store.write() as tx:
+        directory = load_directory(tx)
+        state, _ = start(defn, directory, InstanceId("REQ-0001"), DANA, form)
+        insert_instance(tx, publish(tx, defn.definition), state)
+    [task] = [task for task in state.tasks if IVAN in task.candidates]
+
+    for command in (
+        Reject(task.id, IVAN, "Too expensive"),
+        Resubmit(DANA, form | {"estimated_cost": 900}),
+    ):
+        state, _ = apply(defn, directory, state, command)
+        with store.write() as tx:
+            save_instance(tx, state)
+        with store.read() as tx:
+            state = load_instance(tx, state.id).state
+            waiting = instances_awaiting(tx, FIONA)
+        assert waiting == ([] if state.status == "returned" else ["REQ-0001"])
+    assert (state.status, state.round, state.form["estimated_cost"]) == ("running", 2, 900)
+    assert [task.status for task in state.tasks] == ["rejected", "cancelled", "pending", "pending"]
 
 
 # --- Confirmation tokens ---

@@ -35,6 +35,7 @@ from flowforge.usecases import (
     PendingApprovals,
     ProcessView,
     PublishView,
+    RejectionView,
     ValidationReport,
 )
 
@@ -249,6 +250,14 @@ def _check_approval(
     )
 
 
+def _check_rejection(
+    ctx: Ctx, task_id: str, comment: str, confirmation_token: str | None
+) -> Checked:
+    return _check(
+        ctx, confirmation_token, usecases.reject_request, task_id=task_id, comment=comment
+    )
+
+
 def run_confirmed(
     ctx: Ctx, outcome: ConfirmOutcome, usecase: confirm.UseCase[confirm.View], **arguments: Any
 ) -> ToolResult[confirm.View]:
@@ -268,6 +277,8 @@ Definition = Annotated[
         "get_definition_schema returns its schema and an example."
     ),
 ]
+TaskKey = Annotated[str, Field(description="A task_id from list_pending_approvals.")]
+InstanceKey = Annotated[str, Field(description="The id of a request, for example REQ-0001.")]
 Token = Annotated[
     str | None,
     Field(
@@ -394,7 +405,8 @@ def start_process_instance(
     INVALID_INPUT, which lists every problem.
 
     Next: data.tasks shows who has to approve now. They find the request with
-    list_pending_approvals. Follow it with get_instance and data.instance_id.
+    list_pending_approvals. Follow it with get_instance and data.instance_id. If an approver
+    rejects it, get_instance says what to do.
     """
     return run(ctx, usecases.start_process_instance, process_key=process_key, form=form)
 
@@ -405,15 +417,15 @@ def list_pending_approvals(ctx: Ctx) -> ToolResult[PendingApprovals]:
     Use it to find a task_id, or to answer "what do I have to approve?". An empty list means that
     nothing waits for this user.
 
-    Next: show the request to the user, then call approve_request with its task_id. get_instance
-    has the full history.
+    Next: show the request to the user. If they agree with it, call approve_request with its
+    task_id. If they do not, call reject_request. get_instance has the full history.
     """
     return run(ctx, usecases.list_pending_approvals)
 
 
 def approve_request(
     ctx: Ctx,
-    task_id: Annotated[str, Field(description="A task_id from list_pending_approvals.")],
+    task_id: TaskKey,
     outcome: Annotated[ConfirmOutcome, _confirmation(_check_approval)],
     comment: Annotated[
         str | None,
@@ -424,10 +436,11 @@ def approve_request(
     ] = None,
     confirmation_token: Token = None,
 ) -> ToolResult[ApprovalView]:
-    """Approve one task of a request, which moves the request to its next step.
+    """Approve one task of a request.
 
-    Only an assignee of the task can approve it, anyone else gets NOT_ASSIGNEE. An approval cannot
-    be taken back.
+    The request moves on when nobody else has to approve the same step. Only an assignee of the task
+    can approve it, anyone else gets NOT_ASSIGNEE. An approval cannot be taken back. A user who does
+    not agree with the request needs reject_request instead.
 
     Once the user wants this, call it without asking them again, because nothing changes until they
     confirm. Either the client asks them directly, or this answers with CONFIRMATION_REQUIRED and
@@ -438,16 +451,77 @@ def approve_request(
     return run_confirmed(ctx, outcome, usecases.approve_request, task_id=task_id, comment=comment)
 
 
-def get_instance(
+def reject_request(
     ctx: Ctx,
-    instance_id: Annotated[str, Field(description="The id of a request, for example REQ-0001.")],
+    task_id: TaskKey,
+    comment: Annotated[
+        str,
+        Field(
+            description="What is wrong with the request, in the user's own words. The applicant "
+            "reads it to know what to fix. It cannot be empty, so ask the user when they gave no "
+            "reason."
+        ),
+    ],
+    outcome: Annotated[ConfirmOutcome, _confirmation(_check_rejection)],
+    confirmation_token: Token = None,
+) -> ToolResult[RejectionView]:
+    """Reject one task of a request, which sends the whole request back to its applicant.
+
+    One rejection is enough. Every other task that is still pending on the request is cancelled.
+    Approvals already given stay valid. The applicant can correct the form and resubmit it, and then
+    this task and the cancelled ones are asked again. Only an assignee of the task can reject it,
+    anyone else gets NOT_ASSIGNEE. A rejection cannot be taken back.
+
+    Once the user wants this and has given a reason, call it without asking them again, because
+    nothing changes until they confirm. Either the client asks them directly, or this answers with
+    CONFIRMATION_REQUIRED and a token: see confirmation_token.
+
+    Next: the applicant has to act. They see the comment with get_instance and continue with
+    resubmit_request.
+    """
+    return run_confirmed(ctx, outcome, usecases.reject_request, task_id=task_id, comment=comment)
+
+
+def resubmit_request(
+    ctx: Ctx,
+    instance_id: InstanceKey,
+    form: Annotated[
+        dict[str, Any],
+        Field(
+            description="The whole corrected form, not only the changed values. It replaces the "
+            "old one, so an optional field that you leave out is removed. get_instance shows the "
+            "current values."
+        ),
+    ],
 ) -> ToolResult[InstanceView]:
-    """Show one request: its form, status, current step, approvals with comments, and who was told.
+    """Send a returned request back to its approvers with a corrected form. Only for its applicant.
+
+    Call get_instance first. A request can be resubmitted while data.status is returned, and
+    data.returned.comment says what the approver wants fixed. Take the new values from the user.
+    Wrong or missing values are refused with INVALID_INPUT, which lists every problem.
+
+    The request continues where it was rejected. Approvals already given stay valid, and the path it
+    has already taken is not chosen again, even when a changed value would now lead elsewhere.
+
+    Next: data.current_nodes shows who has to approve now. Follow it with get_instance.
+    """
+    return run(ctx, usecases.resubmit_request, instance_id=instance_id, form=form)
+
+
+def get_instance(ctx: Ctx, instance_id: InstanceKey) -> ToolResult[InstanceView]:
+    """Show one request: its form, status, current step, decisions with comments, and who was told.
 
     Use it to answer "where is my request?". It is visible to the applicant, to everyone who has or
     had a task on it, and to admins. Everyone else gets NOT_FOUND. It changes nothing.
 
-    Next: if a pending task lists the user you act for, call approve_request with its task_id.
+    data.current_nodes shows who has approved the current step and who still has to. With completion
+    "any", one person from waiting_for is enough. With "all", every one of them has to approve.
+    When data.status is returned, an approver has rejected the request, and data.returned says who,
+    why, and what the applicant does next.
+
+    Next: if a pending task lists the user you act for, call approve_request or reject_request with
+    its task_id. If data.status is returned and the user you act for is the applicant, call
+    resubmit_request.
     """
     return run(ctx, usecases.get_instance, instance_id=instance_id)
 
@@ -467,12 +541,15 @@ TOOLS: Mapping[Callable[..., ToolResult[Any]], ToolAnnotations] = {
     start_process_instance: ADDS,
     list_pending_approvals: READS,
     approve_request: REPLACES,
+    reject_request: REPLACES,
+    resubmit_request: REPLACES,
     get_instance: READS,
 }
 
 INSTRUCTIONS = """
 Build approval processes, then run them. An admin writes a definition, publishes it, and people
-start requests on it and approve them. Who you act for is fixed by the connection.
+start requests on it and approve or reject them. A rejected request goes back to its applicant,
+who can correct and resubmit it. Who you act for is fixed by the connection.
 Every tool answers with {ok, data, error}. When ok is false, error.code says why and error.message
 says what to do about it.
 To find a process, call get_process with your best guess of its key. If there is no such process,

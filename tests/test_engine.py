@@ -13,12 +13,18 @@ from flowforge.core.engine import (
     FlowTaken,
     InstanceCompleted,
     InstanceId,
+    InstanceResubmitted,
+    InstanceReturned,
     InstanceState,
     Notified,
+    Reject,
+    Resubmit,
     Step,
     TaskApproved,
+    TaskCancelled,
     TaskCreated,
     TaskId,
+    TaskRejected,
     TokensJoined,
     apply,
     start,
@@ -219,22 +225,6 @@ def test_a_task_cannot_be_approved_twice() -> None:
     assert error(PURCHASE, completed, task_id, MARK) is ErrorCode.INVALID_STATE
 
 
-def test_a_token_leaves_only_when_all_its_tasks_in_the_current_round_are_approved() -> None:
-    state, _ = start_purchase(3000)
-    task = state.tasks[0]
-    earlier = replace(task, id=TaskId("P-1-T90"), status="cancelled")
-    mine = replace(task, id=TaskId("P-1-T91"), round=2)
-    other = replace(task, id=TaskId("P-1-T92"), round=2, candidates=frozenset({FIONA}))
-    state = replace(state, round=2, next_seq=93, tasks=(earlier, mine, other))
-
-    state, events = apply(PURCHASE, DIRECTORY, state, Approve(mine.id, MARK))
-    assert events == (TaskApproved(mine.id, "manager_approval", MARK),)
-    assert state.status == "running"
-
-    state, _ = apply(PURCHASE, DIRECTORY, state, Approve(other.id, FIONA))
-    assert state.status == "completed"
-
-
 def test_a_pending_task_cannot_be_approved_when_its_instance_is_not_running() -> None:
     state, _ = start_purchase(8000)
     returned = replace(state, status="returned")
@@ -391,3 +381,245 @@ def test_apply_leaves_the_given_state_alone_and_is_repeatable() -> None:
     assert state == before
     assert first[0] != before
     assert approve(EQUIPMENT, state, "it_review", IVAN) == first
+
+
+# --- Everyone has to approve ---
+
+
+def finance_sign_off(completion: str | None) -> ValidatedDefinition:
+    """The purchase example, whose finance review now names how many have to approve."""
+    raw = load_example("purchase_approval")
+    [step] = [node for node in raw["nodes"] if node["id"] == "finance_review"]
+    if completion:
+        step["completion"] = completion
+    return definition(raw)
+
+
+TOGETHER = finance_sign_off("all")
+GRACE = UserId("grace")
+THREE = people(FIONA, FELIX, GRACE)
+
+
+def at_finance(applicant: UserId = ALICE, directory: Directory = THREE) -> InstanceState:
+    form = {"item": "desk", "amount": 8000}
+    state, _ = start(TOGETHER, directory, InstanceId("P-1"), applicant, form)
+    return approve(TOGETHER, state, "manager_approval", MARK, directory)[0]
+
+
+def waiting_for(state: InstanceState) -> list[UserId]:
+    return sorted(u for task in state.tasks if task.status == "pending" for u in task.candidates)
+
+
+def act_as(state: InstanceState, user: UserId) -> TaskId:
+    [task] = [t for t in state.tasks if t.status == "pending" and user in t.candidates]
+    return task.id
+
+
+def sign(state: InstanceState, user: UserId) -> Step:
+    return apply(TOGETHER, THREE, state, Approve(act_as(state, user), user))
+
+
+def turn_down(state: InstanceState, user: UserId, comment: str = "Too expensive") -> Step:
+    return apply(TOGETHER, THREE, state, Reject(act_as(state, user), user, comment))
+
+
+def send_again(state: InstanceState, **changes: Any) -> Step:
+    form = {**state.form, **changes}
+    return apply(TOGETHER, THREE, state, Resubmit(state.applicant, form))
+
+
+def test_a_step_for_everyone_is_complete_only_after_the_last_approval() -> None:
+    state = at_finance()
+    assert waiting_for(state) == [FELIX, FIONA, GRACE]
+    for user, left in ((FIONA, [FELIX, GRACE]), (GRACE, [FELIX])):
+        state, events = sign(state, user)
+        assert flows(events) == []
+        assert (state.status, waiting_for(state)) == ("running", left)
+    state, events = sign(state, FELIX)
+    assert flows(events) == ["finance_to_notify", "to_done"]
+    assert state.status == "completed"
+
+
+def test_nobody_can_approve_for_someone_else_in_a_step_for_everyone() -> None:
+    state = at_finance()
+    assert error(TOGETHER, state, act_as(state, FELIX), FIONA) is ErrorCode.NOT_ASSIGNEE
+    signed, _ = sign(state, FIONA)
+    assert error(TOGETHER, signed, act_as(state, FIONA), FIONA) is ErrorCode.INVALID_STATE
+
+
+def test_a_step_for_everyone_leaves_the_applicant_out() -> None:
+    assert waiting_for(at_finance(applicant=FIONA)) == [FELIX, GRACE]
+
+
+def test_start_finds_a_later_step_for_everyone_that_has_nobody() -> None:
+    form = {"item": "desk", "amount": 8000}
+    with pytest.raises(DomainError) as caught:
+        start(TOGETHER, people(FIONA), InstanceId("P-1"), FIONA, form)
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "finance_review"}
+
+
+def test_one_approval_is_enough_unless_the_step_says_otherwise() -> None:
+    assert finance_sign_off(None) == finance_sign_off("any") != TOGETHER
+
+
+# --- Reject and resubmit ---
+
+
+def test_a_rejection_returns_the_request_and_a_resubmission_asks_the_same_person_again() -> None:
+    state, _ = start_purchase(3000)
+    first = pending(state)["manager_approval"]
+
+    returned, events = apply(PURCHASE, DIRECTORY, state, Reject(first, MARK, "Which desk?"))
+    assert events == (TaskRejected(first, "manager_approval", MARK), InstanceReturned())
+    assert (returned.status, returned.round, returned.tokens) == ("returned", 1, state.tokens)
+    [task] = returned.tasks
+    assert (task.status, task.acted_by, task.comment) == ("rejected", MARK, "Which desk?")
+
+    form = {"item": "standing desk", "amount": 900}
+    again, events = apply(PURCHASE, DIRECTORY, returned, Resubmit(ALICE, form))
+    second = pending(again)["manager_approval"]
+    assert second != first
+    assert events == (
+        InstanceResubmitted(2, state.form, form),
+        TaskCreated(second, "manager_approval", frozenset({MARK})),
+    )
+    assert (again.status, again.round, again.form) == ("running", 2, form)
+    assert again.tokens == state.tokens
+
+    final, _ = approve(PURCHASE, again, "manager_approval", MARK)
+    assert final.status == "completed"
+
+
+def test_a_rejection_in_one_branch_stops_the_other_and_a_resubmission_restores_both() -> None:
+    state, _ = start_equipment()
+    it, finance = pending(state)["it_review"], pending(state)["finance_review"]
+
+    returned, events = apply(EQUIPMENT, DIRECTORY, state, Reject(it, IVAN, "Take a monitor"))
+    assert events == (
+        TaskRejected(it, "it_review", IVAN),
+        TaskCancelled(finance, "finance_review", it),
+        InstanceReturned(),
+    )
+    assert pending(returned) == {}
+    assert {t.id: (t.status, t.cancelled_by) for t in returned.tasks} == {
+        it: ("rejected", None),
+        finance: ("cancelled", it),
+    }
+
+    again, _ = apply(EQUIPMENT, DIRECTORY, returned, Resubmit(ALICE, state.form))
+    assert pending(again).keys() == {"it_review", "finance_review"}
+    halfway, _ = approve(EQUIPMENT, again, "finance_review", FELIX)
+    assert (halfway.status, pending(halfway).keys()) == ("running", {"it_review"})
+    assert approve(EQUIPMENT, halfway, "it_review", IVAN)[0].status == "completed"
+
+
+def test_a_branch_that_was_already_approved_is_not_asked_again() -> None:
+    state, _ = approve(EQUIPMENT, start_equipment()[0], "it_review", IVAN)
+    task_id = pending(state)["finance_review"]
+    returned, _ = apply(EQUIPMENT, DIRECTORY, state, Reject(task_id, FIONA, "Too much"))
+    again, _ = apply(EQUIPMENT, DIRECTORY, returned, Resubmit(ALICE, state.form))
+    assert pending(again).keys() == {"finance_review"}
+    assert approve(EQUIPMENT, again, "finance_review", FIONA)[0].status == "completed"
+
+
+def test_an_approval_from_before_the_rejection_still_counts_in_a_step_for_everyone() -> None:
+    state, _ = sign(at_finance(), FIONA)
+    returned, _ = turn_down(state, FELIX)
+    assert returned.status == "returned" and waiting_for(returned) == []
+
+    again, _ = send_again(returned, amount=6000)
+    assert waiting_for(again) == [FELIX, GRACE]
+    again, _ = sign(again, GRACE)
+    assert (again.status, waiting_for(again)) == ("running", [FELIX])
+    assert sign(again, FELIX)[0].status == "completed"
+
+
+def test_a_second_rejection_restores_only_what_was_still_open() -> None:
+    state, _ = sign(at_finance(), FIONA)
+    state, _ = send_again(turn_down(state, FELIX)[0])
+    state, _ = sign(state, GRACE)
+    returned, events = turn_down(state, FELIX, "Still too expensive")
+    assert [type(event) for event in events] == [TaskRejected, InstanceReturned]
+
+    state, _ = send_again(returned, amount=5500)
+    assert (state.round, waiting_for(state)) == (3, [FELIX])
+    state, _ = sign(state, FELIX)
+    assert state.status == "completed"
+    assert len({task.id for task in state.tasks}) == len(state.tasks)
+
+
+def test_a_passed_gateway_is_not_decided_again_but_one_ahead_uses_the_new_form() -> None:
+    at_manager, _ = start_purchase(3000)
+    task_id = pending(at_manager)["manager_approval"]
+    returned, _ = apply(PURCHASE, DIRECTORY, at_manager, Reject(task_id, MARK, "Wrong price"))
+    more = {"item": "desk", "amount": 8000}
+    again, _ = apply(PURCHASE, DIRECTORY, returned, Resubmit(ALICE, more))
+    again, _ = approve(PURCHASE, again, "manager_approval", MARK)
+    assert pending(again).keys() == {"finance_review"}
+
+    returned, _ = apply(
+        PURCHASE, DIRECTORY, again, Reject(pending(again)["finance_review"], FIONA, "Too much")
+    )
+    less = {"item": "desk", "amount": 10}
+    again, _ = apply(PURCHASE, DIRECTORY, returned, Resubmit(ALICE, less))
+    assert pending(again).keys() == {"finance_review"}
+
+
+def test_a_new_form_that_leads_to_a_step_nobody_can_approve_is_refused() -> None:
+    only_fiona = people(FIONA)
+    state, _ = start_purchase(3000, applicant=FIONA, directory=only_fiona)
+    task_id = pending(state)["manager_approval"]
+    returned, _ = apply(PURCHASE, only_fiona, state, Reject(task_id, MARK, "Wrong price"))
+    with pytest.raises(DomainError) as caught:
+        apply(PURCHASE, only_fiona, returned, Resubmit(FIONA, {"item": "desk", "amount": 8000}))
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "finance_review"}
+
+
+def refusal(state: InstanceState, command: Approve | Reject | Resubmit) -> DomainError:
+    with pytest.raises(DomainError) as caught:
+        apply(PURCHASE, DIRECTORY, state, command)
+    return caught.value
+
+
+def test_only_an_assignee_of_an_open_task_can_reject() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    unknown = refusal(state, Reject(TaskId("P-1-T999"), MARK, "No"))
+    assert unknown.code is ErrorCode.NOT_FOUND
+    for outsider in (FIONA, ALICE):
+        assert refusal(state, Reject(task_id, outsider, "No")).code is ErrorCode.NOT_ASSIGNEE
+    approved, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    late = refusal(approved, Reject(task_id, MARK, "No"))
+    assert late.code is ErrorCode.INVALID_STATE and "get_instance" in late.message
+
+
+def test_nothing_can_be_decided_on_a_returned_request() -> None:
+    state, _ = start_equipment()
+    it, finance = pending(state)["it_review"], pending(state)["finance_review"]
+    returned, _ = apply(EQUIPMENT, DIRECTORY, state, Reject(it, IVAN, "No"))
+    for task_id, actor in ((it, IVAN), (finance, FIONA)):
+        for command in (Approve(task_id, actor), Reject(task_id, actor, "No")):
+            assert refusal(returned, command).code is ErrorCode.INVALID_STATE
+
+
+@pytest.mark.parametrize("comment", ["", " \n"])
+def test_a_rejection_needs_a_reason(comment: str) -> None:
+    state, _ = start_purchase(8000)
+    refused = refusal(state, Reject(pending(state)["manager_approval"], MARK, comment))
+    assert refused.code is ErrorCode.INVALID_INPUT
+
+
+def test_only_the_applicant_can_resubmit_and_only_a_returned_request() -> None:
+    running, _ = start_purchase(3000)
+    task_id = pending(running)["manager_approval"]
+    returned, _ = apply(PURCHASE, DIRECTORY, running, Reject(task_id, MARK, "No"))
+    completed, _ = approve(PURCHASE, running, "manager_approval", MARK)
+
+    for state in (running, returned, completed):
+        denied = refusal(state, Resubmit(MARK, state.form))
+        assert denied.code is ErrorCode.PERMISSION_DENIED
+    for state, advice in ((running, "get_instance"), (completed, "start_process_instance")):
+        early = refusal(state, Resubmit(ALICE, state.form))
+        assert early.code is ErrorCode.INVALID_STATE and advice in early.message

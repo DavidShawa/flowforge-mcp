@@ -500,7 +500,7 @@ async def test_an_approval_summary_has_what_the_approver_needs(store: Store) -> 
         "Applicant: Dana Lee",
         'After this approval: waits for "Finance review" (Fiona Walsh or Frank Osei)',
         'Comment: "Needed for the lab"',
-        'Not provided: "justification"',
+        'Form fields left empty: "justification"',
         "Form:",
         '  "item": "Oscilloscope"',
         '  "amount": 8000',
@@ -513,7 +513,7 @@ async def test_an_approval_summary_of_a_full_form_misses_nothing(store: Store) -
     view = do(store, "dana", usecases.start_process_instance, "purchase_approval", form)
     arguments = {"task_id": view.tasks[0].task_id}
     lines = await summary_of(store, "maya", "approve_request", arguments)
-    assert not any(line.startswith("Not provided") for line in lines)
+    assert not any(line.startswith("Form fields left empty") for line in lines)
     assert lines[-1] == '  "justification": ""'
 
 
@@ -539,7 +539,7 @@ async def test_a_publish_summary_describes_the_whole_process(store: Store) -> No
         "This is the first published version.",
         "Form:",
         '  field "item": string, required',
-        '  field "amount": number, required',
+        '  field "amount": number, required, at least 0.01',
         '  field "justification": string, optional',
         "Steps:",
         *(f"  {line}" for line in draft.outline),
@@ -633,6 +633,8 @@ def variants() -> dict[str, dict[str, Any]]:
     vary("required")["form_fields"][0]["required"] = False
     vary("options")["form_fields"][2]["options"] = ["S", "XL"]
     vary("one odd option")["form_fields"][2]["options"] = ['S", "L']
+    vary("minimum")["form_fields"][1]["min"] = 1
+    vary("other minimum")["form_fields"][1]["min"] = 1.5
     vary("extra field")["form_fields"].append({"name": "more", "type": "boolean"})
     nodes = {
         "role": {"kind": "role", "role": "finance"},
@@ -641,6 +643,7 @@ def variants() -> dict[str, dict[str, Any]]:
     }
     for label, rule in nodes.items():
         vary(f"approver {label}")["nodes"][2]["assignee"] = rule
+    vary("everyone")["nodes"][2]["completion"] = "all"
     vary("recipient")["nodes"][5]["recipients"]["user_id"] = "marcus"
     vary("node type")["nodes"][2] = {
         "type": "sendTask",
@@ -732,3 +735,92 @@ async def test_typed_text_cannot_pass_for_part_of_the_summary(store: Store, newl
     [comment] = [line for line in lines if line.startswith("Comment:")]
     assert comment.startswith('Comment: "Pen\\"') and comment.endswith('Reference: 0"')
     assert "\u202e" not in "".join(lines)
+
+
+# --- Rejection ---
+
+REASON = "Please rent one instead"
+
+
+@MODES
+async def test_a_rejection_needs_the_same_confirmation_as_an_approval(
+    store: Store, mode: str
+) -> None:
+    publish(store)
+    task = request(store)
+    arguments = {"task_id": task, "comment": REASON}
+
+    declined = await call(store, "maya", "reject_request", arguments, Person(NO), mode=mode)
+    assert code(declined) == "CONFIRMATION_DECLINED"
+    assert status(store, task) == "pending"
+
+    person = Person(YES)
+    envelope = await call(store, "maya", "reject_request", arguments, person, mode=mode)
+    assert envelope["ok"], envelope["error"]
+    assert envelope["data"]["instance"]["status"] == "returned"
+    assert status(store, task) == "rejected"
+    [question] = person.questions
+    assert question.startswith('Reject "Department manager approval" for request REQ-0001?')
+    assert outcomes(store) == [("declined", "CONFIRMATION_DECLINED"), ("ok", None)]
+
+
+async def test_a_rejection_token_works_for_that_rejection_only(store: Store) -> None:
+    publish(store)
+    task = request(store)
+    arguments = {"task_id": task, "comment": REASON}
+    token = await token_for(store, "maya", "reject_request", arguments)
+    confirmation = {"confirmation_token": token}
+
+    for tool, other in (
+        ("approve_request", arguments),
+        ("reject_request", arguments | {"comment": "Never"}),
+    ):
+        envelope = await call(store, "maya", tool, other | confirmation)
+        assert code(envelope) == "CONFIRMATION_INVALID"
+    assert status(store, task) == "pending"
+    assert (await call(store, "maya", "reject_request", arguments | confirmation))["ok"]
+    assert status(store, task) == "rejected"
+
+
+@pytest.mark.parametrize("comment", ["", "  "])
+async def test_a_rejection_without_a_reason_asks_nobody(store: Store, comment: str) -> None:
+    publish(store)
+    task = request(store)
+    person = Person()
+    arguments = {"task_id": task, "comment": comment}
+    envelope = await call(store, "maya", "reject_request", arguments, person)
+    assert code(envelope) == "INVALID_INPUT"
+    assert person.questions == [] and status(store, task) == "pending"
+
+
+async def test_a_rejection_summary_says_what_stops_and_who_acts_next(store: Store) -> None:
+    publish(store, "equipment_request")
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    view = do(store, "dana", usecases.start_process_instance, "equipment_request", form)
+    [task] = [task.task_id for task in view.tasks if task.node_id == "it_review"]
+    arguments = {"task_id": task, "comment": "Take a\nmonitor"}
+
+    assert await summary_of(store, "ines", "reject_request", arguments) == [
+        'Reject "IT review" for request REQ-0001?',
+        "A rejection cannot be undone.",
+        'Process: "Equipment Request", version 1',
+        "Applicant: Dana Lee",
+        "After this rejection: the request goes back to Dana Lee, who can change the form and "
+        "resubmit it",
+        'Stops waiting for: "Finance review" (Fiona Walsh or Frank Osei)',
+        'Comment: "Take a\\nmonitor"',
+        'Form fields left empty: "needed_by"',
+        "Form:",
+        '  "equipment": "laptop"',
+        '  "estimated_cost": 1800',
+    ]
+
+
+async def test_a_resubmission_needs_no_confirmation(store: Store) -> None:
+    publish(store)
+    do(store, "maya", usecases.reject_request, request(store), REASON)
+    person = Person()
+    arguments = {"instance_id": "REQ-0001", "form": {"item": "Rental", "amount": 300}}
+    envelope = await call(store, "dana", "resubmit_request", arguments, person)
+    assert envelope["ok"], envelope["error"]
+    assert (envelope["data"]["status"], person.questions) == ("running", [])

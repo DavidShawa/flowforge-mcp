@@ -21,6 +21,29 @@ from flowforge.store import AuditEntry, Store, insert_audit, list_audit
 
 ROOT = Path(__file__).parent.parent
 DEMO = (ROOT / "docs/demo.md").read_text("utf-8")
+CONTRACT_REVIEW = {
+    "key": "contract_review",
+    "name": "Contract Review",
+    "form_fields": [
+        {"name": "supplier", "type": "string"},
+        {"name": "annual_value", "type": "number", "min": 0.01},
+    ],
+    "nodes": [
+        {"type": "startEvent", "id": "start", "name": "Submitted"},
+        {
+            "type": "userTask",
+            "id": "finance",
+            "name": "Finance approval",
+            "assignee": {"kind": "role", "role": "finance"},
+            "completion": "all",
+        },
+        {"type": "endEvent", "id": "end", "name": "Approved"},
+    ],
+    "flows": [
+        {"id": "to_finance", "source": "start", "target": "finance"},
+        {"id": "to_end", "source": "finance", "target": "end"},
+    ],
+}
 ROLES = ("admin", "employee", "manager", "finance", "it")
 
 
@@ -64,9 +87,14 @@ class Demo:
         return str(started["instance_id"])
 
     async def approve(self, role: str, instance_id: str, **arguments: Any) -> dict[str, Any]:
+        return await self.decide(role, "approve_request", instance_id, **arguments)
+
+    async def decide(
+        self, role: str, tool: str, instance_id: str, **arguments: Any
+    ) -> dict[str, Any]:
         items = (await self.ok(role, "list_pending_approvals"))["items"]
         [task] = [item["task_id"] for item in items if item["instance_id"] == instance_id]
-        view = await self.ok(role, "approve_request", task_id=task, **arguments)
+        view = await self.ok(role, tool, task_id=task, **arguments)
         instance: dict[str, Any] = view["instance"]
         return instance
 
@@ -96,7 +124,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             for role in ROLES:
                 client = Client(parameters(role, database), elicitation_callback=demo.elicit)
                 demo.clients[role] = await stack.enter_async_context(client)
-                assert len((await client.list_tools()).tools) == 11
+                assert len((await client.list_tools()).tools) == 13
 
             # 1. An employee cannot build a process
             definition = load_example(key)
@@ -180,7 +208,69 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             assert at(await demo.approve("manager", "REQ-0004")) == {"finance_review"}
             assert (await demo.approve("manager", "REQ-0005"))["status"] == "completed"
 
-            # 10. The token path in a client that supports elicitation
+            # 10. An amount of 0 is refused
+            envelope = await demo.call(
+                "employee",
+                "start_process_instance",
+                process_key=key,
+                form={"item": "Webcam", "amount": 0},
+            )
+            assert envelope["error"]["code"] == "INVALID_INPUT"
+            assert envelope["error"]["details"]["issues"] == [
+                {"path": "amount", "message": "Expected 0.01 or more."}
+            ]
+
+            # 11. Reject a request
+            assert await demo.request("3D printer", 4000) == "REQ-0006"
+            reason = "Say what it is for, and look for a cheaper one"
+            instance = await demo.decide("manager", "reject_request", "REQ-0006", comment=reason)
+            assert "goes back to Dana Lee" in demo.questions[-1]
+            assert "A rejection cannot be undone." in demo.questions[-1]
+            assert instance["status"] == "returned"
+
+            # 12. Read why, and resubmit it
+            returned = (await demo.ok("employee", "get_instance", instance_id="REQ-0006"))[
+                "returned"
+            ]
+            assert (returned["node_id"], returned["rejected_by"]) == ("manager_approval", "maya")
+            assert returned["comment"] == reason
+            asked = len(demo.questions)
+            justification = "Prints housings for the test bench"
+            instance = await demo.ok(
+                "employee",
+                "resubmit_request",
+                instance_id="REQ-0006",
+                form={"item": "3D printer", "amount": 3500, "justification": justification},
+            )
+            assert len(demo.questions) == asked
+            assert (instance["status"], instance["round"]) == ("running", 2)
+            assert at(instance) == {"manager_approval"}
+            assert (await demo.approve("manager", "REQ-0006"))["status"] == "completed"
+
+            # 13. A step that everyone has to approve
+            await demo.ok("admin", "create_process", definition=CONTRACT_REVIEW)
+            await demo.ok("admin", "publish_process", process_key="contract_review")
+            assert "everyone has to approve" in demo.questions[-1]
+            started = await demo.ok(
+                "employee",
+                "start_process_instance",
+                process_key="contract_review",
+                form={"supplier": "Bluefield Cables", "annual_value": 12_000},
+            )
+            assert started["instance_id"] == "REQ-0007"
+            assert [task["candidates"] for task in started["tasks"]] == [["fiona"], ["frank"]]
+            instance = await demo.approve("finance", "REQ-0007")
+            assert instance["status"] == "running"
+            [step] = instance["current_nodes"]
+            assert (step["approved_by"], step["waiting_for"]) == (["frank"], ["fiona"])
+            fiona = Client(
+                parameters("it", database, FLOWFORGE_USER="fiona"),
+                elicitation_callback=demo.elicit,
+            )
+            demo.clients["it"] = await stack.enter_async_context(fiona)
+            assert (await demo.approve("it", "REQ-0007"))["status"] == "completed"
+
+            # 14. The token path in a client that supports elicitation
             manager = Client(
                 parameters("manager", database, FLOWFORGE_CONFIRM="token"),
                 elicitation_callback=demo.elicit,

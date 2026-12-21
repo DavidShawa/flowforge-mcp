@@ -1,10 +1,9 @@
-import math
 import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from flowforge.core.definition import Condition, FormField, Scalar
+from flowforge.core.definition import Condition, FormField, Scalar, is_number
 from flowforge.core.errors import DomainError, ErrorCode
 
 MAX_LISTED = 10
@@ -32,6 +31,8 @@ def parse_form(fields: Sequence[FormField], raw: Mapping[str, Any]) -> dict[str,
                 problems.append((field.name, "This field is required."))
         elif expected := mismatch(field, value):
             problems.append((field.name, f"Expected {expected}."))
+        elif field.min is not None and value < field.min:
+            problems.append((field.name, f"Expected {field.min} or more."))
         else:
             form[field.name] = value
 
@@ -40,7 +41,9 @@ def parse_form(fields: Sequence[FormField], raw: Mapping[str, Any]) -> dict[str,
     if problems:
         raise DomainError(
             ErrorCode.INVALID_INPUT,
-            "The form data is not valid.",
+            "The form data is not valid, so nothing was changed. details.issues lists every "
+            "problem. Get the right values from the user, then call this tool again with the whole "
+            "form.",
             {"issues": [{"path": path, "message": message} for path, message in problems]},
         )
     return form
@@ -59,7 +62,7 @@ def mismatch(field: FormField, value: Any) -> str | None:
         case "string":
             return None if isinstance(value, str) else "a string"
         case "number":
-            return None if _is_number(value) else "a finite number"
+            return None if is_number(value) else "a finite number"
         case "boolean":
             return None if isinstance(value, bool) else "true or false"
         case "date":
@@ -75,12 +78,6 @@ def listed(items: Iterable[str], separator: str = ", ") -> str:
     more = len(every) - MAX_LISTED
     shown = every if more <= 0 else [*every[:MAX_LISTED], f"and {more} more"]
     return separator.join(shown) or "none"
-
-
-def _is_number(value: Any) -> bool:
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _is_date(value: Any) -> bool:

@@ -17,6 +17,8 @@ POLICY: Mapping[str, frozenset[Role]] = {
     "start_process_instance": EVERYONE,
     "list_pending_approvals": EVERYONE,
     "approve_request": EVERYONE,
+    "reject_request": EVERYONE,
+    "resubmit_request": EVERYONE,
     "get_instance": EVERYONE,
 }
 

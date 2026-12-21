@@ -1,3 +1,4 @@
+import math
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -37,12 +38,21 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def is_number(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 class FormField(Model):
     name: Text = Field(min_length=1)
     type: Literal["string", "number", "boolean", "date", "enum"]
     required: bool = True
     options: Annotated[list[Text], Field(max_length=MAX_CHOICES)] | None = Field(
         None, validate_default=True, description="Allowed values. Only for type enum."
+    )
+    min: StrictInt | StrictFloat | None = Field(
+        None, description="Smallest accepted value, itself included. Only for type number."
     )
 
     @field_validator("options")
@@ -60,6 +70,19 @@ class FormField(Model):
                 if options is not None:
                     raise ValueError(f"only type 'enum' takes options, this field is '{other}'")
         return options
+
+    @field_validator("min", mode="before")
+    @classmethod
+    def _min_only_for_number(cls, minimum: Any, info: ValidationInfo) -> Any:
+        # Runs before the type check, because Pydantic reports one error per member of the union.
+        if minimum is None:
+            return None
+        if not is_number(minimum):
+            raise ValueError("must be a finite number")
+        type_ = info.data.get("type")
+        if type_ not in (None, "number"):  # None: the type is invalid and already reported
+            raise ValueError(f"only type 'number' takes a min, this field is '{type_}'. Remove min")
+        return minimum
 
 
 class Condition(Model):
@@ -130,6 +153,11 @@ class UserTask(Model):
     id: Text
     name: Text
     assignee: AssigneeRule
+    completion: Literal["any", "all"] = Field(
+        default="any",
+        description="How many of the people named by the assignee have to approve. 'any': one of "
+        "them is enough. 'all': every one of them has to.",
+    )
 
 
 class ExclusiveGateway(Model):

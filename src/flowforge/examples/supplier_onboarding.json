@@ -4,7 +4,7 @@
   "form_fields": [
     {"name": "supplier", "type": "string"},
     {"name": "category", "type": "enum", "options": ["goods", "services", "software"]},
-    {"name": "annual_spend", "type": "number"},
+    {"name": "annual_spend", "type": "number", "min": 0.01},
     {"name": "handles_personal_data", "type": "boolean"},
     {"name": "start_date", "type": "date", "required": false}
   ],
@@ -33,7 +33,8 @@
       "type": "userTask",
       "id": "contract_review",
       "name": "Contract review",
-      "assignee": {"kind": "role", "role": "finance"}
+      "assignee": {"kind": "role", "role": "finance"},
+      "completion": "all"
     },
     {
       "type": "userTask",

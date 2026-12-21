@@ -111,3 +111,25 @@ def test_a_condition_on_an_absent_field_is_false(op: str) -> None:
     value = [1] if op == "in" else 1
     condition = Condition.model_validate({"field": "x", "op": op, "value": value})
     assert not holds(condition, {"y": 1})
+
+
+@pytest.mark.parametrize(
+    ("minimum", "accepted", "refused"),
+    [(0.01, [0.01, 5, 10**400], [0, -3, 0.009, -(10**400)]), (-2, [-2, 0], [-2.5]), (0, [0], [-1])],
+)
+def test_a_number_below_the_minimum_is_an_issue(
+    minimum: float, accepted: list[Any], refused: list[Any]
+) -> None:
+    limited = FormField(name="x", type="number", min=minimum)
+    for value in accepted:
+        assert parse_form([limited], {"x": value}) == {"x": value}
+    for value in refused:
+        with pytest.raises(DomainError) as caught:
+            parse_form([limited], {"x": value})
+        assert caught.value.code is ErrorCode.INVALID_INPUT and caught.value.details
+        [issue] = caught.value.details["issues"]
+        assert issue["path"] == "x" and str(minimum) in issue["message"]
+
+
+def test_an_optional_number_with_a_minimum_can_be_left_out() -> None:
+    assert parse_form([FormField(name="x", type="number", required=False, min=1)], {}) == {}

@@ -3,7 +3,7 @@
   "name": "Purchase Approval",
   "form_fields": [
     {"name": "item", "type": "string"},
-    {"name": "amount", "type": "number"},
+    {"name": "amount", "type": "number", "min": 0.01},
     {"name": "justification", "type": "string", "required": false}
   ],
   "nodes": [

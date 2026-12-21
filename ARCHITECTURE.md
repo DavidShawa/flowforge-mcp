@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v8（2026-12-21，通知可以发给申请人）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
+版本：v9（2026-12-21，驳回、重新提交、会签和数字下限已经做好）。范围是现有代码的类型、函数签名和模块边界。还没做的都标了“第二阶段”。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -93,6 +93,7 @@ class FormField(BaseModel):
 	type: Literal["string", "number", "boolean", "date", "enum"]
 	required: bool = True
 	options: list[str] | None = None        # 只有 enum 用
+	min: int | float | None = None          # 只有 number 用，等于它也算合格
 
 class Condition(BaseModel):
 	field: str
@@ -114,7 +115,7 @@ AssigneeRule = Annotated[ApplicantManager | RoleRule | UserRule, Field(discrimin
 RecipientRule = Annotated[Applicant | ApplicantManager | RoleRule | UserRule, Field(discriminator="kind")]
 
 class StartEvent(BaseModel):       type: Literal["startEvent"];       id: str; name: str
-class UserTask(BaseModel):         type: Literal["userTask"];         id: str; name: str; assignee: AssigneeRule
+class UserTask(BaseModel):         type: Literal["userTask"];         id: str; name: str; assignee: AssigneeRule; completion: Literal["any", "all"] = "any"
 class ExclusiveGateway(BaseModel): type: Literal["exclusiveGateway"]; id: str; name: str; default_flow: str
 class ParallelGateway(BaseModel):  type: Literal["parallelGateway"];  id: str; name: str
 class SendTask(BaseModel):         type: Literal["sendTask"];         id: str; name: str; recipients: RecipientRule
@@ -136,11 +137,12 @@ class ProcessDefinition(BaseModel):
 	flows: list[SequenceFlow]
 ```
 
-三点说明：
+四点说明：
 
 - 默认分支记在网关的 `default_flow` 上，连线上没有 `is_default` 标记。一个事实只有一个存放处。
 - 并行网关的方向从度数推出：一进多出是分叉，多进一出是汇合，其他形态校验不过。
-- 会签在第二阶段给 `UserTask` 加 `completion: Literal["any", "all"]`。5.3 节的任务模型已经能承载它。
+- `completion` 说明审批人规则选出的人里要几个人批准。`any` 是一人就够，`all` 是每个人都要批，也就是会签。
+- `min` 写在别的类型的字段上，或者不是有限的数，都是 `INVALID_INPUT`。
 
 ### 5.2 校验
 
@@ -198,7 +200,7 @@ class Task:
 	status: Literal["pending", "approved", "rejected", "cancelled"]
 	acted_by: UserId | None
 	comment: str | None
-	cancelled_by: TaskId | None      # 第二阶段：因哪次驳回被取消
+	cancelled_by: TaskId | None      # 因哪个任务被驳回而取消
 
 @dataclass(frozen=True)
 class InstanceState:
@@ -214,18 +216,22 @@ class InstanceState:
 
 令牌只会停在两种节点上：审批节点和并行汇合点。其他节点在同一步里直接穿过。所以令牌不需要“等待中”这样的状态字段，看它所在节点的类型就知道。
 
-审批节点上的令牌带着若干任务。令牌离开的条件只有一条：它名下本轮的任务全部是 `approved`。
+审批节点上的令牌带着若干任务。有人批准之后，令牌离开的条件只有一条：它名下没有 `pending` 的任务了。
 
-- 或签：一个任务，多个候选人。任何一人批准，任务完成。
-- 会签（第二阶段）：每个候选人一个任务。全部批准才满足条件。
+这条规则不看轮次。重新提交时，每个被驳回和被取消的任务都会换成一个新的 `pending` 任务。所以在 `running` 的实例里，名下没有 `pending`，就说明该批的都批了。
 
-两种模式共用同一条离开条件，引擎里没有按模式的分支。
+- 或签（`any`）：一个任务，多个候选人。任何一人批准，任务完成。
+- 会签（`all`）：每个候选人一个任务，按用户 id 排序。全部批准，令牌才离开。
+
+两种模式只在建任务时不同，离开条件是同一条。
 
 ### 5.4 引擎函数
 
 ```python
-Command = Approve                                  # 第二阶段加 Reject、Resubmit
-Event = TaskCreated | TaskApproved | FlowTaken | TokensJoined | Notified | InstanceCompleted
+Command = Approve | Reject | Resubmit
+# Approve(task_id, actor, comment | None)、Reject(task_id, actor, comment)、Resubmit(actor, form)
+Event = (FlowTaken | TokensJoined | TaskCreated | TaskApproved | TaskRejected | TaskCancelled
+         | Notified | InstanceReturned | InstanceResubmitted | InstanceCompleted)
 Step = tuple[InstanceState, tuple[Event, ...]]
 
 def start(defn: ValidatedDefinition, directory: Directory,
@@ -246,10 +252,20 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 
 `start()` 还会沿这份表单决定的路径走到底，检查每个审批节点都有人可批。有一个没有就抛 `NO_ASSIGNEE`，不发起。否则单据会停在中途，永远批不下去。
 
+`apply()` 按命令分三种：
+
+| 命令 | 谁能用 | 做什么 | 事件 |
+| --- | --- | --- | --- |
+| `Approve` | 任务的候选人，任务是 `pending` | 任务改成 `approved`。令牌名下没有 `pending` 了，就往前走 | `TaskApproved`，加上往前走产生的事件 |
+| `Reject` | 同上，意见不能为空 | 任务改成 `rejected`，其余 `pending` 的任务改成 `cancelled` 并记下 `cancelled_by`，实例改成 `returned`。令牌不动 | `TaskRejected`、每个被取消的任务一个 `TaskCancelled`、`InstanceReturned` |
+| `Resubmit` | 申请人，实例是 `returned` | 换上新表单，轮次加一。被驳回的和因它取消的任务，各建一个候选人相同的新任务 | `InstanceResubmitted`（轮次、改动前后的整张表单）、每个新任务一个 `TaskCreated` |
+
+`Resubmit` 也会像 `start()` 那样按新表单走到底。改过的值可能让单据走向另一个审批节点，那里没人可批就抛 `NO_ASSIGNEE`，单据仍是 `returned`。
+
 | 节点 | 令牌到达时 |
 | --- | --- |
 | `startEvent` | 沿唯一出线前进 |
-| `userTask` | 停下。按规则解析候选人并建任务 |
+| `userTask` | 停下。按规则解析候选人并建任务：`any` 建一个，`all` 每人一个 |
 | `exclusiveGateway` | 按出线顺序取第一条条件为真的，都不为真走默认分支 |
 | `parallelGateway` 分叉 | 令牌消失，每条出线生成一个新令牌 |
 | `parallelGateway` 汇合 | 停下。每条入线都有令牌到达时，各取一个消失，并生成一个新令牌 |
@@ -264,18 +280,18 @@ stateDiagram-v2
 	state "实例" as inst {
 		[*] --> running
 		running --> completed: 最后一个令牌到达终点
-		running --> returned: 驳回（第二阶段）
-		returned --> running: 重新提交（第二阶段）
+		running --> returned: 驳回
+		returned --> running: 重新提交
 	}
 	state "任务" as task {
 		[*] --> pending
 		pending --> approved
-		pending --> rejected: 第二阶段
-		pending --> cancelled: 同实例有人驳回（第二阶段）
+		pending --> rejected
+		pending --> cancelled: 同实例有人驳回
 	}
 ```
 
-驳回不移动令牌，只改任务状态和实例状态。重新提交时，在原令牌上为被驳回和被取消的任务各建一个新的 `pending` 任务，轮次加一。PRD 4.7 节的三条规则都从这个模型直接得出：回到驳回的节点、已批准的保持有效、已走过的网关不重算。
+驳回不移动令牌，只改任务状态和实例状态。重新提交时，在原令牌上为被驳回的和因它取消的任务各建一个新的 `pending` 任务，轮次加一。旧任务留着不改，历史就在任务表里。PRD 4.7 节的三条规则都从这个模型直接得出：回到驳回的节点、已批准的保持有效、已走过的网关不重算。
 
 ## 6. 边界层
 
@@ -308,8 +324,18 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 
 对象级权限在用例里检查，因为它依赖数据：
 
-- 批准者必须是任务的候选人，否则返回 `NOT_ASSIGNEE`。
+- 批准或驳回的人必须是任务的候选人，否则返回 `NOT_ASSIGNEE`。
+- 只有申请人能重新提交，别人得到 `PERMISSION_DENIED`。看不到这笔单的人得到 `NOT_FOUND`。这项检查在校验表单之前，免得让人去改一张他交不了的表单。
 - `get_instance` 的可见范围是申请人、在这笔单上有过任务的人、管理员。返回里的 `notifications` 列出已经通知了谁。
+
+`get_instance` 的返回里，和驳回、会签有关的字段：
+
+| 字段 | 内容 |
+| --- | --- |
+| `round` | 第几轮。从 1 开始，每次重新提交加一 |
+| `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，以及告诉 agent 下一步怎么做的 `next_step` |
+| `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |
+| `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
 
 ### 6.3 返回信封与错误码
 
@@ -329,12 +355,12 @@ class ToolResult(BaseModel, Generic[T]):
 
 | 错误码 | 含义 |
 | --- | --- |
-| `PERMISSION_DENIED` | 角色不允许调用这个工具 |
+| `PERMISSION_DENIED` | 角色不允许调用这个工具，或者重新提交的人不是申请人 |
 | `NOT_ASSIGNEE` | 不是这个任务的候选人 |
 | `NOT_FOUND` | 流程、版本、实例或任务不存在，或者无权看到 |
-| `INVALID_INPUT` | 定义的 JSON 结构不对，或表单数据不符合字段 schema。`details.issues` 带路径 |
+| `INVALID_INPUT` | 定义的 JSON 结构不对，表单数据不符合字段 schema（包括小于 `min`），或驳回没写意见。`details.issues` 带路径 |
 | `VALIDATION_FAILED` | 定义结构正确但校验不过。`details.issues` 带元素 id |
-| `INVALID_STATE` | 任务不是 `pending`，版本不是草稿，诸如此类 |
+| `INVALID_STATE` | 任务不是 `pending`，版本不是草稿，要重新提交的单据没有被退回，诸如此类 |
 | `NO_ASSIGNEE` | 审批人规则解析出空集 |
 | `CONFIRMATION_REQUIRED` | 需要确认。`details` 带摘要、令牌、过期时间、给 agent 的下一步建议 |
 | `CONFIRMATION_DECLINED` | 用户在客户端的确认请求里拒绝或取消 |
@@ -355,7 +381,7 @@ class ToolResult(BaseModel, Generic[T]):
 | 声明了 | server 通过 MCP elicitation 发出确认请求，带操作摘要。怎么呈现由客户端决定 |
 | 没有 | 两步令牌。第一次调用返回摘要、令牌和给 agent 的建议，第二次调用带令牌才执行 |
 
-敏感工具有三个：`publish_process`、`approve_request`，以及第二阶段的驳回。它们的签名里有一个由 SDK 注入的参数，模型看不到它。
+敏感工具有三个：`publish_process`、`approve_request` 和 `reject_request`。`resubmit_request` 不用确认：它不批准任何东西，被重新询问的审批人会看到新表单。这三个工具的签名里有一个由 SDK 注入的参数，模型看不到它。
 
 ```python
 ConfirmOutcome = Confirmed | Declined | TokenRequired | Failed
@@ -398,7 +424,7 @@ async def approve_request(
 这个设计有四个性质：
 
 - **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
-- **摘要足以让人做决定。** 发布摘要列出全部字段和步骤，以及相对上一版本的增减。作者或申请人写的文字都放在 JSON 引号里，节点类型写在引号外，所以名字冒充不了别的内容。
+- **摘要足以让人做决定。** 发布摘要列出全部字段和步骤，以及相对上一版本的增减。会签的步骤写明每个人都要批准。驳回摘要写明单据退回给谁、哪些任务不再等、意见是什么。作者或申请人写的文字都放在 JSON 引号里，节点类型写在引号外，所以名字冒充不了别的内容。
 - **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
 - **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。预演先于令牌核对，所以对已批准的任务重复使用令牌，得到的是 `INVALID_STATE`。
 
@@ -423,7 +449,7 @@ README 要写明这两点。
 | `target_type`、`target_id` | 对哪条流程或哪笔单 |
 | `outcome` | `ok`、`denied`、`failed`、`confirmation_required`、`declined` |
 | `error_code` | 失败时的错误码 |
-| `detail` | 审批意见、引擎事件列表、表单改动前后的值 |
+| `detail` | 审批或驳回的意见、引擎事件列表。重新提交时还有 `changes`，按字段记改动前后的值 |
 
 成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
 
@@ -447,6 +473,8 @@ README 要写明这两点。
 
 版本的两条不变量放在数据库约束里：一条流程最多一个草稿（部分唯一索引），`store` 不提供修改已发布版本的函数。实例记 `version_id`，所以新版本发布后在途单据仍读旧定义。
 
+`completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
+
 **并发。** 五个进程写同一个文件。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。换 PostgreSQL 时把这一步换成对实例行加锁。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，演示前用。
@@ -468,6 +496,7 @@ def load_directory(tx: Tx) -> Directory
 - **怎么知道有变化**：每个打开的页面占一条专用的 SQLite 连接，每 0.25 秒读一次 `PRAGMA data_version`。别的连接提交过，这个数就会变。MCP server 不用为页面做任何事。
 - **推送什么**：变化后把整块内容重新读一遍，用 SSE 发给页面。先看有没有变化再读，所以两步之间的提交只会多发一次，不会漏。最多 100 张单据、200 条动态。
 - **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
+- **驳回和会签**：驳回不移动令牌，所以单据的标签停在原来的节点，换成申请人部门的颜色。服务端给出每个任务的轮次、`cancelled_by`，以及退回这笔单的任务 `returned_by`。谁批了、还在等谁，页面从任务里数出来。改动前后的值取自审计记录的 `changes`。
 - **谁能看**：页面不分身份，显示全部数据，所以只监听 127.0.0.1，并检查 Host 头，防止外部网站借域名解析读到它。
 - **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码和每个工具都有对应的文字。流程名等内容只作为纯文本插入页面。
 
@@ -486,7 +515,7 @@ def load_directory(tx: Tx) -> Directory
 
 客户端一侧用 SDK 自带的进程内客户端。测试不依赖任何具体的 MCP 客户端产品。
 
-## 9. 第一阶段的构建顺序
+## 9. 第一阶段的构建顺序（已完成）
 
 每一步以一个能跑的检查收尾，过了再做下一步。
 

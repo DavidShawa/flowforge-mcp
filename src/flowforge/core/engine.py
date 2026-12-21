@@ -69,7 +69,20 @@ class Approve:
     comment: str | None = None
 
 
-Command = Approve
+@dataclass(frozen=True)
+class Reject:
+    task_id: TaskId
+    actor: UserId
+    comment: str  # never blank, because it tells the applicant what to fix
+
+
+@dataclass(frozen=True)
+class Resubmit:
+    actor: UserId
+    form: Mapping[str, Scalar]
+
+
+Command = Approve | Reject | Resubmit
 
 
 @dataclass(frozen=True)
@@ -99,9 +112,35 @@ class TaskApproved:
 
 
 @dataclass(frozen=True)
+class TaskRejected:
+    task_id: TaskId
+    node_id: str
+    actor: UserId
+
+
+@dataclass(frozen=True)
+class TaskCancelled:
+    task_id: TaskId
+    node_id: str
+    cancelled_by: TaskId
+
+
+@dataclass(frozen=True)
 class Notified:
     node_id: str
     recipients: frozenset[UserId]
+
+
+@dataclass(frozen=True)
+class InstanceReturned:
+    pass
+
+
+@dataclass(frozen=True)
+class InstanceResubmitted:
+    round: int
+    before: Mapping[str, Scalar]
+    after: Mapping[str, Scalar]
 
 
 @dataclass(frozen=True)
@@ -110,7 +149,17 @@ class InstanceCompleted:
 
 
 MoveEvent = FlowTaken | TokensJoined
-Event = MoveEvent | TaskCreated | TaskApproved | Notified | InstanceCompleted
+Event = (
+    MoveEvent
+    | TaskCreated
+    | TaskApproved
+    | TaskRejected
+    | TaskCancelled
+    | Notified
+    | InstanceReturned
+    | InstanceResubmitted
+    | InstanceCompleted
+)
 Step = tuple[InstanceState, tuple[Event, ...]]
 
 
@@ -200,32 +249,158 @@ def start(
         tasks=(),
     )
     first = _proceed(defn, directory, state)
+    _check_every_later_step(defn, directory, first[0])
+    return first
 
-    # The form fixes the path, so approve every task in turn to find a later step nobody can do.
-    ahead, _ = first
+
+def _check_every_later_step(
+    defn: ValidatedDefinition, directory: Directory, ahead: InstanceState
+) -> None:
+    """Raises NO_ASSIGNEE when the request will reach a step that nobody can approve.
+
+    The form fixes the path, so this approves every task in turn.
+    """
     while at_tasks := frozenset(
         token.id for token in ahead.tokens if isinstance(defn.nodes[token.node_id], UserTask)
     ):
         ahead, _ = _proceed(defn, directory, ahead, at_tasks)
-    return first
 
 
 def apply(
     defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Command
 ) -> Step:
-    task = next((task for task in state.tasks if task.id == command.task_id), None)
-    if task is None:
-        raise DomainError(
-            ErrorCode.NOT_FOUND,
-            f"There is no task {command.task_id}.",
-            {"task_id": command.task_id},
+    match command:
+        case Approve():
+            return _approve(defn, directory, state, command)
+        case Reject():
+            return _reject(state, command)
+        case Resubmit():
+            after, events = _resubmit(state, command)
+            _check_every_later_step(defn, directory, after)
+            return after, events
+
+
+def _approve(
+    defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Approve
+) -> Step:
+    task = _open_task(state, command.task_id, command.actor, "approve")
+    approved = replace(task, status="approved", acted_by=command.actor, comment=command.comment)
+    tasks = tuple(approved if t.id == task.id else t for t in state.tasks)
+    # Resubmitting replaces every rejected and cancelled task with a pending one. So in a running
+    # instance, a token without pending tasks has all the approvals it needs.
+    waiting = any(t.status == "pending" for t in tasks if t.token_id == task.token_id)
+    released = frozenset[TokenId]() if waiting else frozenset({task.token_id})
+
+    after, events = _proceed(defn, directory, replace(state, tasks=tasks), released)
+    return after, (TaskApproved(task.id, task.node_id, command.actor), *events)
+
+
+def _reject(state: InstanceState, command: Reject) -> Step:
+    """The tokens stay where they are, so that the tasks can come back in the next round."""
+    rejected = _open_task(state, command.task_id, command.actor, "reject")
+    if not command.comment.strip():
+        message = (
+            "A rejection needs a comment that tells the applicant what to fix. Nothing was "
+            "changed. Ask the user for the reason, then call this tool again with it."
         )
-    if command.actor not in task.candidates:
+        raise DomainError(
+            ErrorCode.INVALID_INPUT, message, {"issues": [{"path": "comment", "message": message}]}
+        )
+
+    tasks: list[Task] = []
+    cancelled: list[TaskCancelled] = []
+    for task in state.tasks:
+        if task.id == rejected.id:
+            task = replace(task, status="rejected", acted_by=command.actor, comment=command.comment)
+        elif task.status == "pending":
+            task = replace(task, status="cancelled", cancelled_by=rejected.id)
+            cancelled.append(TaskCancelled(task.id, task.node_id, rejected.id))
+        tasks.append(task)
+    return replace(state, status="returned", tasks=tuple(tasks)), (
+        TaskRejected(rejected.id, rejected.node_id, command.actor),
+        *cancelled,
+        InstanceReturned(),
+    )
+
+
+def _resubmit(state: InstanceState, command: Resubmit) -> Step:
+    """Ask again whoever had not approved. Gateways already passed are not decided again."""
+    check_resubmission(state, command.actor)
+    rejected = rejected_task(state)
+    round_ = state.round + 1
+    stopped = [t for t in state.tasks if rejected.id in (t.id, t.cancelled_by)]
+    created = [
+        Task(
+            TaskId(f"{state.id}-T{number}"),
+            task.token_id,
+            task.node_id,
+            round_,
+            task.candidates,
+            "pending",
+        )
+        for number, task in enumerate(stopped, state.next_seq)
+    ]
+    after = replace(
+        state,
+        form=command.form,
+        status="running",
+        round=round_,
+        next_seq=state.next_seq + len(created),
+        tasks=(*state.tasks, *created),
+    )
+    return after, (
+        InstanceResubmitted(round_, state.form, command.form),
+        *(TaskCreated(task.id, task.node_id, task.candidates) for task in created),
+    )
+
+
+def rejected_task(state: InstanceState) -> Task:
+    """The task whose rejection returned this instance. It exists only while that is its status."""
+    return next(t for t in state.tasks if t.status == "rejected" and t.round == state.round)
+
+
+def check_resubmission(state: InstanceState, actor: UserId) -> None:
+    """Raises unless this person can resubmit this instance now, whatever the form says."""
+    if actor != state.applicant:
+        raise DomainError(
+            ErrorCode.PERMISSION_DENIED,
+            f"Only the applicant can resubmit {state.id}, and that is not the user you act for. "
+            "Nothing was changed. get_instance shows who the applicant is.",
+            {"instance_id": state.id, "actor": actor},
+        )
+    match state.status:
+        case "returned":
+            return
+        case "running":
+            reason = (
+                "is still running, and its form can only be changed after an approver has "
+                "rejected it. get_instance shows who has to act now."
+            )
+        case "completed":
+            reason = (
+                "is completed, so it cannot be changed any more. If the user needs something "
+                "else, start a new request with start_process_instance."
+            )
+    raise DomainError(
+        ErrorCode.INVALID_STATE,
+        f"{state.id} {reason}",
+        {"instance_id": state.id, "instance_status": state.status},
+    )
+
+
+def _open_task(
+    state: InstanceState, task_id: TaskId, actor: UserId, action: Literal["approve", "reject"]
+) -> Task:
+    """The task, if this person can act on it now."""
+    task = next((task for task in state.tasks if task.id == task_id), None)
+    if task is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"There is no task {task_id}.", {"task_id": task_id})
+    if actor not in task.candidates:
         raise DomainError(
             ErrorCode.NOT_ASSIGNEE,
-            f"Only an assignee can approve task {task.id}. list_pending_approvals shows the tasks "
-            "you can approve.",
-            {"task_id": task.id, "actor": command.actor},
+            f"Only an assignee can {action} task {task.id}. list_pending_approvals shows the tasks "
+            f"you can {action}.",
+            {"task_id": task.id, "actor": actor},
         )
     if task.status != "pending" or state.status != "running":
         if task.status != "pending":
@@ -233,22 +408,14 @@ def apply(
                 f"Task {task.id} is already {task.status}, so there is nothing left to do on it"
             )
         else:
-            reason = f"Task {task.id} cannot be approved while its instance is {state.status}"
+            reason = f"Nobody can {action} task {task.id} while its instance is {state.status}"
         raise DomainError(
             ErrorCode.INVALID_STATE,
             f"{reason}. get_instance shows where {state.id} stands, and list_pending_approvals "
-            "shows the tasks you can approve.",
+            f"shows the tasks you can {action}.",
             {"task_id": task.id, "task_status": task.status, "instance_status": state.status},
         )
-
-    approved = replace(task, status="approved", acted_by=command.actor, comment=command.comment)
-    tasks = tuple(approved if t.id == task.id else t for t in state.tasks)
-    held = [t for t in tasks if t.token_id == task.token_id and t.round == state.round]
-    done = all(t.status == "approved" for t in held)
-    released = frozenset({task.token_id}) if done else frozenset[TokenId]()
-
-    after, events = _proceed(defn, directory, replace(state, tasks=tasks), released)
-    return after, (TaskApproved(task.id, task.node_id, command.actor), *events)
+    return task
 
 
 def _proceed(
@@ -257,7 +424,7 @@ def _proceed(
     state: InstanceState,
     released: frozenset[TokenId] = frozenset(),
 ) -> Step:
-    """Advance the tokens, then create a task for each one that reached a new user task."""
+    """Advance the tokens, then create the tasks of each one that reached a new user task."""
 
     def decide(gateway: ExclusiveGateway) -> SequenceFlow:
         flows = {flow.id: flow for flow in defn.outgoing[gateway.id]}
@@ -287,12 +454,15 @@ def _proceed(
                 ErrorCode.NO_ASSIGNEE,
                 f"Nobody other than the applicant can approve '{node.name}'. Nothing was changed. "
                 "Tell the user. An admin can publish a version with another approver for this "
-                "step, but that changes it for every applicant.",
+                "step, but that changes it for every applicant, and a request that has already "
+                "started keeps its version.",
                 {"node_id": node.id},
             )
-        task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")
-        created.append(Task(task_id, token.id, node.id, state.round, candidates, "pending"))
-        events.append(TaskCreated(task_id, node.id, candidates))
+        each_alone = [frozenset({user_id}) for user_id in sorted(candidates)]
+        for holders in each_alone if node.completion == "all" else [candidates]:
+            task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")
+            created.append(Task(task_id, token.id, node.id, state.round, holders, "pending"))
+            events.append(TaskCreated(task_id, node.id, holders))
 
     if not moved.tokens:
         events.append(InstanceCompleted())

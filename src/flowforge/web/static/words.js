@@ -43,8 +43,8 @@ const en = {
   emptyLead: "Ask your agent to build one, and it appears here while the agent works. For example:",
   prompt:
     "As the admin, create a purchase approval process with the key purchase_approval. The form " +
-    "has an item, an amount in USD and an optional justification. The applicant's department " +
-    "manager approves first. Above 5,000 USD, someone in finance reviews it too. When it is " +
+    "has an item, an amount in USD that has to be above zero, and an optional justification. The " +
+    "applicant's department manager approves first. Above 5,000 USD, someone in finance reviews it too. When it is " +
     "approved, notify olivia in office administration.",
   copy: "Copy prompt",
   copied: "Copied",
@@ -52,6 +52,9 @@ const en = {
   noSteps: "This draft has no steps yet.",
 
   waitingFor: (step) => `Waiting for ${step}`,
+  returnedTo: (who) => `Returned to ${who}`,
+  rejection: "{who} rejected it at {step}. It waits for {applicant} to correct and resubmit it.",
+  round: (no) => `Round ${no}`,
   origin: "{applicant}, {department}, on {process} version {version}",
   departmentColours: "Department colours",
   applicant: "Applicant",
@@ -60,21 +63,28 @@ const en = {
   otherwise: "otherwise",
   manyPeople: (count) => `${count} people`,
   told: (people) => `Told ${people}`,
+  rejectedBy: (who) => `${who} rejected`,
+  everyone: "Everyone must approve",
   states: {
     idle: "not reached",
     pending: "waiting for approval",
     approved: "approved",
+    rejected: "rejected",
+    cancelled: "cancelled by the rejection",
     joining: "waiting for the other branch",
     passed: "passed",
   },
 
   approvals: "Approvals",
   approvalColumns: ["Step", "Person", "Decision", "Comment"],
+  countersign: "Everyone has to approve {step}. Approved: {approved}. Still waiting for {awaited}.",
+  nobodyYet: "nobody yet",
   decisions: { pending: "Waiting", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" },
   form: "Request form",
   formColumns: ["Field", "Type", "Required"],
   types: { string: "Text", number: "Number", boolean: "Yes or no", date: "Date" },
   oneOf: (options) => `One of ${options}`,
+  atLeast: (type, least) => `${type}, ${least} or more`,
   yes: "Yes",
   no: "No",
   noFields: "This process asks for nothing.",
@@ -87,6 +97,10 @@ const en = {
   activity: "Activity",
   noActivity: "Nothing has happened yet. Every call an agent makes is listed here.",
   quote: (comment) => `“${comment}”`,
+  colon: ": ",
+  becomes: "changed to",
+  empty: "empty",
+  unchanged: "The form was not changed.",
   unnamed: "a process without a key",
   outcomes: {
     denied: "{who} was not allowed to {act}",
@@ -102,6 +116,8 @@ const en = {
     publish_process: ["{who} published {what}, version {version}", "publish {what}"],
     start_process_instance: ["{who} started {what}", "start a request on {what}"],
     approve_request: ["{who} approved {what}", "approve {what}"],
+    reject_request: ["{who} rejected {what}", "reject {what}"],
+    resubmit_request: ["{who} resubmitted {what}", "resubmit {what}"],
     get_process: ["{who} looked up {what}", "look up {what}"],
     get_instance: ["{who} looked up {what}", "look up {what}"],
     list_pending_approvals: ["{who} looked for waiting approvals", "look for waiting approvals"],
@@ -169,7 +185,7 @@ const zh = {
   emptyTitle: "还没有流程",
   emptyLead: "让你的 agent 建一个，它边做，这里边显示。比如这样说：",
   prompt:
-    "用管理员身份创建一个采购审批流程，key 是 purchase_approval。表单有物品、金额（美元）和选填的理由。" +
+    "用管理员身份创建一个采购审批流程，key 是 purchase_approval。表单有物品、金额（美元，必须大于零）和选填的理由。" +
     "先由申请人的部门经理审批；超过 5,000 美元时，还要财务复核。批准后通知行政的 olivia。",
   copy: "复制提示词",
   copied: "已复制",
@@ -177,6 +193,9 @@ const zh = {
   noSteps: "这份草稿还没有步骤。",
 
   waitingFor: (step) => `等待：${step}`,
+  returnedTo: (who) => `已退回给 ${who}`,
+  rejection: "{who} 在 {step} 驳回了。等 {applicant} 修改后重新提交。",
+  round: (no) => `第 ${no} 轮`,
   origin: "{applicant}（{department}）提交，按 {process} 第 {version} 版流转",
   departmentColours: "部门颜色",
   applicant: "申请人",
@@ -185,21 +204,28 @@ const zh = {
   otherwise: "其他情况",
   manyPeople: (count) => `${count} 人`,
   told: (people) => `已通知 ${people}`,
+  rejectedBy: (who) => `${who} 已驳回`,
+  everyone: "需每人都批准",
   states: {
     idle: "未到达",
     pending: "等待审批",
     approved: "已批准",
+    rejected: "已驳回",
+    cancelled: "因驳回而取消",
     joining: "等待另一条分支",
     passed: "已经过",
   },
 
   approvals: "审批记录",
   approvalColumns: ["步骤", "处理人", "结果", "意见"],
+  countersign: "{step} 需要每个人都批准。已批准：{approved}。还在等：{awaited}。",
+  nobodyYet: "还没有人",
   decisions: { pending: "等待中", approved: "已批准", rejected: "已驳回", cancelled: "已取消" },
   form: "申请表单",
   formColumns: ["字段", "类型", "必填"],
   types: { string: "文本", number: "数字", boolean: "是或否", date: "日期" },
   oneOf: (options) => `选项：${options}`,
+  atLeast: (type, least) => `${type}，不小于 ${least}`,
   yes: "是",
   no: "否",
   noFields: "这个流程不需要填表。",
@@ -214,6 +240,10 @@ const zh = {
   activity: "动态",
   noActivity: "还没有任何操作。agent 的每次调用都会列在这里。",
   quote: (comment) => `“${comment}”`,
+  colon: "：",
+  becomes: "改为",
+  empty: "未填",
+  unchanged: "表单没有改动。",
   unnamed: "一个没有 key 的流程",
   outcomes: {
     denied: "{who} 无权{act}",
@@ -229,6 +259,8 @@ const zh = {
     publish_process: ["{who} 发布了 {what} 第 {version} 版", "发布 {what}"],
     start_process_instance: ["{who} 发起了 {what}", "发起 {what}"],
     approve_request: ["{who} 批准了 {what}", "批准 {what}"],
+    reject_request: ["{who} 驳回了 {what}", "驳回 {what}"],
+    resubmit_request: ["{who} 重新提交了 {what}", "重新提交 {what}"],
     get_process: ["{who} 查看了 {what}", "查看 {what}"],
     get_instance: ["{who} 查看了 {what}", "查看 {what}"],
     list_pending_approvals: ["{who} 查看了待办", "查看待办"],

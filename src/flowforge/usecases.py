@@ -30,7 +30,17 @@ from flowforge.core.definition import (
     parse_definition,
 )
 from flowforge.core.directory import Directory, Principal, Role
-from flowforge.core.engine import Approve, Event, InstanceId, Notified, TaskId
+from flowforge.core.engine import (
+    Approve,
+    Command,
+    Event,
+    InstanceId,
+    Notified,
+    Reject,
+    Resubmit,
+    TaskId,
+    rejected_task,
+)
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.form import parse_form
 from flowforge.core.validation import Issue, validate
@@ -69,7 +79,12 @@ DEFINITION_RULES = (
     "in either of two cases, one exclusiveGateway is enough: lead one flow per case to that step, "
     "each with its own condition. Nobody can approve their own request. The applicant is left out "
     "of the approvers of every step, and a request with a step that nobody else can approve is "
-    "refused at the start."
+    "refused at the start. When an assignee names a role, one person with that role is enough to "
+    "approve the step. If every one of them has to approve, set completion to 'all' on that "
+    "userTask. Do not add steps or branches for a rejection. Every approver can reject, which "
+    "sends the request back to its applicant to correct and resubmit. Set min on a number field "
+    "when smaller values make no sense. An amount of money that has to be above zero takes a min "
+    "of 0.01."
 )
 
 OPERATOR_SIGNS: Mapping[str, str] = {
@@ -141,9 +156,12 @@ class DefinitionSchemaView(BaseModel):
     roles: list[str]
 
 
-class NodeRef(BaseModel):
+class OpenStep(BaseModel):
     node_id: str
     name: str
+    completion: Literal["any", "all"]  # whether one of `waiting_for` is enough
+    approved_by: list[str]
+    waiting_for: list[str]
 
 
 class TaskView(BaseModel):
@@ -155,6 +173,16 @@ class TaskView(BaseModel):
     candidates: list[str]
     acted_by: str | None
     comment: str | None
+    cancelled_by: str | None  # the id of the task whose rejection cancelled this one
+
+
+class ReturnView(BaseModel):
+    task_id: str
+    node_id: str
+    node_name: str
+    rejected_by: str
+    comment: str
+    next_step: str
 
 
 class NotificationView(BaseModel):
@@ -171,8 +199,10 @@ class InstanceView(BaseModel):
     applicant_id: str
     applicant_name: str
     status: Literal["running", "returned", "completed"]
+    round: int  # starts at 1 and goes up with every resubmission
+    returned: ReturnView | None  # why it went back to the applicant, while it is returned
     form: dict[str, Scalar]
-    current_nodes: list[NodeRef]  # where someone has to act
+    current_nodes: list[OpenStep]  # where an approver has to act
     tasks: list[TaskView]
     notifications: list[NotificationView]  # who has been told so far
 
@@ -195,7 +225,15 @@ class ApprovalView(BaseModel):
     node_name: str
     comment: str | None
     notified: list[str]
-    not_provided: list[str]  # form fields that the applicant left out
+    form_fields_left_empty: list[str]
+    instance: InstanceView
+
+
+class RejectionView(BaseModel):
+    task_id: str
+    node_name: str
+    comment: str
+    form_fields_left_empty: list[str]
     instance: InstanceView
 
 
@@ -316,13 +354,8 @@ def start_process_instance(
     )
     insert_instance(tx, version.id, state)
     insert_notifications(tx, state.id, _notifications(events))
-    detail = {
-        "process_key": process_key,
-        "version_no": version.version_no,
-        "events": _json_events(events),
-    }
     view = _instance_view(tx, InstanceRecord(version, defn, state), directory)
-    return Done(view, "instance", state.id, detail)
+    return Done(view, "instance", state.id, _audit_detail(view, events))
 
 
 def list_pending_approvals(tx: Tx, principal: Principal) -> Done[PendingApprovals]:
@@ -350,45 +383,93 @@ def approve_request(
 ) -> Done[ApprovalView]:
     command = Approve(TaskId(task_id), principal.user_id, (comment or "").strip() or None)
     record = load_instance(tx, instance_of_task(tx, command.task_id))
-    directory = load_directory(tx)
-    state, events = engine.apply(record.defn, directory, record.state, command)
-    notifications = _notifications(events)
-    save_instance(tx, state)
-    insert_notifications(tx, state.id, notifications)
-
-    instance = _instance_view(tx, replace(record, state=state), directory)
+    instance, events = _applied(tx, record, command)
     view = ApprovalView(
         task_id=task_id,
-        node_name=next(task.node_name for task in instance.tasks if task.task_id == task_id),
+        node_name=_node_name(instance, task_id),
         comment=command.comment,
-        notified=sorted({user for event in notifications for user in event.recipients}),
-        not_provided=[
-            field.name
-            for field in record.version.definition.form_fields
-            if field.name not in state.form
-        ],
+        notified=sorted({user for event in _notifications(events) for user in event.recipients}),
+        form_fields_left_empty=_left_empty(record),
         instance=instance,
     )
-    detail = {
-        "task_id": task_id,
-        "comment": command.comment,
+    detail = {"task_id": task_id, "comment": command.comment} | _audit_detail(instance, events)
+    return Done(view, "instance", instance.instance_id, detail)
+
+
+def reject_request(tx: Tx, principal: Principal, task_id: str, comment: str) -> Done[RejectionView]:
+    command = Reject(TaskId(task_id), principal.user_id, comment.strip())
+    record = load_instance(tx, instance_of_task(tx, command.task_id))
+    instance, events = _applied(tx, record, command)
+    view = RejectionView(
+        task_id=task_id,
+        node_name=_node_name(instance, task_id),
+        comment=command.comment,
+        form_fields_left_empty=_left_empty(record),
+        instance=instance,
+    )
+    detail = {"task_id": task_id, "comment": command.comment} | _audit_detail(instance, events)
+    return Done(view, "instance", instance.instance_id, detail)
+
+
+def resubmit_request(
+    tx: Tx, principal: Principal, instance_id: str, form: Mapping[str, Any]
+) -> Done[InstanceView]:
+    """The form is checked against the version that the request runs on."""
+    record = _visible_instance(tx, principal, instance_id)
+    # First, so that nobody is told to correct a form that could not be sent anyway.
+    engine.check_resubmission(record.state, principal.user_id)
+    parsed = parse_form(record.version.definition.form_fields, form)
+    instance, events = _applied(tx, record, Resubmit(principal.user_id, parsed))
+    before = record.state.form
+    changes = {
+        name: {"before": before.get(name), "after": parsed.get(name)}
+        for name in dict.fromkeys([*before, *parsed])
+        if before.get(name) != parsed.get(name)
+    }
+    detail = {"changes": changes} | _audit_detail(instance, events)
+    return Done(instance, "instance", instance_id, detail)
+
+
+def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[InstanceView]:
+    """Visible to the applicant, anyone who has or had a task on it, and admins."""
+    record = _visible_instance(tx, principal, instance_id)
+    return Done(_instance_view(tx, record, load_directory(tx)), "instance", instance_id)
+
+
+def _applied(
+    tx: Tx, record: InstanceRecord, command: Command
+) -> tuple[InstanceView, tuple[Event, ...]]:
+    directory = load_directory(tx)
+    state, events = engine.apply(record.defn, directory, record.state, command)
+    save_instance(tx, state)
+    insert_notifications(tx, state.id, _notifications(events))
+    return _instance_view(tx, replace(record, state=state), directory), events
+
+
+def _node_name(instance: InstanceView, task_id: str) -> str:
+    return next(task.node_name for task in instance.tasks if task.task_id == task_id)
+
+
+def _left_empty(record: InstanceRecord) -> list[str]:
+    fields = record.version.definition.form_fields
+    return [field.name for field in fields if field.name not in record.state.form]
+
+
+def _audit_detail(instance: InstanceView, events: Iterable[Event]) -> dict[str, Any]:
+    return {
         "process_key": instance.process_key,
         "version_no": instance.version_no,
         "events": _json_events(events),
     }
-    return Done(view, "instance", state.id, detail)
 
 
-def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[InstanceView]:
-    """Visible to the applicant, anyone who has or had a task on it, and admins.
-
-    Everyone else gets NOT_FOUND, so ids cannot be probed.
-    """
+def _visible_instance(tx: Tx, principal: Principal, instance_id: str) -> InstanceRecord:
+    """NOT_FOUND for anyone who may not see it, so ids cannot be probed."""
     record = load_instance(tx, InstanceId(instance_id))
     involved = {record.state.applicant}.union(*(task.candidates for task in record.state.tasks))
     if principal.user_id not in involved and Role.ADMIN not in principal.roles:
         raise no_instance(instance_id)
-    return Done(_instance_view(tx, record, load_directory(tx)), "instance", instance_id)
+    return record
 
 
 def _visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
@@ -461,6 +542,8 @@ def _form_lines(definition: ProcessDefinition) -> list[str]:
 def _field_line(field: FormField) -> str:
     line = f"field {literal(field.name)}: {field.type}"
     line += ", required" if field.required else ", optional"
+    if field.min is not None:
+        line += f", at least {literal(field.min)}"
     if field.options:
         line += f", one of {', '.join(map(literal, field.options))}"
     return line
@@ -499,6 +582,8 @@ def _outline(definition: ProcessDefinition) -> list[str]:
         source, target = nodes.get(flow.source), nodes.get(flow.target)
         line = f"{label(flow.source)} -> {label(flow.target)}"
         match target:
+            case UserTask(assignee=rule, completion="all"):
+                line += f" (approver: {_who(rule)}, everyone has to approve)"
             case UserTask(assignee=rule):
                 line += f" (approver: {_who(rule)})"
             case SendTask(recipients=rule):
@@ -558,12 +643,10 @@ def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Inst
         applicant_id=state.applicant,
         applicant_name=directory.users[state.applicant].name,
         status=state.status,
+        round=state.round,
+        returned=_return_view(record, directory) if state.status == "returned" else None,
         form=dict(state.form),
-        current_nodes=[
-            NodeRef(node_id=node_id, name=nodes[node_id].name)
-            for node_id in dict.fromkeys(token.node_id for token in state.tokens)
-            if isinstance(nodes[node_id], UserTask)
-        ],
+        current_nodes=_open_steps(record),
         tasks=[
             TaskView(
                 task_id=task.id,
@@ -574,6 +657,7 @@ def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Inst
                 candidates=sorted(task.candidates),
                 acted_by=task.acted_by,
                 comment=task.comment,
+                cancelled_by=task.cancelled_by,
             )
             for task in state.tasks
         ],
@@ -585,6 +669,42 @@ def _instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Inst
             )
             for sent in load_notifications(tx, state.id)
         ],
+    )
+
+
+def _open_steps(record: InstanceRecord) -> list[OpenStep]:
+    steps = []
+    for node_id in dict.fromkeys(t.node_id for t in record.state.tasks if t.status == "pending"):
+        node = record.defn.nodes[node_id]
+        assert isinstance(node, UserTask)
+        tasks = [task for task in record.state.tasks if task.node_id == node_id]
+        pending = [task.candidates for task in tasks if task.status == "pending"]
+        steps.append(
+            OpenStep(
+                node_id=node_id,
+                name=node.name,
+                completion=node.completion,
+                approved_by=[t.acted_by for t in tasks if t.status == "approved" and t.acted_by],
+                waiting_for=sorted(frozenset().union(*pending)),
+            )
+        )
+    return steps
+
+
+def _return_view(record: InstanceRecord, directory: Directory) -> ReturnView:
+    state = record.state
+    task = rejected_task(state)
+    assert task.acted_by and task.comment
+    return ReturnView(
+        task_id=task.id,
+        node_id=task.node_id,
+        node_name=record.defn.nodes[task.node_id].name,
+        rejected_by=task.acted_by,
+        comment=task.comment,
+        next_step=f"Only the applicant, {directory.users[state.applicant].name}, can continue this "
+        "request. The comment says what is wrong with it. Once the applicant has decided what to "
+        f"change, call resubmit_request with instance_id {state.id} and the whole form, including "
+        "the values that stay the same.",
     )
 
 

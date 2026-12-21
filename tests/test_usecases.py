@@ -22,6 +22,8 @@ from flowforge.usecases import (
     get_process,
     list_pending_approvals,
     publish_process,
+    reject_request,
+    resubmit_request,
     start_process_instance,
     update_process_draft,
     validate_process,
@@ -599,7 +601,7 @@ def test_the_outline_shows_every_flow_condition_and_approver(store: Store) -> No
     ]
     assert view.form == [
         'field "item": string, required',
-        'field "amount": number, required',
+        'field "amount": number, required, at least 0.01',
         'field "justification": string, optional',
     ]
 
@@ -852,3 +854,221 @@ def test_a_blank_comment_counts_as_none(store: Store) -> None:
     assert result.data.comment is None
     assert result.data.instance.tasks[0].comment is None
     assert result.detail["comment"] is None
+
+
+# --- Reject and resubmit ---
+
+
+def with_everyone_in_finance() -> dict[str, Any]:
+    raw = purchase()
+    [step] = [node for node in raw["nodes"] if node["id"] == "finance_review"]
+    step["completion"] = "all"
+    return raw
+
+
+def task_of(store: Store, user_id: str) -> str:
+    [task_id] = inbox(store, user_id)
+    return task_id
+
+
+def returned_purchase(store: Store) -> InstanceView:
+    """Returned by maya, the manager of dana."""
+    publish(store, purchase())
+    start_purchase(store, 3000)
+    view: InstanceView = call(
+        store, "maya", reject_request, task_of(store, "maya"), " Which model? "
+    ).instance
+    return view
+
+
+def test_the_applicant_learns_from_the_request_why_it_came_back_and_what_to_do(
+    store: Store,
+) -> None:
+    view = returned_purchase(store)
+    assert call(store, "dana", get_instance, "REQ-0001") == view
+    assert (view.status, view.round, view.current_nodes) == ("returned", 1, [])
+    assert view.returned is not None
+    assert (view.returned.node_name, view.returned.rejected_by, view.returned.comment) == (
+        "Department manager approval",
+        "maya",
+        "Which model?",
+    )
+    for needed in ("Dana Lee", "resubmit_request", "REQ-0001", "whole form"):
+        assert needed in view.returned.next_step
+    assert inbox(store, "maya") == []
+
+    form = {"item": "Oscilloscope MX4", "amount": 2900}
+    again = call(store, "dana", resubmit_request, "REQ-0001", form)
+    assert again == call(store, "dana", get_instance, "REQ-0001")
+    assert (again.status, again.round, again.returned) == ("running", 2, None)
+    assert again.form == form
+    assert [(t.round, t.status, t.comment) for t in again.tasks] == [
+        (1, "rejected", "Which model?"),
+        (2, "pending", None),
+    ]
+    final = call(store, "maya", approve_request, task_of(store, "maya")).instance
+    assert (final.status, final.round) == ("completed", 2)
+
+
+def test_a_rejected_branch_shows_which_tasks_it_cancelled(store: Store) -> None:
+    publish(store, load_example("equipment_request"))
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    call(store, "dana", start_process_instance, "equipment_request", form)
+    rejected = task_of(store, "ines")
+    view = call(store, "ines", reject_request, rejected, "Take a monitor").instance
+
+    assert {t.node_id: (t.status, t.cancelled_by) for t in view.tasks} == {
+        "it_review": ("rejected", None),
+        "finance_review": ("cancelled", rejected),
+    }
+    assert inbox(store, "fiona") == inbox(store, "ivan") == []
+    call(store, "dana", resubmit_request, "REQ-0001", form)
+    assert len(inbox(store, "fiona")) == len(inbox(store, "ivan")) == 1
+
+
+def test_a_step_for_everyone_shows_who_approved_and_who_is_missing(store: Store) -> None:
+    publish(store, with_everyone_in_finance())
+    call(store, "maya", approve_request, start_purchase(store, 8000).tasks[0].task_id)
+
+    def open_step() -> tuple[str, list[str], list[str]]:
+        [step] = call(store, "dana", get_instance, "REQ-0001").current_nodes
+        return step.completion, step.approved_by, step.waiting_for
+
+    assert open_step() == ("all", [], ["fiona", "frank"])
+    call(store, "fiona", approve_request, task_of(store, "fiona"))
+    assert open_step() == ("all", ["fiona"], ["frank"])
+
+    call(store, "frank", reject_request, task_of(store, "frank"), "Too expensive")
+    call(store, "dana", resubmit_request, "REQ-0001", {"item": "Oscilloscope", "amount": 6000})
+    assert inbox(store, "fiona") == []
+    assert open_step() == ("all", ["fiona"], ["frank"])
+    final = call(store, "frank", approve_request, task_of(store, "frank")).instance
+    assert final.status == "completed"
+
+
+def test_the_outline_says_when_everyone_has_to_approve(store: Store) -> None:
+    call(store, "alice", create_process, with_everyone_in_finance())
+    outline = call(store, "alice", get_process, "purchase_approval").draft.outline
+    assert '(approver: role "finance", everyone has to approve)' in outline[2]
+    assert "everyone" not in outline[0]
+
+
+def test_a_minimum_holds_at_the_start_and_when_resubmitting(store: Store, path: Path) -> None:
+    returned_purchase(store)
+    before = dump(path)
+    for amount in (0, -5):
+        form = {"item": "Oscilloscope", "amount": amount}
+        for usecase, target in (
+            (start_process_instance, "purchase_approval"),
+            (resubmit_request, "REQ-0001"),
+        ):
+            error = refused(store, "dana", usecase, target, form)
+            assert error.code == ErrorCode.INVALID_INPUT and error.details
+            [issue] = error.details["issues"]
+            assert issue["path"] == "amount" and "0.01" in issue["message"]
+    assert dump(path) == before
+
+
+def test_an_invalid_form_leaves_a_returned_request_as_it_was(store: Store, path: Path) -> None:
+    returned_purchase(store)
+    before = dump(path)
+    form = {"amount": "2900", "color": "red"}
+    error = refused(store, "dana", resubmit_request, "REQ-0001", form)
+    assert error.code == ErrorCode.INVALID_INPUT and error.details
+    assert {issue["path"] for issue in error.details["issues"]} == {"item", "amount", "color"}
+    assert dump(path) == before
+
+
+def test_who_may_resubmit_and_when(store: Store) -> None:
+    returned_purchase(store)
+    form = {"item": "Oscilloscope", "amount": 2900}
+    hidden = refused(store, "evan", resubmit_request, "REQ-0001", form)
+    missing = refused(store, "evan", resubmit_request, "REQ-0002", form)
+    assert hidden.code == missing.code == ErrorCode.NOT_FOUND
+    assert hidden.message == missing.message.replace("REQ-0002", "REQ-0001")
+    # The form is wrong too, but correcting it would not help them.
+    for user in ("maya", "alice"):
+        error = refused(store, user, resubmit_request, "REQ-0001", {})
+        assert error.code == ErrorCode.PERMISSION_DENIED
+
+    call(store, "dana", resubmit_request, "REQ-0001", form)
+    assert refused(store, "dana", resubmit_request, "REQ-0001", {}).code == ErrorCode.INVALID_STATE
+
+
+def test_a_request_id_in_place_of_a_task_id_gets_a_hint_from_reject_too(store: Store) -> None:
+    returned_purchase(store)
+    error = refused(store, "maya", reject_request, "REQ-0001", "No")
+    assert error.code == ErrorCode.NOT_FOUND and "list_pending_approvals" in error.message
+
+
+def test_a_form_is_checked_against_the_version_the_request_started_with(store: Store) -> None:
+    returned_purchase(store)
+    call(store, "alice", create_draft_from_published, "purchase_approval")
+    stricter = purchase()
+    stricter["form_fields"][1]["min"] = 5000
+    stricter["form_fields"][2]["required"] = True
+    call(store, "alice", update_process_draft, "purchase_approval", stricter)
+    call(store, "alice", publish_process, "purchase_approval")
+    form = {"item": "Oscilloscope", "amount": 2900}
+    assert call(store, "dana", resubmit_request, "REQ-0001", form).version_no == 1
+
+
+def test_a_request_of_a_version_from_before_these_fields_still_works(
+    store: Store, path: Path
+) -> None:
+    publish(store, purchase())
+    old = purchase()
+    del old["form_fields"][1]["min"]
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE process_versions SET definition = ?", [json.dumps(old)])
+    assert "completion" not in json.dumps(old)
+
+    start_purchase(store, 0)
+    call(store, "maya", reject_request, task_of(store, "maya"), "Zero?")
+    call(store, "dana", resubmit_request, "REQ-0001", {"item": "Oscilloscope", "amount": 8000})
+    call(store, "maya", approve_request, task_of(store, "maya"))
+    final = call(store, "fiona", approve_request, task_of(store, "fiona")).instance
+    assert final.status == "completed"
+
+
+def test_the_audit_details_of_a_rejection_and_a_resubmission(store: Store) -> None:
+    publish(store, purchase())
+    form = {"item": "Oscilloscope", "amount": 3000, "justification": "Lab"}
+    call(store, "dana", start_process_instance, "purchase_approval", form)
+    task_id = task_of(store, "maya")
+    rejected = done(store, "maya", reject_request, task_id, " Which model? ")
+    after = {"item": "Oscilloscope", "amount": 2900}
+    resubmitted = done(store, "dana", resubmit_request, "REQ-0001", after)
+
+    for result in (rejected, resubmitted):
+        assert (result.target_type, result.target_id) == ("instance", "REQ-0001")
+        assert (result.detail["process_key"], result.detail["version_no"]) == (
+            "purchase_approval",
+            1,
+        )
+        assert json.loads(json.dumps(result.detail)) == result.detail
+    assert (rejected.detail["task_id"], rejected.detail["comment"]) == (task_id, "Which model?")
+    assert [event["type"] for event in rejected.detail["events"]] == [
+        "TaskRejected",
+        "InstanceReturned",
+    ]
+    assert resubmitted.detail["changes"] == {
+        "amount": {"before": 3000, "after": 2900},
+        "justification": {"before": "Lab", "after": None},
+    }
+    assert [event["type"] for event in resubmitted.detail["events"]] == [
+        "InstanceResubmitted",
+        "TaskCreated",
+    ]
+
+
+def test_the_schema_teaches_the_minimum_and_the_step_for_everyone(store: Store) -> None:
+    view = call(store, "alice", get_definition_schema)
+    definitions = view.json_schema["$defs"]
+    assert definitions["UserTask"]["properties"]["completion"]["enum"] == ["any", "all"]
+    assert "completion" not in definitions["UserTask"]["required"]
+    assert "min" in definitions["FormField"]["properties"]
+    assert "min" not in definitions["FormField"]["required"]
+    example = view.example.model_dump(mode="json")
+    assert "all" in [node.get("completion") for node in example["nodes"]]
+    assert any(field["min"] for field in example["form_fields"])

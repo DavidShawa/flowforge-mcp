@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
+from pydantic import BaseModel
+
 from flowforge.core.directory import Directory, Principal, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.store import (
@@ -18,7 +20,15 @@ from flowforge.store import (
     load_directory,
     mark_confirmation_used,
 )
-from flowforge.usecases import ApprovalView, Done, PublishView, literal
+from flowforge.usecases import (
+    ApprovalView,
+    Done,
+    InstanceView,
+    PublishView,
+    RejectionView,
+    TaskView,
+    literal,
+)
 
 TOKEN_LIFETIME = timedelta(minutes=10)
 REFERENCE_LENGTH = 12
@@ -60,7 +70,7 @@ class Failed:
 
 ConfirmOutcome = Confirmed | Declined | TokenRequired | Failed
 
-View = TypeVar("View", PublishView, ApprovalView)
+View = TypeVar("View", PublishView, ApprovalView, RejectionView)
 UseCase = Callable[..., Done[View]]
 
 
@@ -161,7 +171,7 @@ def _fingerprint(
     tool: str,
     principal: Principal,
     arguments: Mapping[str, str | None],
-    view: PublishView | ApprovalView,
+    view: BaseModel,
 ) -> str:
     confirmed = [tool, principal.user_id, arguments, view.model_dump(mode="json")]
     canonical = json.dumps(confirmed, sort_keys=True, separators=(",", ":"))
@@ -171,12 +181,14 @@ def _fingerprint(
 # --- The summary. A person decides on this text alone. ---
 
 
-def _summary(view: PublishView | ApprovalView, directory: Directory) -> str:
+def _summary(view: PublishView | ApprovalView | RejectionView, directory: Directory) -> str:
     match view:
         case PublishView():
             return "\n".join(_publish_lines(view))
         case ApprovalView():
             return "\n".join(_approval_lines(view, directory))
+        case RejectionView():
+            return "\n".join(_rejection_lines(view, directory))
 
 
 def _publish_lines(view: PublishView) -> list[str]:
@@ -207,27 +219,56 @@ def _replacement_lines(view: PublishView) -> list[str]:
 
 
 def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
-    def names(user_ids: Iterable[str], joined_by: str) -> str:
-        return joined_by.join(directory.users[UserId(user_id)].name for user_id in user_ids)
-
-    instance = view.instance
-    waiting = [
-        f"{literal(task.node_name)} ({names(task.candidates, ' or ')})"
-        for task in instance.tasks
-        if task.status == "pending"
-    ]
-    left_out = ", ".join(map(literal, view.not_provided))
-    # The form comes last, so that a long value cannot push the other lines out of sight.
+    waiting = _steps([t for t in view.instance.tasks if t.status == "pending"], directory)
     return [
-        f"Approve {literal(view.node_name)} for request {instance.instance_id}?",
+        f"Approve {literal(view.node_name)} for request {view.instance.instance_id}?",
         "An approval cannot be undone.",
+        *_origin_lines(view.instance),
+        f"After this approval: {f'waits for {waiting}' if waiting else 'the request is complete'}",
+        *([f"Notifies: {_names(view.notified, ', ', directory)}"] if view.notified else []),
+        f"Comment: {literal(view.comment) if view.comment else 'none'}",
+        *_form_lines(view),
+    ]
+
+
+def _rejection_lines(view: RejectionView, directory: Directory) -> list[str]:
+    instance = view.instance
+    cancelled = _steps([t for t in instance.tasks if t.cancelled_by == view.task_id], directory)
+    return [
+        f"Reject {literal(view.node_name)} for request {instance.instance_id}?",
+        "A rejection cannot be undone.",
+        *_origin_lines(instance),
+        f"After this rejection: the request goes back to {instance.applicant_name}, who can change "
+        "the form and resubmit it",
+        *([f"Stops waiting for: {cancelled}"] if cancelled else []),
+        f"Comment: {literal(view.comment)}",
+        *_form_lines(view),
+    ]
+
+
+def _origin_lines(instance: InstanceView) -> list[str]:
+    return [
         f"Process: {literal(instance.process_name)}, version {instance.version_no}",
         f"Applicant: {instance.applicant_name}",
-        "After this approval: "
-        + (f"waits for {' and '.join(waiting)}" if waiting else "the request is complete"),
-        *([f"Notifies: {names(view.notified, ', ')}"] if view.notified else []),
-        f"Comment: {literal(view.comment) if view.comment else 'none'}",
-        *([f"Not provided: {left_out}"] if left_out else []),
-        "Form:",
-        *(f"  {literal(name)}: {literal(value)}" for name, value in instance.form.items()),
     ]
+
+
+def _form_lines(view: ApprovalView | RejectionView) -> list[str]:
+    """These come last, so that a long value cannot push the other lines out of sight."""
+    left_out = ", ".join(map(literal, view.form_fields_left_empty))
+    return [
+        *([f"Form fields left empty: {left_out}"] if left_out else []),
+        "Form:",
+        *(f"  {literal(name)}: {literal(value)}" for name, value in view.instance.form.items()),
+    ]
+
+
+def _steps(tasks: Iterable[TaskView], directory: Directory) -> str:
+    return " and ".join(
+        f"{literal(task.node_name)} ({_names(task.candidates, ' or ', directory)})"
+        for task in tasks
+    )
+
+
+def _names(user_ids: Iterable[str], joined_by: str, directory: Directory) -> str:
+    return joined_by.join(directory.users[UserId(user_id)].name for user_id in user_ids)

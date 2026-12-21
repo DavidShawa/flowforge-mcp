@@ -30,6 +30,8 @@ OPEN_TOOLS = {
     "start_process_instance",
     "list_pending_approvals",
     "approve_request",
+    "reject_request",
+    "resubmit_request",
     "get_instance",
 }
 ARGUMENTS: dict[str, dict[str, Any]] = {
@@ -46,6 +48,8 @@ ARGUMENTS: dict[str, dict[str, Any]] = {
     "start_process_instance": {"process_key": "purchase_approval", "form": {}},
     "list_pending_approvals": {},
     "approve_request": {"task_id": "REQ-0001-T2"},
+    "reject_request": {"task_id": "REQ-0001-T2", "comment": "Too expensive"},
+    "resubmit_request": {"instance_id": "REQ-0001", "form": {}},
     "get_instance": {"instance_id": "REQ-0001"},
 }
 TARGETS = {
@@ -107,6 +111,8 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "start_process_instance": "InstanceView",
         "list_pending_approvals": "PendingApprovals",
         "approve_request": "ApprovalView",
+        "reject_request": "RejectionView",
+        "resubmit_request": "InstanceView",
         "get_instance": "InstanceView",
     }
     for name, tool in tools.items():
@@ -115,7 +121,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         assert {"$ref": f"#/$defs/{views[name]}"} in tool.output_schema["properties"]["data"][
             "anyOf"
         ]
-        confirmable = name in ("publish_process", "approve_request")
+        confirmable = name in ("publish_process", "approve_request", "reject_request")
         optional = {"comment"} if name == "approve_request" else set()
         assert set(tool.input_schema["properties"]) == set(ARGUMENTS[name]) | optional | (
             {"confirmation_token"} if confirmable else set()
@@ -140,6 +146,8 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "update_process_draft",
         "publish_process",
         "approve_request",
+        "reject_request",
+        "resubmit_request",
     }
 
 

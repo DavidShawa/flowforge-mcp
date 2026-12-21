@@ -215,3 +215,40 @@ def test_the_json_schema_generates() -> None:
     schema = ProcessDefinition.model_json_schema()
     json.dumps(schema)
     assert set(schema["properties"]) == {"key", "name", "form_fields", "nodes", "flows"}
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"name": "size", "type": "string", "min": 1},
+        {"name": "size", "type": "date", "min": 0},
+        {"name": "size", "type": "number", "min": "1"},
+        {"name": "size", "type": "number", "min": True},
+        {"name": "size", "type": "number", "min": float("nan")},
+        {"name": "size", "type": "number", "min": float("inf")},
+    ],
+)
+def test_a_minimum_is_a_number_and_goes_only_with_number(field: Raw) -> None:
+    raw = load_example("purchase_approval")
+    raw["form_fields"].append(field)
+    assert paths_of(raw) == [["form_fields", 3, "min"]]
+
+
+@pytest.mark.parametrize("minimum", [1, 1.0, 0, -2.5, 10**400])
+def test_a_minimum_keeps_its_json_type(minimum: float) -> None:
+    raw = load_example("purchase_approval")
+    raw["form_fields"][1]["min"] = minimum
+    stored = parse_definition(raw).model_dump(mode="json")["form_fields"][1]["min"]
+    assert json.dumps(stored) == json.dumps(minimum)
+
+
+def test_completion_is_any_or_all() -> None:
+    raw = load_example("purchase_approval")
+    raw["nodes"][3]["completion"] = "both"
+    assert paths_of(raw) == [["nodes", 3, "completion"]]
+
+
+@pytest.mark.parametrize("key", ["purchase_approval", "equipment_request", "supplier_onboarding"])
+def test_every_number_in_the_examples_has_to_be_above_zero(key: str) -> None:
+    numbers = [f for f in parse_definition(load_example(key)).form_fields if f.type == "number"]
+    assert numbers and all(field.min is not None and field.min > 0 for field in numbers)
