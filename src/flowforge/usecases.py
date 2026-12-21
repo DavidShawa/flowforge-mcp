@@ -277,7 +277,7 @@ def get_definition_schema(tx: Tx, principal: Principal) -> Done[DefinitionSchema
     return Done(
         DefinitionSchemaView(
             json_schema={"description": DEFINITION_RULES} | ProcessDefinition.model_json_schema(),
-            example=ProcessDefinition.model_validate(load_example("purchase_approval")),
+            example=ProcessDefinition.model_validate(load_example("supplier_onboarding")),
             roles=list(Role),
         )
     )

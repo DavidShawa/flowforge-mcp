@@ -1,0 +1,71 @@
+{
+  "key": "supplier_onboarding",
+  "name": "Supplier Onboarding",
+  "form_fields": [
+    {"name": "supplier", "type": "string"},
+    {"name": "category", "type": "enum", "options": ["goods", "services", "software"]},
+    {"name": "annual_spend", "type": "number"},
+    {"name": "handles_personal_data", "type": "boolean"},
+    {"name": "start_date", "type": "date", "required": false}
+  ],
+  "nodes": [
+    {"type": "startEvent", "id": "proposed", "name": "Supplier proposed"},
+    {
+      "type": "exclusiveGateway",
+      "id": "privacy_check",
+      "name": "Handles personal data?",
+      "default_flow": "no_personal_data"
+    },
+    {
+      "type": "userTask",
+      "id": "privacy_review",
+      "name": "Privacy review",
+      "assignee": {"kind": "user", "user_id": "ivan"}
+    },
+    {
+      "type": "userTask",
+      "id": "manager_approval",
+      "name": "Department manager approval",
+      "assignee": {"kind": "applicant_manager"}
+    },
+    {"type": "parallelGateway", "id": "split", "name": "Set up in parallel"},
+    {
+      "type": "userTask",
+      "id": "contract_review",
+      "name": "Contract review",
+      "assignee": {"kind": "role", "role": "finance"}
+    },
+    {
+      "type": "userTask",
+      "id": "account_setup",
+      "name": "Account setup",
+      "assignee": {"kind": "role", "role": "it"}
+    },
+    {"type": "parallelGateway", "id": "merge", "name": "Setup finished"},
+    {
+      "type": "sendTask",
+      "id": "notify_managers",
+      "name": "Notify the managers",
+      "recipients": {"kind": "role", "role": "manager"}
+    },
+    {"type": "endEvent", "id": "onboarded", "name": "Supplier onboarded"}
+  ],
+  "flows": [
+    {"id": "to_check", "source": "proposed", "target": "privacy_check"},
+    {
+      "id": "personal_data",
+      "source": "privacy_check",
+      "target": "privacy_review",
+      "condition": {"field": "handles_personal_data", "op": "eq", "value": true}
+    },
+    {"id": "no_personal_data", "source": "privacy_check", "target": "manager_approval"},
+    {"id": "privacy_done", "source": "privacy_review", "target": "manager_approval"},
+    {"id": "to_split", "source": "manager_approval", "target": "split"},
+    {"id": "to_contract", "source": "split", "target": "contract_review"},
+    {"id": "to_account", "source": "split", "target": "account_setup"},
+    {"id": "contract_done", "source": "contract_review", "target": "merge"},
+    {"id": "account_done", "source": "account_setup", "target": "merge"},
+    {"id": "to_notify", "source": "merge", "target": "notify_managers"},
+    {"id": "to_end", "source": "notify_managers", "target": "onboarded"}
+  ]
+}

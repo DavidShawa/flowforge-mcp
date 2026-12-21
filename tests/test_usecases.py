@@ -675,6 +675,38 @@ def test_the_schema_example_can_be_submitted_as_returned(store: Store) -> None:
     assert call(store, "alice", create_process, view["example"]).validation.valid
 
 
+def test_the_schema_example_shows_everything_without_giving_the_demo_away(store: Store) -> None:
+    example = call(store, "alice", get_definition_schema).example
+    demo = Path(__file__).parent.parent.joinpath("docs/demo.md").read_text("utf-8")
+    assert example.key not in demo and example.name not in demo
+    assert {node.type for node in example.nodes} == {
+        "startEvent",
+        "userTask",
+        "exclusiveGateway",
+        "parallelGateway",
+        "sendTask",
+        "endEvent",
+    }
+
+    publish(store, example.model_dump(mode="json"))
+    form = {"supplier": "Northwind Optics", "category": "goods", "annual_spend": 20_000}
+
+    def reviews(personal_data: bool) -> list[list[str]]:
+        """Who is asked at each stage until the request is complete."""
+        answers = form | {"handles_personal_data": personal_data}
+        view = call(store, "dana", start_process_instance, example.key, answers)
+        stages = []
+        while view.status == "running":
+            stages.append(at(view))
+            for task in [task for task in view.tasks if task.status == "pending"]:
+                view = call(store, task.candidates[0], approve_request, task.task_id).instance
+        return stages
+
+    parallel = ["contract_review", "account_setup"]
+    assert reviews(False) == [["manager_approval"], parallel]
+    assert reviews(True) == [["privacy_review"], ["manager_approval"], parallel]
+
+
 def test_the_advice_in_the_schema_matches_the_validator(store: Store) -> None:
     schema = call(store, "alice", get_definition_schema).json_schema
     assert (
