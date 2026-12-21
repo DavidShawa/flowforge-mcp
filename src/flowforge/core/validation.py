@@ -1,8 +1,6 @@
-import math
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date
 from enum import StrEnum
 from itertools import chain
 
@@ -12,11 +10,9 @@ from flowforge.core.definition import (
     AssigneeRule,
     EndEvent,
     ExclusiveGateway,
-    FormField,
     ParallelGateway,
     ProcessDefinition,
     RoleRule,
-    Scalar,
     SendTask,
     SequenceFlow,
     StartEvent,
@@ -26,6 +22,7 @@ from flowforge.core.definition import (
 )
 from flowforge.core.directory import Directory, Role
 from flowforge.core.engine import FlowTaken, Token, TokenId, advance
+from flowforge.core.form import mismatch
 
 MAX_PATHS = 1_000
 # Two tokens on one node already prove a defect. Without a cap they can double at every fork.
@@ -81,34 +78,14 @@ FLOW_LIMITS: Mapping[str, FlowLimit] = {
 }
 
 
-@dataclass(frozen=True)
-class Operand:
-    operators: frozenset[str]
-    accepts: Callable[[FormField, Scalar], bool]
-    expected: str
-
-
-def _is_date(value: Scalar) -> bool:
-    try:
-        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
-    except ValueError:
-        return False
-
-
 ORDERED = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "in"})
 DISCRETE = frozenset({"eq", "ne", "in"})
-OPERANDS: Mapping[str, Operand] = {
-    "string": Operand(DISCRETE, lambda _, v: isinstance(v, str), "a string"),
-    "number": Operand(
-        ORDERED,
-        lambda _, v: (
-            isinstance(v, int | float) and not isinstance(v, bool) and -math.inf < v < math.inf
-        ),
-        "a number",
-    ),
-    "boolean": Operand(frozenset({"eq", "ne"}), lambda _, v: isinstance(v, bool), "true or false"),
-    "date": Operand(ORDERED, lambda _, v: _is_date(v), "a real date written YYYY-MM-DD"),
-    "enum": Operand(DISCRETE, lambda f, v: v in (f.options or ()), "one of the field's options"),
+OPERATORS: Mapping[str, frozenset[str]] = {
+    "string": DISCRETE,
+    "number": ORDERED,
+    "boolean": frozenset({"eq", "ne"}),
+    "date": ORDERED,
+    "enum": DISCRETE,
 }
 
 
@@ -349,25 +326,25 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 hint=f"Use one of: {_listed(fields)}. Or add the field to form_fields.",
             )
             continue
-        operand = OPERANDS[field.type]
-        if condition.op not in operand.operators:
+        operators = OPERATORS[field.type]
+        if condition.op not in operators:
             yield Issue(
                 code=IssueCode.OPERATOR_TYPE_MISMATCH,
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' uses '{condition.op}' on {field.type} "
                 f"field '{field.name}'.",
-                hint=f"Operators for {field.type}: {_listed(sorted(operand.operators))}.",
+                hint=f"Operators for {field.type}: {_listed(sorted(operators))}.",
             )
         values = condition.value if isinstance(condition.value, list) else [condition.value]
-        if wrong := [value for value in values if not operand.accepts(field, value)]:
-            options = f" ({_listed(field.options)})" if field.options else ""
-            yield Issue(
-                code=IssueCode.OPERATOR_TYPE_MISMATCH,
-                element_id=flow.id,
-                message=f"The condition on '{flow.id}' compares {field.type} field "
-                f"'{field.name}' with {_listed(map(repr, wrong))}.",
-                hint=f"Use {operand.expected}{options}.",
-            )
+        for value in values:
+            if wanted := mismatch(field, value):
+                yield Issue(
+                    code=IssueCode.OPERATOR_TYPE_MISMATCH,
+                    element_id=flow.id,
+                    message=f"The condition on '{flow.id}' compares {field.type} field "
+                    f"'{field.name}' with {value!r}.",
+                    hint=f"Use {wanted}.",
+                )
 
 
 def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:

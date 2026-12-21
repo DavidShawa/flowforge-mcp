@@ -158,13 +158,13 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
 | 默认分支和非排他网关的出线不带条件 | `UNEXPECTED_CONDITION` |
 | 条件字段存在，类型与运算符匹配 | `UNKNOWN_FIELD`、`OPERATOR_TYPE_MISMATCH` |
 | 角色和用户存在 | `UNKNOWN_ROLE`、`UNKNOWN_USER` |
-| 并行网关形态合法 | `MIXED_PARALLEL_GATEWAY` |
+| 并行网关形态合法。两条排他分支要先汇到一个节点，再进分叉 | `MIXED_PARALLEL_GATEWAY` |
 | 任何分支选择下都不会卡在汇合点，也不会有多余令牌 | `PARALLEL_JOIN_STARVED`、`PARALLEL_EXTRA_TOKEN` |
 | 分支组合数在穷举上限以内 | `TOO_MANY_PATHS` |
 
 最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，跳过这一步。组合数随排他网关数量指数增长，超过上限时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。
 
-**已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并可能报错。这是推断，没有跑过。演示用的两条流程不受影响。
+**已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并报错。`tests/test_validation.py` 里有一个构造出来的例子（实测）。演示用的两条流程不受影响。
 
 ### 5.3 引擎状态
 
@@ -477,7 +477,6 @@ def load_directory(tx: Tx) -> Directory
 
 ## 11. 仍未证明的事
 
-- 穷举校验在两个网关判断同一字段时可能误报。这是推断，没有构造过反例。
 - 新协议下，摘要文本在两轮之间变化时 SDK 是否重新提问。这是从 `resolve.py` 的文档字符串推断的，没有跑过。执行前用例会重新检查状态，所以不依赖它。
 
 各个客户端怎么呈现 elicitation 请求，不在这个项目的验证范围内。

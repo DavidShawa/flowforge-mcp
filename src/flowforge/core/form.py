@@ -28,7 +28,7 @@ def parse_form(fields: Sequence[FormField], raw: Mapping[str, Any]) -> dict[str,
         if value is None:
             if field.required:
                 problems.append((field.name, "This field is required."))
-        elif expected := _mismatch(field, value):
+        elif expected := mismatch(field, value):
             problems.append((field.name, f"Expected {expected}."))
         else:
             form[field.name] = value
@@ -51,7 +51,7 @@ def holds(condition: Condition, form: Mapping[str, Scalar]) -> bool:
     return _OPERATORS[condition.op](form[condition.field], condition.value)
 
 
-def _mismatch(field: FormField, value: Any) -> str | None:
+def mismatch(field: FormField, value: Any) -> str | None:
     """Describe what the field expects, or return None when the value fits."""
     match field.type:
         case "string":
