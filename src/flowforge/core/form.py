@@ -1,11 +1,13 @@
 import math
 import operator
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
 from flowforge.core.definition import Condition, FormField, Scalar
 from flowforge.core.errors import DomainError, ErrorCode
+
+MAX_LISTED = 10
 
 # ISO dates order the same as text and as dates, so they need no entry of their own.
 _OPERATORS: Mapping[str, Callable[[Any, Any], bool]] = {
@@ -64,7 +66,15 @@ def mismatch(field: FormField, value: Any) -> str | None:
             return None if _is_date(value) else "a calendar date as YYYY-MM-DD"
         case "enum":
             options = field.options or []
-            return None if value in options else f"one of: {', '.join(options)}"
+            return None if value in options else f"one of: {listed(options)}"
+
+
+def listed(items: Iterable[str], separator: str = ", ") -> str:
+    """Join items for a message, which stays short however many there are."""
+    every = list(items)
+    more = len(every) - MAX_LISTED
+    shown = every if more <= 0 else [*every[:MAX_LISTED], f"and {more} more"]
+    return separator.join(shown) or "none"
 
 
 def _is_number(value: Any) -> bool:

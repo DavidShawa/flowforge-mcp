@@ -1,3 +1,4 @@
+import reprlib
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -24,9 +25,9 @@ from flowforge.core.definition import (
 )
 from flowforge.core.directory import Directory, Role
 from flowforge.core.engine import FlowTaken, Token, TokenId, advance
-from flowforge.core.form import mismatch
+from flowforge.core.form import listed, mismatch
 
-MAX_PATHS = 1_000
+MAX_MOVES = 400_000  # over all paths together, because a path costs what its tokens do
 # Two tokens on one node already prove a defect. Without a cap they can double at every fork.
 MAX_VISITS_PER_NODE = 4
 
@@ -101,6 +102,7 @@ class Run:
     choices: tuple[SequenceFlow, ...]  # in the order the gateways were reached
     entered: tuple[str, ...]  # node ids, once per token that entered
     waiting: tuple[Token, ...]  # left at joins when nothing else can move
+    moves: int
 
 
 def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]:
@@ -125,10 +127,6 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
         *_people(defn, directory),
     ]
     return issues or graph
-
-
-def _listed(ids: Iterable[str]) -> str:
-    return ", ".join(ids) or "none"
 
 
 def _duplicate_ids(defn: ProcessDefinition) -> Iterator[Issue]:
@@ -217,7 +215,7 @@ def _flow_counts(graph: ValidatedDefinition) -> Iterator[Issue]:
                     code=IssueCode.INVALID_FLOW_COUNT,
                     element_id=node.id,
                     message=f"{node.type} '{node.id}' has {len(flows)} {direction} flows "
-                    f"({_listed(f.id for f in flows)}), but {most} allowed.",
+                    f"({listed(f.id for f in flows)}), but {most} allowed.",
                     hint=limit.hint,
                 )
 
@@ -249,7 +247,8 @@ def _cycles(graph: ValidatedDefinition) -> Iterator[Issue]:
                 yield Issue(
                     code=IssueCode.CYCLE,
                     element_id=flow.id,
-                    message=f"Flow '{flow.id}' leads back: {' -> '.join(loop)}.",
+                    message=f"Flow '{flow.id}' leads from '{node_id}' back to '{flow.target}': "
+                    f"{listed(loop, ' -> ')}.",
                     hint="Send it forward to a later step or an end event. A process has no loops.",
                 )
             elif flow.target not in done:
@@ -285,7 +284,7 @@ def _mixed_parallel_gateways(graph: ValidatedDefinition) -> Iterator[Issue]:
 
 def _default_flow_hint(gateway_id: str, outgoing: Iterable[SequenceFlow]) -> str:
     if free := [flow.id for flow in outgoing if flow.condition is None]:
-        return f"Set default_flow to a flow without a condition: {_listed(free)}."
+        return f"Set default_flow to a flow without a condition: {listed(free)}."
     return (
         f"Add a flow without a condition from '{gateway_id}' to the step that follows when no "
         "condition holds, and set default_flow to its id."
@@ -361,7 +360,7 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' reads '{condition.field}', which is not a "
                 "form field.",
-                hint=f"Use one of: {_listed(fields)}. Or add the field to form_fields.",
+                hint=f"Use one of: {listed(fields)}. Or add the field to form_fields.",
             )
             continue
         if not field.required:
@@ -382,17 +381,16 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' uses '{condition.op}' on {field.type} "
                 f"field '{field.name}'.",
-                hint=f"Operators for {field.type}: {_listed(sorted(operators))}." + other_type,
+                hint=f"Operators for {field.type}: {listed(sorted(operators))}.{other_type}",
             )
-        for value in values:
-            if wanted := mismatch(field, value):
-                yield Issue(
-                    code=IssueCode.OPERATOR_TYPE_MISMATCH,
-                    element_id=flow.id,
-                    message=f"The condition on '{flow.id}' compares {field.type} field "
-                    f"'{field.name}' with {value!r}.",
-                    hint=f"Use {wanted}." + other_type,
-                )
+        if wrong := [value for value in values if mismatch(field, value)]:
+            yield Issue(
+                code=IssueCode.OPERATOR_TYPE_MISMATCH,
+                element_id=flow.id,
+                message=f"The condition on '{flow.id}' compares {field.type} field "
+                f"'{field.name}' with {reprlib.repr(wrong if len(wrong) > 1 else wrong[0])}.",
+                hint=f"Use {mismatch(field, wrong[0])}.{other_type}",
+            )
 
 
 def _other_type(field: FormField, op: str, values: list[Scalar]) -> str:
@@ -422,14 +420,14 @@ def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
                     code=IssueCode.UNKNOWN_ROLE,
                     element_id=node.id,
                     message=f"'{node.id}' names the role '{role}', which does not exist.",
-                    hint=f"Use one of: {_listed(Role)}.",
+                    hint=f"Use one of: {listed(Role)}.",
                 )
             case UserRule(user_id=user_id) if user_id not in directory.users:
                 yield Issue(
                     code=IssueCode.UNKNOWN_USER,
                     element_id=node.id,
                     message=f"'{node.id}' names the user '{user_id}', who does not exist.",
-                    hint=f"Use one of: {_listed(sorted(directory.users))}.",
+                    hint=f"Use one of: {listed(sorted(directory.users))}.",
                 )
 
 
@@ -441,11 +439,11 @@ def _pairing(graph: ValidatedDefinition) -> Iterator[Issue]:
     graph = _with_stops_at_send_tasks(graph)
     seen: set[tuple[IssueCode, str | None]] = set()
     unexplored: list[tuple[SequenceFlow, ...]] = [()]
-    for _ in range(MAX_PATHS):
-        if not unexplored:
-            return
+    moves = 0
+    while unexplored and moves < MAX_MOVES:
         prefix = unexplored.pop()
         run = _walk(graph, prefix)
+        moves += run.moves
         for i in range(len(prefix), len(run.choices)):
             siblings = graph.outgoing[run.choices[i].source][1:]
             unexplored += [(*run.choices[:i], other) for other in siblings]
@@ -457,8 +455,8 @@ def _pairing(graph: ValidatedDefinition) -> Iterator[Issue]:
         yield Issue(
             code=IssueCode.TOO_MANY_PATHS,
             element_id=None,
-            message=f"The exclusive gateways combine into more than {MAX_PATHS} paths, too many "
-            "to check that forks and joins pair up.",
+            message="The exclusive gateways combine into too many paths to check on each that "
+            "forks and joins pair up.",
             hint="Use fewer exclusive gateways, or split the process in two.",
         )
 
@@ -497,21 +495,23 @@ def _walk(graph: ValidatedDefinition, prefix: tuple[SequenceFlow, ...]) -> Run:
     tokens: tuple[Token, ...] = (Token(TokenId("K0"), start, None),)
     released: frozenset[TokenId] = frozenset()
     next_seq = 1
+    moves = 0
     while True:
         step = advance(graph, tokens, decide, next_seq, released)
         next_seq = step.next_seq
+        moves += len(tokens) + len(step.events)
         entered += [event.target for event in step.events if isinstance(event, FlowTaken)]
         at_tasks = [t for t in step.tokens if isinstance(graph.nodes[t.node_id], UserTask)]
         at_joins = tuple(t for t in step.tokens if not isinstance(graph.nodes[t.node_id], UserTask))
         if not at_tasks:
-            return Run(tuple(choices.values()), tuple(entered), at_joins)
+            return Run(tuple(choices.values()), tuple(entered), at_joins, moves)
         leaving = tuple(t for t in at_tasks if has_room(t.node_id))
         released = frozenset(t.id for t in leaving)
         tokens = at_joins + leaving
 
 
 def _when(run: Run) -> str:
-    taken = _listed(f"{flow.source} takes {flow.id}" for flow in run.choices)
+    taken = listed(f"{flow.source} takes {flow.id}" for flow in run.choices)
     return f"when {taken}" if run.choices else "every time"
 
 
@@ -527,7 +527,7 @@ def _starved_joins(graph: ValidatedDefinition, run: Run) -> Iterator[Issue]:
         yield Issue(
             code=IssueCode.PARALLEL_JOIN_STARVED,
             element_id=join_id,
-            message=f"Join '{join_id}' waits forever for a token on {_listed(missing)}, "
+            message=f"Join '{join_id}' waits forever for a token on {listed(missing)}, "
             f"{_when(run)}.",
             hint="Every flow into a join must bring exactly one token on every path. A branch that "
             f"goes around the fork must also go around '{join_id}': {around}. Exclusive branches "

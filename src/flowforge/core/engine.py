@@ -1,4 +1,4 @@
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, NewType
@@ -134,6 +134,7 @@ def advance(
     """
     moving: deque[Token] = deque()
     resting: list[Token] = []
+    at_joins: defaultdict[str, dict[str | None, Token]] = defaultdict(dict)  # by flow arrived on
     events: list[MoveEvent] = []
 
     def send(token: Token, flow: SequenceFlow) -> None:
@@ -158,14 +159,18 @@ def advance(
             case ExclusiveGateway():
                 send(token, decide(node))
             case ParallelGateway():
-                arrived = {t.arrived_via: t for t in [*resting, token] if t.node_id == node.id}
+                arrived = at_joins[node.id]
+                arrived[token.arrived_via] = token
                 if len(arrived) < len(defn.incoming[node.id]):
                     resting.append(token)
                     continue
-                joined = {t.id for t in arrived.values()}
-                resting = [t for t in resting if t.id not in joined]
+                joined = {t.id for t in at_joins.pop(node.id).values()}
                 if len(joined) > 1:
                     events.append(TokensJoined(node.id))
+                    resting = [t for t in resting if t.id not in joined]
+                    for t in resting:
+                        if t.node_id == node.id:
+                            at_joins[node.id][t.arrived_via] = t
                 for flow in outgoing:
                     send(Token(TokenId(f"K{next_seq}"), node.id, None), flow)
                     next_seq += 1

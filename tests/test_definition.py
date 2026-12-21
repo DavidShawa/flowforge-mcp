@@ -4,7 +4,16 @@ from typing import Any
 
 import pytest
 
-from flowforge.core.definition import ProcessDefinition, parse_definition
+from flowforge.core.definition import (
+    MAX_CHOICES,
+    MAX_FLOWS,
+    MAX_FORM_FIELDS,
+    MAX_NODES,
+    MAX_REPORTED,
+    MAX_TEXT_LENGTH,
+    ProcessDefinition,
+    parse_definition,
+)
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
 
@@ -110,6 +119,92 @@ def test_a_condition_value_keeps_its_json_type(op: str, value: Any) -> None:
     condition = parse_definition(raw).flows[2].condition
     assert condition is not None
     assert json.dumps(condition.value) == json.dumps(value)
+
+
+def sized(path: list[int | str], size: int) -> Raw:
+    """The purchase example with `size` items or characters at `path`."""
+    raw = load_example("purchase_approval")
+    raw["form_fields"].append({"name": "size", "type": "enum", "options": ["small"]})
+    raw["flows"][2]["condition"] = {"field": "size", "op": "in", "value": ["small"]}
+    *parents, last = path
+    place: Any = raw
+    for key in parents:
+        place = place[key]
+    match place[last]:
+        case [{"id": _} as first, *_]:
+            place[last] = [{**first, "id": f"e{i}"} for i in range(size)]
+        case [{"name": _} as first, *_]:
+            place[last] = [{**first, "name": f"f{i}"} for i in range(size)]
+        case [*_]:
+            place[last] = [f"v{i}" for i in range(size)]
+        case _:
+            place[last] = "x" * size
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("path", "limit"),
+    [
+        (["nodes"], MAX_NODES),
+        (["flows"], MAX_FLOWS),
+        (["form_fields"], MAX_FORM_FIELDS),
+        (["form_fields", 3, "options"], MAX_CHOICES),
+        (["flows", 2, "condition", "value"], MAX_CHOICES),
+        (["key"], MAX_TEXT_LENGTH),
+        (["name"], MAX_TEXT_LENGTH),
+        (["form_fields", 0, "name"], MAX_TEXT_LENGTH),
+        (["form_fields", 3, "options", 0], MAX_TEXT_LENGTH),
+        (["nodes", 0, "id"], MAX_TEXT_LENGTH),
+        (["nodes", 0, "name"], MAX_TEXT_LENGTH),
+        (["nodes", 2, "default_flow"], MAX_TEXT_LENGTH),
+        (["nodes", 3, "assignee", "role"], MAX_TEXT_LENGTH),
+        (["nodes", 4, "recipients", "user_id"], MAX_TEXT_LENGTH),
+        (["flows", 0, "id"], MAX_TEXT_LENGTH),
+        (["flows", 0, "source"], MAX_TEXT_LENGTH),
+        (["flows", 0, "target"], MAX_TEXT_LENGTH),
+        (["flows", 2, "condition", "field"], MAX_TEXT_LENGTH),
+    ],
+)
+def test_a_definition_has_a_size_limit_everywhere(path: list[int | str], limit: int) -> None:
+    parse_definition(sized(path, limit))
+    assert paths_of(sized(path, limit + 1)) == [path]
+
+
+@pytest.mark.parametrize(("op", "wrap"), [("eq", False), ("in", True)])
+def test_a_condition_text_has_a_length_limit(op: str, wrap: bool) -> None:
+    raw = load_example("purchase_approval")
+    text = "x" * (MAX_TEXT_LENGTH + 1)
+    value = [text] if wrap else text
+    raw["flows"][2]["condition"] = {"field": "item", "op": op, "value": value}
+    assert paths_of(raw) == [["flows", 2, "condition", "value"]]
+
+
+def test_a_report_lists_a_limited_number_of_places() -> None:
+    raw = load_example("purchase_approval")
+    raw.update({f"extra_{i}": 1 for i in range(1_000)})
+    with pytest.raises(DomainError) as caught:
+        parse_definition(raw)
+    assert "1000" in caught.value.message
+    assert caught.value.details is not None
+    assert len(caught.value.details["issues"]) == MAX_REPORTED
+
+
+def test_every_list_and_text_in_the_json_schema_shows_its_limit() -> None:
+    def unlimited(schema: Any, where: str = "") -> list[str]:
+        if isinstance(schema, list):
+            return [found for item in schema for found in unlimited(item, where)]
+        if not isinstance(schema, dict):
+            return []
+        limit = {"array": "maxItems", "string": "maxLength"}.get(str(schema.get("type")))
+        is_open = (
+            limit is not None and limit not in schema and not schema.keys() & {"enum", "const"}
+        )
+        inside = [
+            found for key, value in schema.items() for found in unlimited(value, f"{where}/{key}")
+        ]
+        return [where, *inside] if is_open else inside
+
+    assert unlimited(ProcessDefinition.model_json_schema()) == []
 
 
 def test_the_json_schema_generates() -> None:

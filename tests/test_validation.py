@@ -5,6 +5,11 @@ from typing import Any
 import pytest
 
 from flowforge.core.definition import (
+    MAX_CHOICES,
+    MAX_FLOWS,
+    MAX_FORM_FIELDS,
+    MAX_NODES,
+    MAX_TEXT_LENGTH,
     ExclusiveGateway,
     SequenceFlow,
     ValidatedDefinition,
@@ -195,9 +200,10 @@ def test_every_cycle_is_reported(purchase: Raw) -> None:
     ]
 
 
-def test_a_long_process_is_not_limited_by_recursion() -> None:
-    names = ["start", *(f"t{i}" for i in range(1500)), "end"]
-    kinds = ["startEvent", *["userTask"] * 1500, "endEvent"]
+def test_a_process_at_the_size_limit_is_valid() -> None:
+    tasks = [f"t{i}" for i in range(MAX_NODES - 2)]
+    names = ["start", *tasks, "end"]
+    kinds = ["startEvent", *["userTask"] * len(tasks), "endEvent"]
     raw = with_graph(
         [node(kind, name) for kind, name in zip(kinds, names, strict=True)],
         [flow(a, b) for a, b in zip(names, names[1:], strict=False)],
@@ -751,6 +757,78 @@ def test_tokens_that_double_at_every_step_do_not_hang(meeting: str) -> None:
             flow(f"m{i}", following),
         ]
     assert issues_of(with_graph(nodes, flows)) == [("PARALLEL_EXTRA_TOKEN", "m0")]
+
+
+def test_a_costly_walk_is_cut_short() -> None:
+    """Behind nine choices, four tokens enter a fork as wide as the limit allows, and its join
+    never completes."""
+    names = [*(f"g{i}" for i in range(9)), "ready"]
+    nodes = [
+        node("startEvent", "start"),
+        *(
+            node("exclusiveGateway", a, default_flow=f"{a}>{b}")
+            for a, b in zip(names, names[1:], strict=False)
+        ),
+        node("userTask", "ready"),
+        node("parallelGateway", "double"),
+        node("userTask", "meet"),
+        node("parallelGateway", "fork"),
+        node("exclusiveGateway", "skip", default_flow="skip>end"),
+        node("parallelGateway", "join"),
+        node("endEvent", "end"),
+    ]
+    flows = [
+        flow("start", "g0"),
+        *(flow(a, b) for a, b in zip(names, names[1:], strict=False)),
+        *({**flow(a, b, COSTLY), "id": f"{a}!"} for a, b in zip(names, names[1:], strict=False)),
+        flow("ready", "double"),
+        *({**flow("double", "meet"), "id": f"again{i}"} for i in range(4)),
+        flow("meet", "fork"),
+        flow("fork", "skip"),
+        flow("skip", "end"),
+        flow("skip", "join", COSTLY),
+        flow("join", "end"),
+    ]
+    flows += [{**flow("fork", "join"), "id": f"wide{i}"} for i in range(MAX_FLOWS - len(flows))]
+    started = time.perf_counter()
+    assert ("TOO_MANY_PATHS", None) in issues_of(with_graph(nodes, flows))
+    assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize("broken", ["unknown_field", "wrong_values", "cycles"])
+def test_a_report_does_not_repeat_long_lists(purchase: Raw, broken: str) -> None:
+    """Every flow is wrong, and what is wrong with it is as long as the limits allow."""
+
+    def long(name: str) -> str:
+        return name.ljust(MAX_TEXT_LENGTH, "x")
+
+    if broken == "cycles":
+        names = [long(f"n{i}_") for i in range(MAX_NODES)]
+        ahead = [flow(a, b) for a, b in zip(names, names[1:], strict=False)]
+        back = [flow(name, names[0]) for name in names]
+        raw = with_graph([node("userTask", name) for name in names], [*ahead, *back])
+        for i, each in enumerate(raw["flows"]):
+            each["id"] = long(f"f{i}_")
+    else:
+        choices = [long(f"o{i}_") for i in range(MAX_CHOICES)]
+        purchase["form_fields"] = [
+            {"name": long(f"f{i}_"), "type": "enum", "options": choices}
+            for i in range(MAX_FORM_FIELDS)
+        ]
+        field = "total" if broken == "unknown_field" else purchase["form_fields"][0]["name"]
+        condition = {
+            "field": field,
+            "op": "in",
+            "value": [long(f"v{i}_") for i in range(MAX_CHOICES)],
+        }
+        for i in range(MAX_FLOWS - len(purchase["flows"])):
+            extra = {"id": long(f"c{i}_"), "condition": condition}
+            purchase["flows"].append({**flow("amount_check", "notify_office"), **extra})
+        raw = purchase
+    result = validate(parse_definition(raw), DIRECTORY)
+    assert isinstance(result, list)
+    assert len(result) >= MAX_NODES
+    assert max(len(issue.model_dump_json()) for issue in result) < 3_000
 
 
 def test_gateways_that_test_the_same_field_are_treated_as_independent() -> None:
