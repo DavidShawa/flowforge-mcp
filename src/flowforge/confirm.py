@@ -1,0 +1,229 @@
+"""Confirmation of sensitive tools: what the user is asked, and proof that it is what runs."""
+
+import hashlib
+import json
+import secrets
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TypeVar
+
+from flowforge.core.definition import Scalar
+from flowforge.core.directory import Directory, Principal, UserId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.store import (
+    ConfirmationToken,
+    Tx,
+    find_confirmation,
+    insert_confirmation,
+    load_directory,
+    mark_confirmation_used,
+)
+from flowforge.usecases import ApprovalView, Done, PublishView
+
+TOKEN_LIFETIME = timedelta(minutes=10)
+REFERENCE_LENGTH = 12
+
+NEXT_STEP = (
+    "Show the summary to the user. Call this tool again with the same arguments and "
+    "confirmation_token only after the user explicitly agrees."
+)
+START_OVER = (
+    "Nothing was changed. Call this tool again without confirmation_token to get a new summary."
+)
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    """The user agreed to the result with this fingerprint. No other result may be committed."""
+
+    fingerprint: str
+    token_hash: str | None = None
+
+
+@dataclass(frozen=True)
+class Declined:
+    pass
+
+
+@dataclass(frozen=True)
+class TokenRequired:
+    summary: str
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class Failed:
+    """An error as a value, because the SDK reports what a resolver raises without the envelope."""
+
+    error: Exception
+
+
+ConfirmOutcome = Confirmed | Declined | TokenRequired | Failed
+
+View = TypeVar("View", PublishView, ApprovalView)
+UseCase = Callable[..., Done[View]]
+
+
+def check(
+    preview: Tx,
+    principal: Principal,
+    tool: str,
+    usecase: UseCase[View],
+    arguments: Mapping[str, str | None],
+    token: str | None,
+    now: datetime,
+) -> Confirmed | TokenRequired:
+    """Run the use case in a transaction that is rolled back, and look at the token if any."""
+    view = usecase(preview, principal, **arguments).data
+    fingerprint = _fingerprint(tool, principal, arguments, view)
+    if token is None:
+        return TokenRequired(_summary(view, load_directory(preview)), fingerprint)
+
+    token_hash = _hash(token)
+    issued = find_confirmation(preview, token_hash)
+    if (
+        issued is None
+        or issued.used_at is not None
+        or issued.fingerprint != fingerprint  # covers the user and the arguments too
+        or issued.expires_at <= now
+    ):
+        raise DomainError(
+            ErrorCode.CONFIRMATION_INVALID,
+            "The confirmation token is unknown, expired or already used, or what it confirmed is "
+            f"not what this call would do now. {START_OVER}",
+        )
+    return Confirmed(fingerprint, token_hash)
+
+
+def confirmed(
+    outcome: ConfirmOutcome, tool: str, usecase: UseCase[View], now: datetime
+) -> Callable[..., Done[View] | DomainError]:
+    """The use case, limited to the result that the user confirmed."""
+
+    def run(tx: Tx, principal: Principal, **arguments: str | None) -> Done[View] | DomainError:
+        match outcome:
+            case Failed(error):
+                raise error
+            case Declined():
+                raise DomainError(
+                    ErrorCode.CONFIRMATION_DECLINED,
+                    "The user did not confirm, so nothing was changed. "
+                    "Ask the user what to do instead of calling this again.",
+                )
+            case TokenRequired():
+                return _issue_token(tx, principal, outcome, now)
+            case Confirmed(fingerprint, token_hash):
+                done = usecase(tx, principal, **arguments)
+                if _fingerprint(tool, principal, arguments, done.data) != fingerprint:
+                    raise DomainError(
+                        ErrorCode.CONFIRMATION_INVALID,
+                        f"The situation changed after the user was asked. {START_OVER}",
+                    )
+                if token_hash:
+                    mark_confirmation_used(tx, token_hash, now)
+                return done
+
+    return run
+
+
+def question(required: TokenRequired) -> str:
+    """Ends with a reference, because the SDK compares the text to notice a changed question."""
+    return f"{required.summary}\nReference: {required.fingerprint[:REFERENCE_LENGTH]}"
+
+
+def _issue_token(
+    tx: Tx, principal: Principal, required: TokenRequired, now: datetime
+) -> DomainError:
+    token = f"cf_{secrets.token_urlsafe(24)}"
+    expires_at = now + TOKEN_LIFETIME
+    insert_confirmation(
+        tx,
+        ConfirmationToken(_hash(token), principal.user_id, required.fingerprint, expires_at),
+    )
+    return DomainError(
+        ErrorCode.CONFIRMATION_REQUIRED,
+        "The user has to confirm this first. Nothing was changed yet.",
+        {
+            "summary": required.summary,
+            "confirmation_token": token,
+            "expires_at": expires_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "next_step": NEXT_STEP,
+        },
+    )
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _fingerprint(
+    tool: str,
+    principal: Principal,
+    arguments: Mapping[str, str | None],
+    view: PublishView | ApprovalView,
+) -> str:
+    confirmed = [tool, principal.user_id, arguments, view.model_dump(mode="json")]
+    canonical = json.dumps(confirmed, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+# --- The summary. A person decides on this text alone. ---
+
+
+def _summary(view: PublishView | ApprovalView, directory: Directory) -> str:
+    match view:
+        case PublishView():
+            return "\n".join(_publish_lines(view))
+        case ApprovalView():
+            return "\n".join(_approval_lines(view, directory))
+
+
+def _publish_lines(view: PublishView) -> list[str]:
+    replaced = (
+        "This is the first published version."
+        if view.replaces_version is None
+        else f"It replaces version {view.replaces_version} for new requests. "
+        "Requests that are already running keep their version."
+    )
+    return [
+        f"Publish version {view.version_no} of {_one_line(view.name)} "
+        f"({_one_line(view.process_key)})?",
+        replaced,
+        "Steps:",
+        *(f"  {_one_line(line)}" for line in view.outline),
+    ]
+
+
+def _approval_lines(view: ApprovalView, directory: Directory) -> list[str]:
+    def names(user_ids: Iterable[str], joined_by: str) -> str:
+        return joined_by.join(directory.users[UserId(user_id)].name for user_id in user_ids)
+
+    instance = view.instance
+    waiting = [
+        f"{_one_line(task.node_name)} ({names(task.candidates, ' or ')})"
+        for task in instance.tasks
+        if task.status == "pending"
+    ]
+    # The form comes last, so that a long value cannot push the other lines out of sight.
+    return [
+        f"Approve {_one_line(view.node_name)} for request {instance.instance_id}?",
+        f"Process: {_one_line(instance.process_name)}, version {instance.version_no}",
+        f"Applicant: {instance.applicant_name}",
+        "After this approval: "
+        + (f"waits for {' and '.join(waiting)}" if waiting else "the request is complete"),
+        *([f"Notifies: {names(view.notified, ', ')}"] if view.notified else []),
+        f"Comment: {_typed(view.comment) if view.comment else 'none'}",
+        "Form:",
+        *(f"  {_one_line(name)}: {_typed(value)}" for name, value in instance.form.items()),
+    ]
+
+
+def _typed(value: Scalar) -> str:
+    """Text appears in quotes, with its own quotes escaped."""
+    return _one_line(json.dumps(value, ensure_ascii=False))
+
+
+def _one_line(text: str) -> str:
+    """Escape line breaks and invisible characters, so that text cannot imitate the layout."""
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in text)

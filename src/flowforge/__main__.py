@@ -13,7 +13,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="flowforge",
         description="Demo MCP server: an agent builds approval workflows, then runs them.",
-        epilog="FLOWFORGE_DB names the SQLite file. The default is flowforge.db in this directory.",
+        epilog="FLOWFORGE_DB names the SQLite file. The default is flowforge.db in this directory. "
+        "FLOWFORGE_CONFIRM=token makes serve confirm with tokens, whatever the client supports.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="serve MCP over stdio for the user named by FLOWFORGE_USER")
@@ -33,8 +34,12 @@ def serve(store: Store) -> None:
     user_id = os.environ.get("FLOWFORGE_USER")
     if not user_id:
         sys.exit("flowforge: set FLOWFORGE_USER to the id of the user to act for.")
+    confirm = os.environ.get("FLOWFORGE_CONFIRM")
+    if confirm not in (None, "", "token"):
+        sys.exit(f"flowforge: FLOWFORGE_CONFIRM is '{confirm}', but it can only be 'token'.")
     store.initialize()
-    build_server(App(store, find_principal(store, UserId(user_id)))).run("stdio")
+    principal = find_principal(store, UserId(user_id))
+    build_server(App(store, principal, always_use_tokens=confirm == "token")).run("stdio")
 
 
 def find_principal(store: Store, user_id: UserId) -> Principal:

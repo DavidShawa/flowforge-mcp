@@ -8,11 +8,19 @@ from datetime import UTC, datetime
 from inspect import cleandoc
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
+from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import ToolAnnotations
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from mcp.types import (
+    ClientCapabilities,
+    ElicitationCapability,
+    FormElicitationCapability,
+    ToolAnnotations,
+)
 from pydantic import BaseModel, Field
 
-from flowforge import usecases
+from flowforge import confirm, usecases
+from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, TokenRequired
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.policy import require_role
@@ -57,6 +65,7 @@ class App:
     store: Store
     principal: Principal
     now: Callable[[], datetime] = _utc_now
+    always_use_tokens: bool = False
 
 
 Ctx = Context[App, Any]
@@ -78,7 +87,8 @@ AUDIT_OUTCOMES: Mapping[str, AuditOutcome] = {
 }
 
 
-def run(ctx: Ctx, usecase: Callable[..., Done[T]], **arguments: Any) -> ToolResult[T]:
+def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
+    """A DomainError that the use case raises rolls back. One that it returns is committed."""
     app = ctx.request_context.lifespan_context
     principal = resolve_principal(ctx)
     tool = _tool_name(ctx)
@@ -146,6 +156,84 @@ def _requested_target(
     return None, None
 
 
+# --- Confirmation. Resolvers run before the tool body and may run again, so they never write. ---
+
+
+class Answer(BaseModel):
+    confirm: bool = Field(False, description="Yes, go ahead with exactly this.")
+
+
+Checked = Confirmed | TokenRequired | Failed
+
+
+def _check(
+    ctx: Ctx, token: str | None, usecase: confirm.UseCase[Any], **arguments: str | None
+) -> Checked:
+    app = ctx.request_context.lifespan_context
+    try:
+        principal, tool = resolve_principal(ctx), _tool_name(ctx)
+        require_role(tool, principal)
+        with app.store.preview() as tx:
+            return confirm.check(tx, principal, tool, usecase, arguments, token, app.now())
+    except Exception as error:
+        return Failed(error)
+
+
+def _confirmation(check: Callable[..., Checked]) -> Resolve:
+    """Ask through the client when it can show a form. Otherwise a token is still required.
+
+    `check` is a resolver of its own, because its fingerprint has to be the one from before the
+    question. Computed after the answer, it would accept a change that the user never saw.
+    """
+
+    def ask(ctx: Ctx, checked: Annotated[Checked, Resolve(check)]) -> Elicit[Answer] | None:
+        if isinstance(checked, TokenRequired) and _can_ask(ctx):
+            return Elicit(confirm.question(checked), Answer)
+        return None
+
+    def decide(
+        checked: Annotated[Checked, Resolve(check)],
+        answer: Annotated[ElicitationResult[Answer], Resolve(ask)],
+    ) -> ConfirmOutcome:
+        match checked, answer:
+            case _, AcceptedElicitation(data=None):  # nobody was asked
+                return checked
+            case TokenRequired(fingerprint=fingerprint), AcceptedElicitation(
+                data=Answer(confirm=True)
+            ):
+                return Confirmed(fingerprint)
+        return Declined()
+
+    return Resolve(decide)
+
+
+def _can_ask(ctx: Ctx) -> bool:
+    # Without a mode, the check would also accept a client that can only open URLs.
+    form = ElicitationCapability(form=FormElicitationCapability())
+    return not ctx.request_context.lifespan_context.always_use_tokens and (
+        ctx.session.check_client_capability(ClientCapabilities(elicitation=form))
+    )
+
+
+def _check_publication(ctx: Ctx, process_key: str, confirmation_token: str | None) -> Checked:
+    return _check(ctx, confirmation_token, usecases.publish_process, process_key=process_key)
+
+
+def _check_approval(
+    ctx: Ctx, task_id: str, comment: str | None, confirmation_token: str | None
+) -> Checked:
+    return _check(
+        ctx, confirmation_token, usecases.approve_request, task_id=task_id, comment=comment
+    )
+
+
+def run_confirmed(
+    ctx: Ctx, outcome: ConfirmOutcome, usecase: confirm.UseCase[confirm.View], **arguments: Any
+) -> ToolResult[confirm.View]:
+    now = ctx.request_context.lifespan_context.now()
+    return run(ctx, confirm.confirmed(outcome, _tool_name(ctx), usecase, now), **arguments)
+
+
 # --- Tools. The docstring of each one is what the agent reads. ---
 
 ProcessKey = Annotated[
@@ -156,6 +244,15 @@ Definition = Annotated[
     Field(
         description="The whole process definition as a JSON object. "
         "get_definition_schema returns its schema and an example."
+    ),
+]
+Token = Annotated[
+    str | None,
+    Field(
+        description="Leave this out on the first call. When the tool answers with "
+        "CONFIRMATION_REQUIRED, show error.details.summary to the user. Only after the user "
+        "explicitly agrees, call again with the same arguments and "
+        "error.details.confirmation_token. A token works once and expires after ten minutes."
     ),
 ]
 
@@ -211,16 +308,24 @@ def validate_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[Validation
     return run(ctx, usecases.validate_process, process_key=process_key)
 
 
-def publish_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[PublishView]:
+def publish_process(
+    ctx: Ctx,
+    process_key: ProcessKey,
+    outcome: Annotated[ConfirmOutcome, _confirmation(_check_publication)],
+    confirmation_token: Token = None,
+) -> ToolResult[PublishView]:
     """Publish the draft of a process, so that new requests use it. Admins only.
 
     A published version can never be changed. Requests that are already running keep the version
     they started with. A draft with issues is refused with VALIDATION_FAILED.
 
+    The user has to confirm. Either the client asks the user directly, or this answers with
+    CONFIRMATION_REQUIRED and a token: see confirmation_token.
+
     Next: people can call start_process_instance. To change the process later, call
     create_draft_from_published.
     """
-    return run(ctx, usecases.publish_process, process_key=process_key)
+    return run_confirmed(ctx, outcome, usecases.publish_process, process_key=process_key)
 
 
 def create_draft_from_published(ctx: Ctx, process_key: ProcessKey) -> ToolResult[DraftView]:
@@ -284,18 +389,23 @@ def list_pending_approvals(ctx: Ctx) -> ToolResult[PendingApprovals]:
 def approve_request(
     ctx: Ctx,
     task_id: Annotated[str, Field(description="A task_id from list_pending_approvals.")],
+    outcome: Annotated[ConfirmOutcome, _confirmation(_check_approval)],
     comment: Annotated[
         str | None, Field(description="An optional comment that is stored with the approval.")
     ] = None,
+    confirmation_token: Token = None,
 ) -> ToolResult[ApprovalView]:
     """Approve one task of a request, which moves the request to its next step.
 
     Only an assignee of the task can approve it, anyone else gets NOT_ASSIGNEE. An approval cannot
     be taken back.
 
+    The user has to confirm. Either the client asks the user directly, or this answers with
+    CONFIRMATION_REQUIRED and a token: see confirmation_token.
+
     Next: data.instance shows where the request is now and who approves next.
     """
-    return run(ctx, usecases.approve_request, task_id=task_id, comment=comment)
+    return run_confirmed(ctx, outcome, usecases.approve_request, task_id=task_id, comment=comment)
 
 
 def get_instance(

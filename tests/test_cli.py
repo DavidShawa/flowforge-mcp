@@ -1,14 +1,19 @@
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
+import anyio
 import pytest
+from mcp import Client, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
 
 from flowforge.core.definition import ProcessDefinition
 from flowforge.core.errors import DomainError
 from flowforge.examples import load_example
-from flowforge.store import Store, insert_process, load_process
+from flowforge.store import Store, insert_process, list_audit, load_process
 
 
 def flowforge(cwd: Path, *command: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -30,6 +35,7 @@ def flowforge(cwd: Path, *command: str, **env: str) -> subprocess.CompletedProce
         ({}, "FLOWFORGE_USER"),
         ({"FLOWFORGE_USER": ""}, "FLOWFORGE_USER"),
         ({"FLOWFORGE_USER": "mallory"}, "mallory"),
+        ({"FLOWFORGE_USER": "alice", "FLOWFORGE_CONFIRM": "never"}, "FLOWFORGE_CONFIRM"),
     ],
 )
 def test_serve_refuses_to_start(tmp_path: Path, env: dict[str, str], complaint: str) -> None:
@@ -58,3 +64,136 @@ def test_reset_empties_the_file_named_by_the_environment(tmp_path: Path) -> None
     with store.read() as tx, pytest.raises(DomainError):
         load_process(tx, "purchase_approval")
     assert not (tmp_path / "flowforge.db").exists()
+
+
+# --- Real server processes over stdio ---
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def server(path: Path, user: str, **env: str) -> StdioServerParameters:
+    return StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "flowforge", "serve"],
+        env={"FLOWFORGE_USER": user, "FLOWFORGE_DB": str(path)} | env,
+    )
+
+
+async def call(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
+    envelope = (await client.call_tool(tool, arguments)).structured_content
+    assert envelope is not None
+    return envelope
+
+
+async def data(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
+    envelope = await call(client, tool, **arguments)
+    assert envelope["ok"], envelope["error"]
+    return dict(envelope["data"])
+
+
+@pytest.mark.anyio
+async def test_five_servers_share_one_new_file_and_run_a_purchase(tmp_path: Path) -> None:
+    path = tmp_path / "shared" / "flowforge.db"
+    clients: dict[str, Client] = {}
+    everyone_is_ready, finished = anyio.Event(), anyio.Event()
+    questions: list[str] = []
+
+    async def say_yes(_context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
+        questions.append(params.message)
+        return types.ElicitResult(action="accept", content={"confirm": True})
+
+    async def connect(user: str, **options: Any) -> None:
+        async with Client(server(path, user), **options) as client:
+            clients[user] = client
+            if len(clients) == 5:
+                everyone_is_ready.set()
+            await finished.wait()
+
+    with anyio.fail_after(30):
+        async with anyio.create_task_group() as group:
+            group.start_soon(lambda: connect("alice", elicitation_callback=say_yes))
+            group.start_soon(lambda: connect("maya", elicitation_callback=say_yes, mode="legacy"))
+            for user in ("dana", "fiona", "ines"):
+                group.start_soon(connect, user)
+            await everyone_is_ready.wait()
+
+            definition = load_example("purchase_approval")
+            await data(clients["alice"], "create_process", definition=definition)
+            await data(clients["alice"], "publish_process", process_key="purchase_approval")
+
+            form = {"item": "Oscilloscope", "amount": 8000}
+            started = await data(
+                clients["dana"],
+                "start_process_instance",
+                process_key="purchase_approval",
+                form=form,
+            )
+            [item] = (await data(clients["maya"], "list_pending_approvals"))["items"]
+            assert item["instance_id"] == started["instance_id"]
+            await data(clients["maya"], "approve_request", task_id=item["task_id"])
+
+            [item] = (await data(clients["fiona"], "list_pending_approvals"))["items"]
+            assert item["node_name"] == "Finance review"
+            arguments = {"task_id": item["task_id"]}
+            required = await call(clients["fiona"], "approve_request", **arguments)
+            token = required["error"]["details"]["confirmation_token"]
+            await data(clients["fiona"], "approve_request", **arguments, confirmation_token=token)
+
+            done = await data(clients["dana"], "get_instance", instance_id=started["instance_id"])
+            assert done["status"] == "completed"
+            assert [task["acted_by"] for task in done["tasks"]] == ["maya", "fiona"]
+
+            hidden = await call(clients["ines"], "get_instance", instance_id=started["instance_id"])
+            assert hidden["error"]["code"] == "NOT_FOUND"
+            finished.set()
+
+    assert len(questions) == 2
+    with Store(path).read() as tx:
+        rows = [(entry.actor_id, entry.tool, entry.outcome) for entry in list_audit(tx)]
+    assert rows == [
+        ("alice", "create_process", "ok"),
+        ("alice", "publish_process", "ok"),
+        ("dana", "start_process_instance", "ok"),
+        ("maya", "list_pending_approvals", "ok"),
+        ("maya", "approve_request", "ok"),
+        ("fiona", "list_pending_approvals", "ok"),
+        ("fiona", "approve_request", "confirmation_required"),
+        ("fiona", "approve_request", "ok"),
+        ("dana", "get_instance", "ok"),
+        ("ines", "get_instance", "failed"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_crash_is_logged_to_stderr_and_the_server_goes_on(tmp_path: Path) -> None:
+    path = tmp_path / "flowforge.db"
+    log = tmp_path / "stderr.txt"
+    with log.open("w") as stderr:
+        transport = stdio_client(server(path, "alice", FLOWFORGE_CONFIRM="token"), errlog=stderr)
+        with anyio.fail_after(30):
+            async with Client(transport) as client:
+                conn = sqlite3.connect(path)
+                conn.execute("ALTER TABLE processes RENAME TO misplaced")
+                conn.close()
+                failed = await call(client, "get_process", process_key="purchase_approval")
+                await data(client, "list_pending_approvals")
+
+    assert failed["error"]["code"] == "INTERNAL_ERROR"
+    assert "OperationalError" not in str(failed)
+    assert "Traceback" in log.read_text() and "OperationalError" in log.read_text()
+
+
+@pytest.mark.anyio
+async def test_the_operator_can_force_tokens(tmp_path: Path) -> None:
+    async def never(*_: Any) -> Any:
+        raise AssertionError("nobody should be asked")
+
+    parameters = server(tmp_path / "flowforge.db", "alice", FLOWFORGE_CONFIRM="token")
+    with anyio.fail_after(30):
+        async with Client(parameters, elicitation_callback=never) as client:
+            await data(client, "create_process", definition=load_example("purchase_approval"))
+            answer = await call(client, "publish_process", process_key="purchase_approval")
+    assert answer["error"]["code"] == "CONFIRMATION_REQUIRED"

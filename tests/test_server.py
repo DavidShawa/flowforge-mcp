@@ -114,8 +114,14 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         assert {"$ref": f"#/$defs/{views[name]}"} in tool.output_schema["properties"]["data"][
             "anyOf"
         ]
-        assert set(ARGUMENTS[name]) <= set(tool.input_schema["properties"])
-        assert "ctx" not in tool.input_schema["properties"]
+        confirmable = name in ("publish_process", "approve_request")
+        optional = {"comment"} if name == "approve_request" else set()
+        assert set(tool.input_schema["properties"]) == set(ARGUMENTS[name]) | optional | (
+            {"confirmation_token"} if confirmable else set()
+        )
+        if confirmable:
+            token = tool.input_schema["properties"]["confirmation_token"]
+            assert "CONFIRMATION_REQUIRED" in token["description"]
         assert tool.description and "Next:" in tool.description
 
     for name in ("create_process", "update_process_draft"):

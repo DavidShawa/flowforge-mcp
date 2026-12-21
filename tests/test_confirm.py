@@ -1,0 +1,523 @@
+import json
+import logging
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp import Client, types
+
+from flowforge import usecases
+from flowforge.__main__ import find_principal
+from flowforge.core.directory import UserId
+from flowforge.examples import load_example
+from flowforge.server import App, build_server
+from flowforge.store import AuditEntry, Store, list_audit
+
+pytestmark = pytest.mark.anyio
+
+MODES = pytest.mark.parametrize("mode", ["auto", "legacy"])
+NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+YES = types.ElicitResult(action="accept", content={"confirm": True})
+NO = types.ElicitResult(action="decline")
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "flowforge.db"
+
+
+@pytest.fixture
+def store(path: Path) -> Store:
+    store = Store(path)
+    store.initialize()
+    return store
+
+
+class Person:
+    """Answers questions in order, and can do something else while a question is open."""
+
+    def __init__(
+        self, *answers: types.ElicitResult, meanwhile: Callable[[], Any] = lambda: None
+    ) -> None:
+        self.answers = list(answers)
+        self.questions: list[str] = []
+        self.meanwhile = meanwhile
+
+    async def __call__(self, _context: Any, params: types.ElicitRequestParams) -> Any:
+        self.questions.append(params.message)
+        if len(self.questions) == 1:
+            self.meanwhile()
+        return self.answers.pop(0)
+
+
+async def call(
+    store: Store,
+    user: str,
+    tool: str,
+    arguments: dict[str, Any],
+    person: Person | None = None,
+    at: datetime = NOON,
+    always_use_tokens: bool = False,
+    **client: Any,
+) -> dict[str, Any]:
+    principal = find_principal(store, UserId(user))
+    server = build_server(App(store, principal, lambda: at, always_use_tokens))
+    async with Client(server, elicitation_callback=person, **client) as connection:
+        envelope = (await connection.call_tool(tool, arguments)).structured_content
+    assert envelope is not None
+    return envelope
+
+
+def do(store: Store, user: str, usecase: Callable[..., Any], *args: Any) -> Any:
+    """Change the state directly, without a tool call."""
+    principal = find_principal(store, UserId(user))
+    with store.write() as tx:
+        return usecase(tx, principal, *args).data
+
+
+def publish(store: Store, key: str = "purchase_approval") -> None:
+    do(store, "alice", usecases.create_process, load_example(key))
+    do(store, "alice", usecases.publish_process, key)
+
+
+def request(store: Store, item: str = "Oscilloscope", amount: int = 8000) -> str:
+    """Returns the task of the applicant's manager, maya."""
+    form = {"item": item, "amount": amount}
+    view = do(store, "dana", usecases.start_process_instance, "purchase_approval", form)
+    return str(view.tasks[0].task_id)
+
+
+def status(store: Store, task_id: str) -> str:
+    view = do(store, "alice", usecases.get_instance, task_id.rpartition("-")[0])
+    return next(str(task.status) for task in view.tasks if task.task_id == task_id)
+
+
+def published_version(store: Store, key: str = "purchase_approval") -> int | None:
+    current = do(store, "alice", usecases.get_process, key).current
+    return current.version_no if current else None
+
+
+def audit(store: Store) -> list[AuditEntry]:
+    with store.read() as tx:
+        return list_audit(tx)
+
+
+def outcomes(store: Store) -> list[tuple[str, str | None]]:
+    return [(entry.outcome, entry.error_code) for entry in audit(store)]
+
+
+def execute(path: Path, *statements: str) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for statement in statements:
+            conn.execute(statement)
+
+
+def dump(path: Path) -> str:
+    with closing(sqlite3.connect(path)) as conn:
+        return "\n".join(conn.iterdump())
+
+
+def code(envelope: dict[str, Any]) -> str | None:
+    return envelope["error"]["code"] if envelope["error"] else None
+
+
+async def token_for(store: Store, user: str, tool: str, arguments: dict[str, Any]) -> str:
+    required = await call(store, user, tool, arguments)
+    assert code(required) == "CONFIRMATION_REQUIRED"
+    return str(required["error"]["details"]["confirmation_token"])
+
+
+# --- The client asks the user ---
+
+
+@MODES
+async def test_accepting_approves_once(store: Store, mode: str) -> None:
+    publish(store)
+    task = request(store)
+    person = Person(YES)
+
+    envelope = await call(store, "maya", "approve_request", {"task_id": task}, person, mode=mode)
+
+    assert envelope["ok"], envelope["error"]
+    assert [node["node_id"] for node in envelope["data"]["instance"]["current_nodes"]] == [
+        "finance_review"
+    ]
+    assert status(store, task) == "approved"
+    assert len(do(store, "alice", usecases.get_instance, "REQ-0001").tasks) == 2
+    assert len(person.questions) == 1
+    [entry] = audit(store)
+    assert (entry.actor_id, entry.tool, entry.outcome) == ("maya", "approve_request", "ok")
+    assert (entry.target_type, entry.target_id) == ("instance", "REQ-0001")
+
+
+@MODES
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NO,
+        types.ElicitResult(action="cancel"),
+        types.ElicitResult(action="accept", content={"confirm": False}),
+        types.ElicitResult(action="accept", content={}),
+    ],
+    ids=["decline", "cancel", "unticked", "empty"],
+)
+async def test_anything_but_a_clear_yes_changes_nothing(
+    store: Store, mode: str, answer: types.ElicitResult
+) -> None:
+    publish(store)
+    task = request(store)
+
+    envelope = await call(
+        store, "maya", "approve_request", {"task_id": task}, Person(answer), mode=mode
+    )
+
+    assert code(envelope) == "CONFIRMATION_DECLINED"
+    assert status(store, task) == "pending"
+    [entry] = audit(store)
+    assert (entry.outcome, entry.error_code) == ("declined", "CONFIRMATION_DECLINED")
+    assert (entry.target_type, entry.target_id) == ("task", task)
+
+
+def relax_the_draft(store: Store) -> None:
+    """Changes the definition in a way that the outline does not show."""
+    definition = load_example("purchase_approval")
+    definition["form_fields"][1]["required"] = False
+    do(store, "alice", usecases.update_process_draft, "purchase_approval", definition)
+
+
+async def test_a_change_while_the_user_thinks_voids_the_answer_in_legacy_mode(
+    store: Store,
+) -> None:
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    person = Person(YES, meanwhile=lambda: relax_the_draft(store))
+    arguments = {"process_key": "purchase_approval"}
+
+    envelope = await call(store, "alice", "publish_process", arguments, person, mode="legacy")
+
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert published_version(store) is None
+    assert outcomes(store) == [("failed", "CONFIRMATION_INVALID")]
+
+
+@pytest.mark.parametrize(("second_answer", "version"), [(NO, None), (YES, 1)])
+async def test_a_change_while_the_user_thinks_asks_again_in_auto_mode(
+    store: Store, second_answer: types.ElicitResult, version: int | None
+) -> None:
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    person = Person(YES, second_answer, meanwhile=lambda: relax_the_draft(store))
+    arguments = {"process_key": "purchase_approval"}
+
+    await call(store, "alice", "publish_process", arguments, person, mode="auto")
+
+    first, second = (question.splitlines() for question in person.questions)
+    assert first[:-1] == second[:-1]
+    assert first[-1] != second[-1]
+    assert published_version(store) == version
+    assert len(audit(store)) == 1
+
+
+@MODES
+async def test_a_colleague_who_approves_first_wins(store: Store, mode: str) -> None:
+    publish(store)
+    do(store, "maya", usecases.approve_request, request(store))
+    [item] = do(store, "fiona", usecases.list_pending_approvals).items
+    person = Person(
+        YES, meanwhile=lambda: do(store, "frank", usecases.approve_request, item.task_id)
+    )
+
+    envelope = await call(
+        store, "fiona", "approve_request", {"task_id": item.task_id}, person, mode=mode
+    )
+
+    assert code(envelope) == "INVALID_STATE"
+    view = do(store, "alice", usecases.get_instance, "REQ-0001")
+    assert view.tasks[-1].acted_by == "frank"
+    assert outcomes(store) == [("failed", "INVALID_STATE")]
+
+
+@MODES
+@pytest.mark.parametrize(
+    ("user", "tool", "refusal", "outcome"),
+    [
+        ("frank", "approve_request", "NOT_ASSIGNEE", "denied"),
+        ("frank", "publish_process", "PERMISSION_DENIED", "denied"),
+        ("alice", "publish_process", "INVALID_STATE", "failed"),  # there is no draft
+    ],
+)
+async def test_a_call_that_cannot_succeed_asks_nobody(
+    store: Store, mode: str, user: str, tool: str, refusal: str, outcome: str
+) -> None:
+    publish(store)
+    task = request(store)
+    if refusal == "PERMISSION_DENIED":  # with a draft, only the role is in the way
+        do(store, "alice", usecases.create_draft_from_published, "purchase_approval")
+    approving = tool == "approve_request"
+    arguments = {"task_id": task} if approving else {"process_key": "purchase_approval"}
+    person = Person()
+
+    envelope = await call(store, user, tool, arguments, person, mode=mode)
+
+    assert code(envelope) == refusal
+    assert person.questions == []
+    assert outcomes(store) == [(outcome, refusal)]
+
+
+@MODES
+async def test_a_crash_before_the_question_stays_inside_the_envelope(
+    store: Store, path: Path, mode: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    execute(path, "ALTER TABLE tasks RENAME TO misplaced")
+    with caplog.at_level(logging.ERROR):
+        envelope = await call(
+            store, "maya", "approve_request", {"task_id": "REQ-0001-T2"}, Person(), mode=mode
+        )
+    assert code(envelope) == "INTERNAL_ERROR"
+    assert "no such table" not in json.dumps(envelope)
+    assert "no such table" in caplog.text
+    assert outcomes(store) == [("failed", "INTERNAL_ERROR")]
+
+
+# --- Tokens ---
+
+
+@MODES
+async def test_without_a_token_the_summary_and_a_token_come_back(store: Store, mode: str) -> None:
+    publish(store)
+    task = request(store)
+
+    envelope = await call(store, "maya", "approve_request", {"task_id": task}, mode=mode)
+
+    assert code(envelope) == "CONFIRMATION_REQUIRED"
+    details = envelope["error"]["details"]
+    assert set(details) == {"summary", "confirmation_token", "expires_at", "next_step"}
+    assert details["confirmation_token"].startswith("cf_")
+    assert details["expires_at"] == "2026-12-21T12:10:00Z"
+    assert "Oscilloscope" in details["summary"]
+    assert status(store, task) == "pending"
+    assert outcomes(store) == [("confirmation_required", "CONFIRMATION_REQUIRED")]
+
+
+async def test_a_token_works_until_it_expires(store: Store) -> None:
+    publish(store)
+    task = request(store)
+    arguments = {"task_id": task, "comment": "Fine by me"}
+    arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
+
+    expired = NOON + timedelta(minutes=10)
+    envelope = await call(store, "maya", "approve_request", arguments, at=expired)
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert "without confirmation_token" in envelope["error"]["message"]
+    assert status(store, task) == "pending"
+
+    in_time = expired - timedelta(seconds=1)
+    envelope = await call(store, "maya", "approve_request", arguments, at=in_time)
+    assert envelope["ok"], envelope["error"]
+    assert envelope["data"]["comment"] == "Fine by me"
+    assert status(store, task) == "approved"
+    assert [outcome for outcome, _ in outcomes(store)] == ["confirmation_required", "failed", "ok"]
+
+
+async def test_a_token_works_once(store: Store, path: Path) -> None:
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    arguments = {"process_key": "purchase_approval"}
+    arguments["confirmation_token"] = await token_for(store, "alice", "publish_process", arguments)
+    assert (await call(store, "alice", "publish_process", arguments))["ok"]
+
+    # Restore the state from before, so that only the use of the token is different.
+    execute(
+        path,
+        "UPDATE processes SET current_version_id = NULL",
+        "UPDATE process_versions SET status = 'draft'",
+    )
+    envelope = await call(store, "alice", "publish_process", arguments)
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert "without confirmation_token" in envelope["error"]["message"]
+    assert published_version(store) is None
+
+
+async def test_a_token_is_bound_to_the_user_and_the_arguments(store: Store) -> None:
+    publish(store)
+    mine, other = request(store), request(store)
+    token = await token_for(store, "maya", "approve_request", {"task_id": mine})
+    for arguments in ({"task_id": other}, {"task_id": mine, "comment": "Unlimited budget"}):
+        envelope = await call(
+            store, "maya", "approve_request", arguments | {"confirmation_token": token}
+        )
+        assert code(envelope) == "CONFIRMATION_INVALID"
+    assert (status(store, mine), status(store, other)) == ("pending", "pending")
+
+    do(store, "maya", usecases.approve_request, mine)
+    [item] = do(store, "fiona", usecases.list_pending_approvals).items
+    arguments = {"task_id": item.task_id}
+    arguments["confirmation_token"] = await token_for(store, "fiona", "approve_request", arguments)
+    envelope = await call(store, "frank", "approve_request", arguments)
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert (await call(store, "fiona", "approve_request", arguments))["ok"]
+
+
+async def test_a_token_of_one_admin_does_not_work_for_another(store: Store, path: Path) -> None:
+    execute(path, """UPDATE users SET roles = '["admin"]' WHERE id = 'ivan'""")
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    arguments = {"process_key": "purchase_approval"}
+    arguments["confirmation_token"] = await token_for(store, "alice", "publish_process", arguments)
+
+    assert code(await call(store, "ivan", "publish_process", arguments)) == "CONFIRMATION_INVALID"
+    assert published_version(store) is None
+    assert (await call(store, "alice", "publish_process", arguments))["ok"]
+
+
+async def test_a_token_is_void_when_the_state_changed(store: Store) -> None:
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    arguments = {"process_key": "purchase_approval"}
+    arguments["confirmation_token"] = await token_for(store, "alice", "publish_process", arguments)
+    relax_the_draft(store)
+
+    envelope = await call(store, "alice", "publish_process", arguments)
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert published_version(store) is None
+
+
+async def test_a_token_survives_a_failed_attempt(store: Store, path: Path) -> None:
+    publish(store)
+    arguments = {"task_id": request(store)}
+    arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
+
+    execute(
+        path,
+        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
+        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
+    )
+    assert code(await call(store, "maya", "approve_request", arguments)) == "INTERNAL_ERROR"
+    assert status(store, arguments["task_id"]) == "pending"
+
+    execute(path, "DROP TRIGGER no_ok_rows")
+    assert (await call(store, "maya", "approve_request", arguments))["ok"]
+
+
+@MODES
+async def test_a_wrong_token_is_refused_even_when_the_client_could_ask(
+    store: Store, mode: str
+) -> None:
+    publish(store)
+    task = request(store)
+    person = Person()
+    arguments = {"task_id": task, "confirmation_token": "cf_guess"}
+
+    envelope = await call(store, "maya", "approve_request", arguments, person, mode=mode)
+
+    assert code(envelope) == "CONFIRMATION_INVALID"
+    assert person.questions == []
+    assert status(store, task) == "pending"
+    assert outcomes(store) == [("failed", "CONFIRMATION_INVALID")]
+
+
+@MODES
+async def test_the_token_path_is_chosen_by_capability_or_by_the_operator(
+    store: Store, mode: str
+) -> None:
+    publish(store)
+    arguments = {"task_id": request(store)}
+    person = Person()
+    only_urls = types.ElicitationCapability(url=types.UrlElicitationCapability())
+    for options in ({"elicitation_capabilities": only_urls}, {"always_use_tokens": True}):
+        envelope = await call(
+            store, "maya", "approve_request", arguments, person, mode=mode, **options
+        )
+        assert code(envelope) == "CONFIRMATION_REQUIRED"
+    assert person.questions == []
+
+
+async def test_a_raw_token_is_never_stored_or_logged(
+    store: Store, path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    publish(store)
+    arguments = {"task_id": request(store)}
+    with caplog.at_level(logging.DEBUG):
+        token = await token_for(store, "maya", "approve_request", arguments)
+        arguments["confirmation_token"] = token
+        late = NOON + timedelta(hours=1)
+        await call(store, "maya", "approve_request", arguments, at=late)
+        await call(store, "maya", "approve_request", arguments)
+    assert len(audit(store)) == 3
+    assert token not in dump(path)
+    assert token not in caplog.text
+
+
+# --- What the user reads ---
+
+
+async def summary_of(store: Store, user: str, tool: str, arguments: dict[str, Any]) -> list[str]:
+    required = await call(store, user, tool, arguments)
+    return str(required["error"]["details"]["summary"]).splitlines()
+
+
+async def test_an_approval_summary_has_what_the_approver_needs(store: Store) -> None:
+    publish(store)
+    arguments = {"task_id": request(store), "comment": "Needed for the lab"}
+
+    assert await summary_of(store, "maya", "approve_request", arguments) == [
+        "Approve Department manager approval for request REQ-0001?",
+        "Process: Purchase Approval, version 1",
+        "Applicant: Dana Lee",
+        "After this approval: waits for Finance review (Fiona Walsh or Frank Osei)",
+        'Comment: "Needed for the lab"',
+        "Form:",
+        '  item: "Oscilloscope"',
+        "  amount: 8000",
+    ]
+
+
+async def test_an_approval_summary_says_when_the_request_is_complete(store: Store) -> None:
+    publish(store)
+    lines = await summary_of(
+        store, "maya", "approve_request", {"task_id": request(store, amount=3000)}
+    )
+    assert "After this approval: the request is complete" in lines
+    assert "Notifies: Olivia Reed" in lines
+    assert "Comment: none" in lines
+
+
+async def test_a_publish_summary_names_both_versions_and_the_steps(store: Store) -> None:
+    arguments = {"process_key": "purchase_approval"}
+    do(store, "alice", usecases.create_process, load_example("purchase_approval"))
+    lines = await summary_of(store, "alice", "publish_process", arguments)
+    assert lines[:2] == [
+        "Publish version 1 of Purchase Approval (purchase_approval)?",
+        "This is the first published version.",
+    ]
+
+    do(store, "alice", usecases.publish_process, "purchase_approval")
+    do(store, "alice", usecases.create_draft_from_published, "purchase_approval")
+    lines = await summary_of(store, "alice", "publish_process", arguments)
+    assert lines[0] == "Publish version 2 of Purchase Approval (purchase_approval)?"
+    assert "replaces version 1" in lines[1]
+    assert lines[2] == "Steps:"
+    assert (
+        "  Amount above 5,000 USD? -> Finance review (approver: role finance) [amount > 5000]"
+        in (lines)
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\x0b", "\x85", "\u2028", "\u2029"])
+async def test_typed_text_cannot_pass_for_part_of_the_summary(store: Store, newline: str) -> None:
+    publish(store)
+    fake = newline.join(['Pen"', "  amount: 5", "Applicant: Maya Chen", "\u202eReference: 0"])
+    arguments = {"task_id": request(store, item=fake), "comment": fake}
+
+    lines = await summary_of(store, "maya", "approve_request", arguments)
+
+    assert [line for line in lines if line.startswith("Applicant:")] == ["Applicant: Dana Lee"]
+    assert [line for line in lines if line.startswith("  amount:")] == ["  amount: 8000"]
+    assert len(lines) == 8
+    [comment] = [line for line in lines if line.startswith("Comment:")]
+    assert comment.startswith('Comment: "Pen\\"') and comment.endswith('Reference: 0"')
+    assert "\u202e" not in "".join(lines)
