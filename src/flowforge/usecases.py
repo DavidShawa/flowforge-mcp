@@ -156,7 +156,7 @@ class InstanceView(BaseModel):
     applicant_name: str
     status: Literal["running", "returned", "completed"]
     form: dict[str, Scalar]
-    current_nodes: list[NodeRef]
+    current_nodes: list[NodeRef]  # where someone has to act
     tasks: list[TaskView]
 
 
@@ -539,6 +539,7 @@ def _instance_view(record: InstanceRecord, directory: Directory) -> InstanceView
         current_nodes=[
             NodeRef(node_id=node_id, name=nodes[node_id].name)
             for node_id in dict.fromkeys(token.node_id for token in state.tokens)
+            if isinstance(nodes[node_id], UserTask)
         ],
         tasks=[
             TaskView(

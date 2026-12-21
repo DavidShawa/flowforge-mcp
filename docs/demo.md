@@ -96,7 +96,7 @@ Expected: `REQ-0003` waits at both reviews at once.
 
 > As IT, approve it, and show me the request.
 
-Expected: the request is still `running`. It waits at the finance review and at the gateway that joins the two branches.
+Expected: the request is still `running`, and only the finance review is left.
 
 > As finance, approve it.
 

@@ -152,7 +152,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             assert started["instance_id"] == "REQ-0003"
             assert at(started) == {"it_review", "finance_review"}
             instance = await demo.approve("it", "REQ-0003")
-            assert (instance["status"], at(instance)) == ("running", {"merge", "finance_review"})
+            assert (instance["status"], at(instance)) == ("running", {"finance_review"})
             assert (await demo.approve("finance", "REQ-0003"))["status"] == "completed"
 
             # 9. Change a published process while a request is running

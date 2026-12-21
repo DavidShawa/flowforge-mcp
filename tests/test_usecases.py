@@ -202,7 +202,7 @@ def test_equipment_waits_for_both_reviews_in_either_order(
     halfway = call(store, first, approve_request, task_id).instance
     waiting = {"ines": "it_review", "frank": "finance_review"}[second]
     assert halfway.status == "running"
-    assert sorted(at(halfway)) == sorted([waiting, "merge"])
+    assert at(halfway) == [waiting]  # not the join, where nobody has to act
 
     [task_id] = inbox(store, second)
     assert call(store, second, approve_request, task_id).instance.status == "completed"
