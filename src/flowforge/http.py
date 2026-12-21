@@ -8,7 +8,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from flowforge import web
-from flowforge.server import App, build_server
+from flowforge.calls import App
+from flowforge.server import build_server
 
 
 def serve(

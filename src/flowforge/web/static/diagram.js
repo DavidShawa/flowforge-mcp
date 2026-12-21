@@ -112,7 +112,7 @@ export async function drawDiagram(canvas, { version, request, people, assignee, 
   for (const id of new Set([...sources, ...resting])) {
     if (!ahead.has(id)) at.set(id, put(id));
   }
-  const rejected = request.tasks.find((task) => task.id === request.returned_by);
+  const rejected = request.tasks.find((task) => task.task_id === request.returned_by);
   const current = rejected?.node_id ?? resting[0];
   if (refusal) {
     const tags = nodes.get(refusal.nodeId ?? current)?.querySelector(".tags");
@@ -164,7 +164,7 @@ export const signature = (node) =>
 export function standings(request, nodeId) {
   const back = request.returned_by;
   const over = (task) => task.status === "rejected" || task.status === "cancelled";
-  const stopped = (task) => back && (task.id === back || task.cancelled_by === back);
+  const stopped = (task) => back && (task.task_id === back || task.cancelled_by === back);
   const tasks = request.tasks.filter((task) => task.node_id === nodeId && (!over(task) || stopped(task)));
   const asked = (some) => [...new Set(some.flatMap((task) => task.candidates))];
   return {

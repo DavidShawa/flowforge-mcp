@@ -1,0 +1,293 @@
+"""Requests: their state, and what is kept beside it: notifications, reminders and start keys."""
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import delete, func, insert, select, update
+
+from flowforge.core.definition import Scalar, ValidatedDefinition
+from flowforge.core.directory import UserId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.state import Handover, InstanceId, InstanceState, Notified, Task, TaskId, Token
+from flowforge.store.database import Tx
+from flowforge.store.processes import (
+    VersionRecord,
+    find_version,
+    published_definition,
+    version_from,
+)
+from flowforge.store.schema import (
+    idempotency_keys,
+    instances,
+    notifications,
+    process_versions,
+    reminder_recipients,
+    reminders,
+    task_candidates,
+    task_handovers,
+    tasks,
+    tokens,
+)
+
+REQUEST_ID = re.compile(r"REQ-\d+")
+TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
+
+
+@dataclass(frozen=True)
+class InstanceRecord:
+    version: VersionRecord
+    defn: ValidatedDefinition
+    state: InstanceState
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """One nudge by the applicant, for every task that was pending then."""
+
+    at: datetime
+    task_ids: frozenset[TaskId]
+    recipients: frozenset[UserId]
+
+
+@dataclass(frozen=True)
+class UsedKey:
+    """What an idempotency key was first used for."""
+
+    process_key: str
+    form: Mapping[str, Scalar]
+    instance_id: InstanceId
+
+
+# Length first, because REQ-10000 sorts before REQ-9999 as text.
+newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
+
+
+def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
+    """Newest first, and how many there are in total."""
+    newest = tx.scalars(select(instances.c.id).order_by(*newest_first).limit(limit))
+    return list(newest), tx.scalars(select(func.count()).select_from(instances)).one()
+
+
+def next_instance_id(tx: Tx) -> InstanceId:
+    """`REQ-0001`, `REQ-0002`, ..."""
+    newest, _ = newest_instances(tx, 1)
+    number = int(newest[0].removeprefix("REQ-")) + 1 if newest else 1
+    return InstanceId(f"REQ-{number:04d}")
+
+
+def _instance_values(state: InstanceState) -> dict[str, Any]:
+    return {
+        "applicant_id": state.applicant,
+        "status": state.status,
+        "form": dict(state.form),
+        "round": state.round,
+        "next_seq": state.next_seq,
+    }
+
+
+def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
+    version = find_version(tx, process_versions.c.id == version_id)
+    if version is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"No process version with id {version_id}.")
+    if version.status != "published":
+        raise DomainError(ErrorCode.INVALID_STATE, "A draft version cannot be run.")
+    tx.execute(
+        insert(instances).values(id=state.id, version_id=version_id, **_instance_values(state))
+    )
+    _save_tokens_and_tasks(tx, state)
+
+
+def save_instance(tx: Tx, state: InstanceState) -> None:
+    """Make the stored rows equal to `state`. The instance must exist."""
+    updated = tx.scalar(
+        update(instances)
+        .where(instances.c.id == state.id)
+        .values(_instance_values(state))
+        .returning(instances.c.id)
+    )
+    if updated is None:
+        raise no_instance(state.id)
+    _save_tokens_and_tasks(tx, state)
+
+
+def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
+    tx.execute(delete(tokens).where(tokens.c.instance_id == state.id))
+    for position, token in enumerate(state.tokens):
+        tx.execute(
+            insert(tokens).values(asdict(token) | {"instance_id": state.id, "position": position})
+        )
+
+    stored = set(tx.scalars(select(tasks.c.id).where(tasks.c.instance_id == state.id)))
+    if dropped := stored - {task.id for task in state.tasks}:
+        raise ValueError(f"tasks are never deleted, but the state lacks {sorted(dropped)}")
+    tx.execute(delete(task_candidates).where(task_candidates.c.task_id.in_(stored)))
+    tx.execute(delete(task_handovers).where(task_handovers.c.task_id.in_(stored)))
+    for position, task in enumerate(state.tasks):
+        values = asdict(task) | {"instance_id": state.id, "position": position}
+        del values["candidates"], values["handovers"]
+        if task.id in stored:
+            tx.execute(update(tasks).where(tasks.c.id == task.id).values(values))
+        else:
+            tx.execute(insert(tasks).values(values))
+        for user_id in task.candidates:
+            tx.execute(insert(task_candidates).values(task_id=task.id, user_id=user_id))
+        for number, handover in enumerate(task.handovers):
+            row = asdict(handover) | {"task_id": task.id, "position": number}
+            tx.execute(insert(task_handovers).values(row))
+
+
+def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
+    """Raises NOT_FOUND."""
+    row = tx.execute(select(instances).where(instances.c.id == instance_id)).one_or_none()
+    if row is None:
+        raise no_instance(instance_id)
+    version = version_from(
+        tx.execute(select(process_versions).where(process_versions.c.id == row.version_id)).one()
+    )
+    token_rows = tx.execute(
+        select(tokens).where(tokens.c.instance_id == instance_id).order_by(tokens.c.position)
+    )
+    task_rows = tx.execute(
+        select(tasks).where(tasks.c.instance_id == instance_id).order_by(tasks.c.position)
+    ).all()
+    candidates: dict[TaskId, set[UserId]] = {task.id: set() for task in task_rows}
+    for candidate in tx.execute(
+        select(task_candidates).where(task_candidates.c.task_id.in_(candidates))
+    ):
+        candidates[candidate.task_id].add(candidate.user_id)
+    handovers: dict[TaskId, list[Handover]] = {task.id: [] for task in task_rows}
+    for handover in tx.execute(
+        select(task_handovers)
+        .where(task_handovers.c.task_id.in_(handovers))
+        .order_by(task_handovers.c.position)
+    ):
+        handovers[handover.task_id].append(
+            Handover(handover.from_user, handover.to_user, handover.comment)
+        )
+    state = InstanceState(
+        id=row.id,
+        applicant=row.applicant_id,
+        form=row.form,
+        status=row.status,
+        round=row.round,
+        next_seq=row.next_seq,
+        tokens=tuple(Token(token.id, token.node_id, token.arrived_via) for token in token_rows),
+        tasks=tuple(
+            Task(
+                id=task.id,
+                token_id=task.token_id,
+                node_id=task.node_id,
+                round=task.round,
+                candidates=frozenset(candidates[task.id]),
+                status=task.status,
+                acted_by=task.acted_by,
+                comment=task.comment,
+                cancelled_by=task.cancelled_by,
+                handovers=tuple(handovers[task.id]),
+            )
+            for task in task_rows
+        ),
+    )
+    return InstanceRecord(version, published_definition(version), state)
+
+
+def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
+    """Raises NOT_FOUND."""
+    instance_id: InstanceId | None = tx.scalar(
+        select(tasks.c.instance_id).where(tasks.c.id == task_id)
+    )
+    if instance_id is None:
+        raise no_task(task_id)
+    return instance_id
+
+
+def no_instance(instance_id: str) -> DomainError:
+    """Also for a request that the caller may not see, so it must not depend on what is stored."""
+    message = f"No request with id '{instance_id}'. "
+    if task := TASK_ID.fullmatch(instance_id):
+        message += f"That is the form of a task id. Its request id is {task[1]}."
+    else:
+        message += (
+            "You can see requests that you submitted or have had a task on. search_requests finds "
+            "them."
+        )
+    return DomainError(ErrorCode.NOT_FOUND, message)
+
+
+def no_task(task_id: str) -> DomainError:
+    """Also for a task that the caller may not see, so it must not depend on what is stored."""
+    message = f"No task with id '{task_id}'. "
+    if REQUEST_ID.fullmatch(task_id):
+        message += "That is the form of a request id. "
+    message += "list_pending_approvals has the task ids."
+    return DomainError(ErrorCode.NOT_FOUND, message)
+
+
+def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notified]) -> None:
+    for notified in events:
+        for recipient in sorted(notified.recipients):
+            tx.execute(
+                insert(notifications).values(
+                    instance_id=instance_id, node_id=notified.node_id, recipient_id=recipient
+                )
+            )
+
+
+def load_notifications(tx: Tx, instance_id: InstanceId) -> list[Notified]:
+    recipients: defaultdict[str, set[UserId]] = defaultdict(set)
+    sent = select(notifications).where(notifications.c.instance_id == instance_id)
+    for row in tx.execute(sent.order_by(notifications.c.id)):
+        recipients[row.node_id].add(UserId(row.recipient_id))
+    return [Notified(node_id, frozenset(people)) for node_id, people in recipients.items()]
+
+
+def insert_reminder(
+    tx: Tx, instance_id: InstanceId, at: datetime, pending: Iterable[Task]
+) -> Reminder:
+    """One reminder for everyone who holds one of these tasks."""
+    reminder_id = tx.scalar(
+        insert(reminders).values(instance_id=instance_id, at=at).returning(reminders.c.id)
+    )
+    held = [(task.id, user_id) for task in pending for user_id in sorted(task.candidates)]
+    for task_id, user_id in held:
+        tx.execute(
+            insert(reminder_recipients).values(
+                reminder_id=reminder_id, task_id=task_id, user_id=user_id
+            )
+        )
+    return Reminder(at, frozenset(t for t, _ in held), frozenset(u for _, u in held))
+
+
+def load_reminders(tx: Tx, instance_id: InstanceId) -> list[Reminder]:
+    """Oldest first."""
+    sent: dict[int, datetime] = {}
+    held: defaultdict[int, list[tuple[TaskId, UserId]]] = defaultdict(list)
+    for row in tx.execute(
+        select(reminders.c.id, reminders.c.at, reminder_recipients)
+        .join(reminder_recipients)
+        .where(reminders.c.instance_id == instance_id)
+        .order_by(reminders.c.id)
+    ):
+        sent[row.id] = row.at
+        held[row.id].append((row.task_id, row.user_id))
+    return [
+        Reminder(at, frozenset(t for t, _ in held[id_]), frozenset(u for _, u in held[id_]))
+        for id_, at in sent.items()
+    ]
+
+
+def find_key(tx: Tx, user_id: UserId, key: str) -> UsedKey | None:
+    row = tx.execute(
+        select(idempotency_keys).where(
+            idempotency_keys.c.user_id == user_id, idempotency_keys.c.key == key
+        )
+    ).one_or_none()
+    return UsedKey(row.process_key, row.form, row.instance_id) if row else None
+
+
+def insert_key(tx: Tx, user_id: UserId, key: str, used: UsedKey) -> None:
+    tx.execute(insert(idempotency_keys).values(asdict(used) | {"user_id": user_id, "key": key}))

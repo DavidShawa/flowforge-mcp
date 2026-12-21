@@ -21,14 +21,17 @@ flowchart LR
 
     subgraph process["src/flowforge"]
         http["http.py<br/>one port for everything"]
+        server["server.py<br/>puts the MCP server together"]
+        tools["tools.py<br/>the 19 tools, all that an agent reads"]
+        calls["calls.py<br/>role, transaction, audit row, envelope"]
         identity["identity.py<br/>bearer token to user"]
-        server["server.py<br/>tools, result envelope, audit row"]
-        policy["policy.py<br/>role of each tool"]
         confirm["confirm.py<br/>preview, fingerprint, token"]
-        usecases["usecases.py<br/>one function per tool"]
-        core["core/<br/>validation and engine, pure functions"]
+        usecases["usecases/<br/>one function per tool"]
+        policy["policy.py<br/>roles of each tool"]
         web["web/<br/>live page and REST, read-only"]
-        store["store.py<br/>tables and transactions"]
+        views["views.py<br/>shapes that tools and the page share"]
+        store["store/<br/>tables, transactions, who sees what"]
+        core["core/<br/>validation and engine, pure functions"]
     end
 
     db[("SQLite file")]
@@ -39,19 +42,22 @@ flowchart LR
     browser -->|flowforge watch| web
     http --> server
     http --> web
-    server --> identity
-    server --> policy
-    server --> confirm
-    server --> usecases
+    server --> tools
+    tools --> calls
+    calls --> confirm
+    calls --> identity
     confirm --> usecases
-    usecases --> core
-    usecases --> store
-    web --> core
-    web --> store
+    usecases --> policy
+    usecases --> views
+    web --> views
+    views --> store
+    identity --> store
+    policy --> core
+    store --> core
     store --> db
 ```
 
-`core/` imports neither the database nor MCP, and a test enforces that. The engine that runs a request also drives the validator and the dry run, so all three agree on what a process does. [ARCHITECTURE.md](ARCHITECTURE.md) and [PRD.md](PRD.md) explain the design. Both are in Chinese.
+An arrow inside the box is an import. Where a longer path already leads to a module, the direct arrow is left out. `core/` imports neither the database nor MCP, and `web/` does not import the use cases. A test lists every import between these modules and fails when the code differs. The engine that runs a request also drives the validator and the dry run, so all three agree on what a process does. [ARCHITECTURE.md](ARCHITECTURE.md) and [PRD.md](PRD.md) explain the design. Both are in Chinese.
 
 ## Quick start with stdio
 

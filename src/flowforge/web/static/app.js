@@ -406,7 +406,7 @@ function drawRequest(request, process, version) {
     completed: () => h("span", { class: "chip" }, icon("check"), t.completed),
   }[request.status]();
   const round = request.round > 1 ? h("span", { class: "chip" }, t.round(request.round)) : null;
-  const rejected = request.tasks.find((task) => task.id === request.returned_by);
+  const rejected = request.tasks.find((task) => task.task_id === request.returned_by);
   render(
     $("heading"),
     h("h1", {}, request.id, h("span", { class: "chips" }, chips, round)),
@@ -602,7 +602,7 @@ function drawNotice() {
 function refusalOn(request) {
   const entry = latestCall((one) => one.request_id === request.id);
   if (!refused(entry)) return null;
-  const nodeId = request.tasks.find((task) => task.id === entry.task_id)?.node_id;
+  const nodeId = request.tasks.find((task) => task.task_id === entry.task_id)?.node_id;
   return { nodeId, text: t.refusedHere(nameOf(entry.actor_id)) };
 }
 

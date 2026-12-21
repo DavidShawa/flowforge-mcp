@@ -1,15 +1,14 @@
 """What the store holds, as JSON for programs. Read-only, and as open as the page itself."""
 
-from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from flowforge.core.engine import InstanceId
 from flowforge.core.errors import DomainError
+from flowforge.core.state import InstanceId
 from flowforge.store import Store, load_directory, search_audit
-from flowforge.usecases import MAX_AUDIT_ROWS, AuditRow
+from flowforge.views import MAX_AUDIT_ROWS, AuditRow, audit_row
 from flowforge.web.board import (
     ProcessBoard,
     RequestBoard,
@@ -74,6 +73,6 @@ def create_api(store: Store) -> APIRouter:
             entries, total = search_audit(
                 tx, limit, instance_id=None, actor=None, tool=None, outcome=None
             )
-        return AuditLog(rows=[AuditRow(**asdict(entry)) for entry in entries], total=total)
+        return AuditLog(rows=[audit_row(entry) for entry in entries], total=total)
 
     return api

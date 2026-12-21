@@ -46,6 +46,10 @@ class Directory:
     users: Mapping[UserId, User]
     departments: Mapping[DepartmentId, Department]
 
+    def principal(self, user_id: UserId) -> Principal:
+        user = self.users[user_id]
+        return Principal(user.id, user.roles, user.department_id)
+
     def manager_of(self, user_id: UserId) -> UserId:
         return self.departments[self.users[user_id].department_id].manager_id
 

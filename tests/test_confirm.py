@@ -13,9 +13,10 @@ from mcp import Client, types
 
 from flowforge import usecases
 from flowforge.__main__ import find_principal
+from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.examples import load_example
-from flowforge.server import App, build_server
+from flowforge.server import build_server
 from flowforge.store import AuditEntry, Store, list_audit
 
 pytestmark = pytest.mark.anyio

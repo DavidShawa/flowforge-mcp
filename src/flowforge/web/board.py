@@ -5,11 +5,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from flowforge.core.definition import (
+    Completion,
     Condition,
     FormField,
     Node,
@@ -18,9 +19,12 @@ from flowforge.core.definition import (
     Scalar,
     SendTask,
     UserTask,
+    VersionStatus,
 )
+from flowforge.core.describe import OPERATOR_SIGNS, literal
 from flowforge.core.directory import Directory
-from flowforge.core.engine import InstanceId, handovers_of, rejected_task
+from flowforge.core.engine import rejected_task
+from flowforge.core.state import InstanceId, InstanceStatus
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
@@ -29,6 +33,7 @@ from flowforge.store import (
     VersionRecord,
     load_directory,
     load_instance,
+    load_notifications,
     load_process,
     newest_audit,
     newest_instances,
@@ -36,14 +41,7 @@ from flowforge.store import (
     successes_on_instances,
     versions_of,
 )
-from flowforge.usecases import (
-    OPERATOR_SIGNS,
-    ReminderView,
-    TransferView,
-    literal,
-    reminders_of,
-    transfer_views,
-)
+from flowforge.views import ReminderView, TaskView, reminder_views, task_views
 from flowforge.web.layout import Place, layout
 
 MAX_REQUESTS = 100
@@ -69,7 +67,7 @@ class DiagramNode(BaseModel):
     type: str
     name: str
     assignee: RecipientRule | None  # who approves, or who is notified
-    completion: Literal["any", "all"] | None  # only for a step that is approved
+    completion: Completion | None  # only for a step that is approved
     place: Place
 
 
@@ -84,7 +82,7 @@ class DiagramFlow(BaseModel):
 
 class VersionBoard(BaseModel):
     version_no: int
-    status: Literal["draft", "published"]
+    status: VersionStatus
     nodes: list[DiagramNode]
     flows: list[DiagramFlow]
     form: list[FormField]
@@ -98,17 +96,10 @@ class ProcessBoard(BaseModel):
     versions: list[VersionBoard]
 
 
-class TaskBoard(BaseModel):
-    id: str
-    node_id: str
-    round: int
-    status: Literal["pending", "approved", "rejected", "cancelled"]
-    candidates: list[str]
-    acted_by: str | None
-    comment: str | None
-    cancelled_by: str | None  # the task whose rejection cancelled this one
-    transfers: list[TransferView]  # of this task itself, oldest first
-    inherited_transfers: list[TransferView]  # of the tasks it replaces, from earlier rounds
+class TaskBoard(TaskView):
+    """Without the name of the step, which the page takes from the version."""
+
+    node_name: str = Field(exclude=True)
 
 
 class RequestBoard(BaseModel):
@@ -116,7 +107,7 @@ class RequestBoard(BaseModel):
     process_key: str
     version_no: int
     applicant_id: str
-    status: Literal["running", "returned", "completed"]
+    status: InstanceStatus
     round: int
     returned_by: str | None  # the task that was rejected, while the request is returned
     form: dict[str, Scalar]
@@ -209,7 +200,6 @@ def _process(tx: Tx, key: str, directory: Directory) -> ProcessBoard:
 def _version(version: VersionRecord, directory: Directory) -> VersionBoard:
     drawn = _Drawing(version.definition.model_dump_json(), directory)
     nodes, flows = _draw(drawn)
-    # Being published is the proof that a definition is valid.
     issues = _issues(drawn) if version.status == "draft" else ()
     return VersionBoard(
         version_no=version.version_no,
@@ -302,28 +292,12 @@ def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> 
         returned_by=rejected_task(state).id if state.status == "returned" else None,
         form=dict(state.form),
         at=[token.node_id for token in state.tokens],
-        tasks=[
-            TaskBoard(
-                id=task.id,
-                node_id=task.node_id,
-                round=task.round,
-                status=task.status,
-                candidates=sorted(task.candidates),
-                acted_by=task.acted_by,
-                comment=task.comment,
-                cancelled_by=task.cancelled_by,
-                transfers=transfer_views(handovers_of(state, task).own),
-                inherited_transfers=transfer_views(handovers_of(state, task).inherited),
-            )
-            for task in state.tasks
-        ],
+        tasks=[TaskBoard(**dict(view)) for view in task_views(record)],
         taken=[flow for entry in history for flow in _route(entry)],
         notified={
-            event["node_id"]: event["recipients"]
-            for entry in history
-            for event in _events(entry, "Notified")
+            sent.node_id: sorted(sent.recipients) for sent in load_notifications(tx, state.id)
         },
-        reminders=reminders_of(tx, state.id),
+        reminders=reminder_views(tx, state.id),
     )
 
 

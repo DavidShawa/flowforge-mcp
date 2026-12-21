@@ -1,7 +1,8 @@
+"""How a request moves: pure functions from one state to the next, and what happened."""
+
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Literal, NewType
 
 from flowforge.core.definition import (
     Applicant,
@@ -22,179 +23,36 @@ from flowforge.core.definition import (
 from flowforge.core.directory import Directory, Role, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.form import holds, listed
+from flowforge.core.state import (
+    Approve,
+    Command,
+    Event,
+    FlowTaken,
+    Handover,
+    Handovers,
+    InstanceCompleted,
+    InstanceId,
+    InstanceResubmitted,
+    InstanceReturned,
+    InstanceState,
+    MoveEvent,
+    Notified,
+    Reject,
+    Resubmit,
+    Task,
+    TaskApproved,
+    TaskCancelled,
+    TaskCreated,
+    TaskId,
+    TaskRejected,
+    TaskTransferred,
+    Token,
+    TokenId,
+    TokensJoined,
+    Transfer,
+)
 from flowforge.core.text import is_blank
 
-InstanceId = NewType("InstanceId", str)
-TokenId = NewType("TokenId", str)
-TaskId = NewType("TaskId", str)
-
-
-@dataclass(frozen=True)
-class Token:
-    """A token rests only on a user task or on a parallel join, so it needs no status."""
-
-    id: TokenId  # unique within its instance
-    node_id: str
-    arrived_via: str | None  # flow id, read by joins
-
-
-@dataclass(frozen=True)
-class Handover:
-    """One transfer of a task. The comment is a note to the person who received it."""
-
-    from_user: UserId
-    to_user: UserId
-    comment: str | None = None
-
-
-@dataclass(frozen=True)
-class Task:
-    id: TaskId  # unique across instances
-    token_id: TokenId
-    node_id: str
-    round: int
-    candidates: frozenset[UserId]
-    status: Literal["pending", "approved", "rejected", "cancelled"]
-    acted_by: UserId | None = None
-    comment: str | None = None
-    cancelled_by: TaskId | None = None
-    # Oldest first, with those of the task it replaces. handovers_of() tells them apart.
-    handovers: tuple[Handover, ...] = ()
-
-
-@dataclass(frozen=True)
-class Handovers:
-    inherited: tuple[Handover, ...]  # made before the task existed, on the tasks it replaces
-    own: tuple[Handover, ...]
-
-
-@dataclass(frozen=True)
-class InstanceState:
-    id: InstanceId
-    applicant: UserId
-    form: Mapping[str, Scalar]
-    status: Literal["running", "returned", "completed"]
-    round: int
-    next_seq: int  # source of token and task ids, which keeps the engine pure
-    tokens: tuple[Token, ...]
-    tasks: tuple[Task, ...]
-
-
-@dataclass(frozen=True)
-class Approve:
-    task_id: TaskId
-    actor: UserId
-    comment: str | None = None
-
-
-@dataclass(frozen=True)
-class Reject:
-    task_id: TaskId
-    actor: UserId
-    comment: str  # never blank, because it tells the applicant what to fix
-
-
-@dataclass(frozen=True)
-class Resubmit:
-    actor: UserId
-    form: Mapping[str, Scalar]
-
-
-@dataclass(frozen=True)
-class Transfer:
-    task_id: TaskId
-    actor: UserId
-    receiver: UserId
-    comment: str | None = None
-
-
-Command = Approve | Reject | Resubmit | Transfer
-
-
-@dataclass(frozen=True)
-class FlowTaken:
-    flow_id: str
-    source: str
-    target: str
-
-
-@dataclass(frozen=True)
-class TokensJoined:
-    node_id: str
-
-
-@dataclass(frozen=True)
-class TaskCreated:
-    task_id: TaskId
-    node_id: str
-    candidates: frozenset[UserId]
-
-
-@dataclass(frozen=True)
-class TaskApproved:
-    task_id: TaskId
-    node_id: str
-    actor: UserId
-
-
-@dataclass(frozen=True)
-class TaskRejected:
-    task_id: TaskId
-    node_id: str
-    actor: UserId
-
-
-@dataclass(frozen=True)
-class TaskCancelled:
-    task_id: TaskId
-    node_id: str
-    cancelled_by: TaskId
-
-
-@dataclass(frozen=True)
-class TaskTransferred:
-    task_id: TaskId
-    node_id: str
-    actor: UserId
-    receiver: UserId
-
-
-@dataclass(frozen=True)
-class Notified:
-    node_id: str
-    recipients: frozenset[UserId]
-
-
-@dataclass(frozen=True)
-class InstanceReturned:
-    pass
-
-
-@dataclass(frozen=True)
-class InstanceResubmitted:
-    round: int
-    before: Mapping[str, Scalar]
-    after: Mapping[str, Scalar]
-
-
-@dataclass(frozen=True)
-class InstanceCompleted:
-    pass
-
-
-MoveEvent = FlowTaken | TokensJoined
-Event = (
-    MoveEvent
-    | TaskCreated
-    | TaskApproved
-    | TaskRejected
-    | TaskCancelled
-    | TaskTransferred
-    | Notified
-    | InstanceReturned
-    | InstanceResubmitted
-    | InstanceCompleted
-)
 Step = tuple[InstanceState, tuple[Event, ...]]
 
 
@@ -324,7 +182,7 @@ def apply(
 def _approve(
     defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Approve
 ) -> Step:
-    task = open_task(state, command.task_id, command.actor, "approve")
+    task = _open_task(state, command.task_id, command.actor, "approve")
     approved = replace(task, status="approved", acted_by=command.actor, comment=command.comment)
     tasks = tuple(approved if t.id == task.id else t for t in state.tasks)
     # Resubmitting replaces every rejected and cancelled task with a pending one. So in a running
@@ -338,7 +196,7 @@ def _approve(
 
 def _reject(state: InstanceState, command: Reject) -> Step:
     """The tokens stay where they are, so that the tasks can come back in the next round."""
-    rejected = open_task(state, command.task_id, command.actor, "reject")
+    rejected = _open_task(state, command.task_id, command.actor, "reject")
     if is_blank(command.comment):
         message = (
             "A rejection needs a comment that tells the applicant what to fix. Nothing was "
@@ -396,7 +254,7 @@ def _resubmit(state: InstanceState, command: Resubmit) -> Step:
 
 def _transfer(directory: Directory, state: InstanceState, command: Transfer) -> Step:
     """The receiver takes the place of the person who transfers. No token moves."""
-    task = open_task(state, command.task_id, command.actor, "transfer")
+    task = _open_task(state, command.task_id, command.actor, "transfer")
     _check_receiver(directory, state, task, command.receiver)
     transferred = replace(
         task,
@@ -504,13 +362,13 @@ def check_resubmission(state: InstanceState, actor: UserId) -> None:
     )
 
 
-def open_task(
-    state: InstanceState,
-    task_id: TaskId,
-    actor: UserId,
-    action: Literal["approve", "reject", "transfer", "comment on"],
-) -> Task:
-    """The task, if this person can act on it now."""
+def task_to_comment_on(state: InstanceState, task_id: TaskId, actor: UserId) -> Task:
+    """The task, if this person can decide on it now, and so may ask for help with a comment."""
+    return _open_task(state, task_id, actor, "comment on")
+
+
+def _open_task(state: InstanceState, task_id: TaskId, actor: UserId, action: str) -> Task:
+    """The task, if this person can act on it now. `action` is the verb for the error."""
     task = next((task for task in state.tasks if task.id == task_id), None)
     if task is None:
         raise DomainError(ErrorCode.NOT_FOUND, f"There is no task {task_id}.", {"task_id": task_id})

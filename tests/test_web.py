@@ -15,13 +15,13 @@ from typing import Any
 import pytest
 
 from flowforge import usecases, web
+from flowforge.calls import App, audit_entry
 from flowforge.core.definition import ProcessDefinition
-from flowforge.core.directory import Principal, UserId
-from flowforge.core.errors import ErrorCode
+from flowforge.core.directory import UserId
+from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.validation import IssueCode
 from flowforge.examples import load_example
 from flowforge.policy import POLICY
-from flowforge.server import App, _audit_entry
 from flowforge.store import Store, insert_audit, insert_process, load_directory
 from flowforge.web.board import Board, read_board
 from flowforge.web.layout import layout
@@ -37,11 +37,10 @@ def store(tmp_path: Path) -> Store:
 def call(store: Store, user_id: str, tool: str, **arguments: Any) -> Any:
     """What the server does for one call that needs no confirmation: the change and its row."""
     with store.write() as tx:
-        user = load_directory(tx).users[UserId(user_id)]
-        principal = Principal(user.id, user.roles, user.department_id)
+        principal = load_directory(tx).principal(UserId(user_id))
         now = App(store, principal).now()
         done = getattr(usecases, tool)(tx, principal, **arguments)
-        insert_audit(tx, _audit_entry(now, principal, tool, arguments, done))
+        insert_audit(tx, audit_entry(now, principal, tool, arguments, done))
     return done.data
 
 
@@ -109,7 +108,7 @@ def test_a_request_shows_its_route_and_who_was_told(store: Store) -> None:
     assert newest.route == ["to_check", "to_finance"]
     assert (newest.request_id, newest.comment) == ("REQ-0001", "For the lab")
 
-    call(store, "frank", "approve_request", task_id=shown.tasks[1].id)
+    call(store, "frank", "approve_request", task_id=shown.tasks[1].task_id)
     [shown] = board(store).requests
     assert (shown.status, shown.at) == ("completed", [])
     assert shown.notified == {"notify_office": ["olivia"]}
@@ -175,7 +174,7 @@ def test_a_rejected_request_shows_who_sent_it_back_and_why(store: Store) -> None
     decide(store, "frank", "reject_request", comment="Rent one instead")
     [request] = board(store).requests
     assert (request.status, request.round, request.at) == ("returned", 1, ["finance_review"])
-    [rejected] = [task for task in request.tasks if task.id == request.returned_by]
+    [rejected] = [task for task in request.tasks if task.task_id == request.returned_by]
     assert (rejected.node_id, rejected.status) == ("finance_review", "rejected")
     assert (rejected.acted_by, rejected.comment) == ("frank", "Rent one instead")
     newest = board(store).activity[0]
@@ -386,12 +385,11 @@ def test_a_draft_with_repeated_ids_and_loose_ends_is_drawn(store: Store) -> None
 
 def test_a_refused_approval_belongs_to_its_request(store: Store) -> None:
     with store.write() as tx:
-        user = load_directory(tx).users[UserId("ines")]
-        principal = Principal(user.id, user.roles, user.department_id)
-        refusal = usecases.DomainError(ErrorCode.NOT_ASSIGNEE, "No.")
+        principal = load_directory(tx).principal(UserId("ines"))
+        refusal = DomainError(ErrorCode.NOT_ASSIGNEE, "No.")
         arguments = {"task_id": "REQ-0007-T3"}
         now = App(store, principal).now()
-        insert_audit(tx, _audit_entry(now, principal, "approve_request", arguments, refusal))
+        insert_audit(tx, audit_entry(now, principal, "approve_request", arguments, refusal))
     [entry] = board(store).activity
     assert (entry.request_id, entry.task_id, entry.outcome, entry.error_code) == (
         "REQ-0007",

@@ -1,0 +1,149 @@
+"""The SQLite file: its transactions, and the seed data that every new file gets."""
+
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+from sqlalchemy import URL, Connection, ExceptionContext, create_engine, event, insert, select
+from sqlalchemy.orm import Session
+
+from flowforge.core.directory import Department, Directory, Role, User
+from flowforge.seed import DEPARTMENTS, USERS
+from flowforge.store.schema import departments, metadata, users
+
+Tx = Session
+BUSY_TIMEOUT_SECONDS = 5.0
+
+
+class StoreBusy(Exception):
+    """Another process held the lock for longer than the busy timeout. Nothing was changed."""
+
+
+class Store:
+    """Owns the SQLite file. All datetimes in and out are timezone-aware UTC."""
+
+    def __init__(self, path: Path, busy_timeout: float = BUSY_TIMEOUT_SECONDS) -> None:
+        self._path = path
+        self._busy_timeout = busy_timeout
+        self._engine = create_engine(
+            URL.create("sqlite", database=str(path)),
+            # isolation_level None stops the driver from issuing its own BEGIN.
+            connect_args={"timeout": busy_timeout, "isolation_level": None},
+        )
+        event.listen(self._engine, "connect", _enforce_foreign_keys)
+        event.listen(self._engine, "begin", _begin)
+        event.listen(self._engine, "handle_error", _raise_when_busy)
+        self._writer = self._engine.execution_options(begin="BEGIN IMMEDIATE")
+
+    def initialize(self) -> None:
+        """Create tables and seed data in one transaction. Safe to run from five processes."""
+        self._prepare_file()
+        with self._writer.begin() as conn:
+            _create(conn)
+
+    def reset(self) -> None:
+        """Drop everything and initialize again, without deleting the file other processes hold."""
+        self._prepare_file()
+        with self._writer.begin() as conn:
+            metadata.drop_all(conn)
+            _create(conn)
+
+    @contextmanager
+    def write(self) -> Iterator[Tx]:
+        """BEGIN IMMEDIATE. Commits on normal exit, rolls back when the block raises."""
+        with Session(self._writer) as tx, tx.begin():
+            tx.connection()  # a session begins lazily, and the lock is needed from the start
+            yield tx
+
+    @contextmanager
+    def preview(self) -> Iterator[Tx]:
+        """BEGIN IMMEDIATE. Always rolls back."""
+        with Session(self._writer) as tx:
+            tx.connection()
+            yield tx
+
+    @contextmanager
+    def read(self) -> Iterator[Tx]:
+        with Session(self._engine) as tx:
+            yield tx
+
+    @contextmanager
+    def watch(self) -> Iterator[Callable[[], bool]]:
+        """Yields a function that says whether anyone has committed since its last call.
+
+        The first call says yes.
+        """
+        # The counter is relative to one connection, so this one is kept and used for nothing else.
+        seen: int | None = None
+        with closing(sqlite3.connect(self._path, check_same_thread=False)) as conn:
+
+            def changed() -> bool:
+                nonlocal seen
+                now: int = conn.execute("PRAGMA data_version").fetchone()[0]
+                before, seen = seen, now
+                return now != before
+
+            yield changed
+
+    def _prepare_file(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self._busy_timeout
+        with closing(self._engine.raw_connection()) as conn:
+            while True:
+                try:
+                    conn.cursor().execute("PRAGMA journal_mode=WAL").fetchall()
+                    return
+                except sqlite3.OperationalError as error:
+                    # SQLite can skip the busy timeout when two connections switch to WAL at once.
+                    if not _is_busy(error):
+                        raise
+                    if time.monotonic() > deadline:
+                        raise StoreBusy from error
+                    time.sleep(0.01)
+
+
+def _is_busy(error: BaseException | None) -> bool:
+    # Errors that the driver raises itself have no code. The low byte is the primary code.
+    code: int = getattr(error, "sqlite_errorcode", 0)
+    return code & 0xFF == sqlite3.SQLITE_BUSY
+
+
+def _raise_when_busy(context: ExceptionContext) -> None:
+    if _is_busy(context.original_exception):
+        raise StoreBusy from context.original_exception
+
+
+def _enforce_foreign_keys(connection: sqlite3.Connection, _record: object) -> None:
+    connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _begin(conn: Connection) -> None:
+    conn.exec_driver_sql(conn.get_execution_options().get("begin", "BEGIN"))
+
+
+def _create(conn: Connection) -> None:
+    metadata.create_all(conn)
+    existing = set(conn.scalars(select(departments.c.id)))
+    for department in DEPARTMENTS:
+        if department.id not in existing:
+            conn.execute(insert(departments).values(asdict(department)))
+    existing = set(conn.scalars(select(users.c.id)))
+    for user in USERS:
+        if user.id not in existing:
+            conn.execute(insert(users).values(asdict(user) | {"roles": sorted(user.roles)}))
+
+
+def load_directory(tx: Tx) -> Directory:
+    return Directory(
+        users={
+            row.id: User(row.id, row.name, row.department_id, frozenset(map(Role, row.roles)))
+            for row in tx.execute(select(users))
+        },
+        departments={
+            row.id: Department(row.id, row.name, row.manager_id)
+            for row in tx.execute(select(departments))
+        },
+    )

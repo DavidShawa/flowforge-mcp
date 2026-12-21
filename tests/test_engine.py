@@ -7,7 +7,9 @@ import pytest
 
 from flowforge.core.definition import ProcessDefinition, ValidatedDefinition
 from flowforge.core.directory import Department, DepartmentId, Directory, Role, User, UserId
-from flowforge.core.engine import (
+from flowforge.core.engine import Step, apply, start
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.state import (
     Approve,
     Event,
     FlowTaken,
@@ -20,7 +22,6 @@ from flowforge.core.engine import (
     Notified,
     Reject,
     Resubmit,
-    Step,
     TaskApproved,
     TaskCancelled,
     TaskCreated,
@@ -29,10 +30,7 @@ from flowforge.core.engine import (
     TaskTransferred,
     TokensJoined,
     Transfer,
-    apply,
-    start,
 )
-from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
 
 ALICE, MARK, OLIVIA = UserId("alice"), UserId("mark"), UserId("olivia")

@@ -10,6 +10,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from flowforge.core.describe import literal
 from flowforge.core.directory import Directory, Principal, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.store import (
@@ -20,15 +21,10 @@ from flowforge.store import (
     load_directory,
     mark_confirmation_used,
 )
-from flowforge.usecases import (
-    ApprovalView,
-    Done,
-    InstanceView,
-    PublishView,
-    RejectionView,
-    TaskView,
-    literal,
-)
+from flowforge.usecases import Done
+from flowforge.usecases.authoring import PublishView
+from flowforge.usecases.deciding import ApprovalView, RejectionView
+from flowforge.views import InstanceView, TaskView
 
 TOKEN_LIFETIME = timedelta(minutes=10)
 REFERENCE_LENGTH = 12

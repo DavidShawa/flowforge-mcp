@@ -16,7 +16,8 @@ from flowforge.core.definition import (
     parse_definition,
 )
 from flowforge.core.directory import Department, DepartmentId, Directory, Role, User, UserId
-from flowforge.core.engine import Token, TokenId, advance
+from flowforge.core.engine import advance
+from flowforge.core.state import Token, TokenId
 from flowforge.core.validation import IssueCode, validate
 from flowforge.examples import load_example
 

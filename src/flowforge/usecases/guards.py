@@ -1,0 +1,93 @@
+"""Checks that several use cases share: who may see what, and which arguments make sense."""
+
+from collections.abc import Iterable
+
+from flowforge.core.definition import ValidatedDefinition
+from flowforge.core.directory import Directory, Principal, Role, UserId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.state import InstanceId, TaskId
+from flowforge.core.validation import validate
+from flowforge.store import (
+    InstanceRecord,
+    ProcessRecord,
+    Tx,
+    VersionRecord,
+    instance_of_task,
+    is_visible,
+    load_instance,
+    load_process,
+    no_instance,
+    no_task,
+    process_names,
+)
+
+
+def viewer_of(principal: Principal) -> UserId | None:
+    """Whose requests to look at. None for an admin, who sees every request."""
+    return None if Role.ADMIN in principal.roles else principal.user_id
+
+
+def visible_instance(tx: Tx, principal: Principal, instance_id: str) -> InstanceRecord:
+    """NOT_FOUND for anyone who may not see it, so ids cannot be probed."""
+    if not is_visible(tx, InstanceId(instance_id), viewer_of(principal)):
+        raise no_instance(instance_id)
+    return load_instance(tx, InstanceId(instance_id))
+
+
+def instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceRecord:
+    """Like visible_instance. The numbers of tasks can be guessed as easily."""
+    instance_id = instance_of_task(tx, task_id)
+    if not is_visible(tx, instance_id, viewer_of(principal)):
+        raise no_task(task_id)
+    return load_instance(tx, instance_id)
+
+
+def visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
+    """NOT_FOUND lists what the caller can see. For anyone but an admin, a process that has only a
+    draft is not in that list, so it cannot be told from one that does not exist."""
+    known = process_names(tx, unpublished=Role.ADMIN in principal.roles)
+    if key not in known:
+        hint = f"The known keys are: {', '.join(known)}." if known else "None is published yet."
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"No process with key '{key}'. {hint}",
+            {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
+        )
+    return load_process(tx, key)
+
+
+def nothing_published(key: str) -> DomainError:
+    return DomainError(
+        ErrorCode.INVALID_STATE,
+        f"Process '{key}' has no published version. Publish its draft with publish_process first.",
+    )
+
+
+def check_draft(draft: VersionRecord, directory: Directory) -> ValidatedDefinition:
+    """The draft, ready to run or to publish. VALIDATION_FAILED carries `details.issues`."""
+    result = validate(draft.definition, directory)
+    if isinstance(result, ValidatedDefinition):
+        return result
+    raise DomainError(
+        ErrorCode.VALIDATION_FAILED,
+        f"The draft of '{draft.process_key}' has {len(result)} issue(s) to fix first.",
+        {"issues": [issue.model_dump(mode="json") for issue in result]},
+    )
+
+
+def check_choice(argument: str, value: str | None, allowed: Iterable[str]) -> None:
+    """Checked here and not by the SDK, whose refusal has neither an envelope nor an audit row."""
+    if value is not None and value not in allowed:
+        raise invalid_argument(
+            argument, f"{argument} cannot be '{value}'. Use one of these: {', '.join(allowed)}."
+        )
+
+
+def check_limit(limit: int, most: int) -> None:
+    if not 1 <= limit <= most:
+        raise invalid_argument("limit", f"limit has to be from 1 to {most}, and {limit} is not.")
+
+
+def invalid_argument(argument: str, message: str, **details: str) -> DomainError:
+    issues = [{"path": argument, "message": message}]
+    return DomainError(ErrorCode.INVALID_INPUT, message, {"issues": issues} | details)

@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v11（2026-12-21，第二阶段的功能都已写好，Docker 和 Claude Code 连 HTTP 都手动测过一次）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
+版本：v12（2026-12-21，模块重新拆分过，行为没有变。第二阶段的功能都已写好，Docker 和 Claude Code 连 HTTP 都手动测过一次）。范围是现有代码的类型、函数签名和模块边界。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -23,12 +23,12 @@
 
 ```mermaid
 flowchart LR
-	C[Claude Code] -->|tools/call| S[server.py]
+	C[Claude Code] -->|tools/call| S[tools.py]
 	S --> I[解析身份<br/>Principal]
 	I --> P[查角色表]
 	P --> R[预演<br/>事务回滚]
 	R --> Q{已确认?}
-	Q -->|是，或工具不需要确认| U[usecases.py<br/>一个写事务]
+	Q -->|是，或工具不需要确认| U[usecases/<br/>一个写事务]
 	Q -->|否| E[返回错误信封]
 	U --> K[core<br/>纯函数]
 	U --> D[(SQLite)]
@@ -63,25 +63,45 @@ src/flowforge/
 	core/                纯函数。不 import sqlalchemy，不 import mcp
 		definition.py    流程定义的 Pydantic 模型、parse_definition()、ValidatedDefinition
 		validation.py    validate()、Issue
+		describe.py      把定义写成人能读的文字：每个字段一行，每条连线一行
 		form.py          parse_form()、条件求值
-		engine.py        InstanceState、Command、Event、start()、apply()、advance()
+		state.py         一笔单的状态、命令和事件，只有类型
+		engine.py        start()、apply()、advance()：从一个状态到下一个状态
 		directory.py     Principal、Directory
 		text.py          哪些字符看得见，一段文字算不算空白
 		errors.py        ErrorCode、DomainError
 	examples/            三份示例定义（JSON）
-	usecases.py          每个工具一个函数
-	store.py             表、事务、状态读写、种子数据
-	confirm.py           预演、指纹、令牌、摘要
+	seed.py              种子数据：部门和用户
 	policy.py            角色表
-	server.py            MCPServer、工具注册、信封、审计
-	identity.py          Bearer token 对应哪个用户
-	http.py              一个进程、一个端口：MCP、REST 和页面
+	store/               数据库。别的模块只从 flowforge.store 导入
+		schema.py        全部的表
+		database.py      Store：事务、建表、写入种子数据，以及 load_directory()
+		processes.py     流程和版本，published_definition()
+		instances.py     单据的读写，还有通知、催办、幂等键
+		visibility.py    谁能看哪些单据，以及用到这条规则的查询
+		audit.py         审计记录
+		confirmations.py 确认令牌
+	views.py             单据、任务和审计行的返回形状。工具和页面共用
+	usecases/            每个工具一个函数
+		authoring.py     建草稿、改草稿、校验、发布、派生新草稿，读流程和定义的 schema
+		starting.py      发起，以及重试发起
+		simulating.py    干跑
+		deciding.py      待办、批准、驳回、转交、催办、重新提交、意见素材
+		reading.py       看单据、检索、查审计
+		guards.py        几个用例共用的检查：能不能看、草稿合不合格、参数对不对
+		done.py          Done：结果，加上审计要记的内容
+	confirm.py           预演、指纹、令牌、摘要
+	identity.py          Bearer token 对应哪个用户，读 FLOWFORGE_TOKENS
+	calls.py             一次调用外面的全部步骤：身份、角色、确认、事务、审计、信封
+	tools.py             agent 读到的全部文字：server 说明、19 个工具、参数说明
+	server.py            build_server()：把工具和身份装成 MCPServer
 	web/                 实时页面和 REST，只读
 		__init__.py      FastAPI 应用、事件流、启动
 		api.py           REST 接口
 		board.py         一次事务读出页面要的全部内容
 		layout.py        流程图布局，纯函数
 		static/          页面本身，没有构建步骤；words.js 放两种语言的全部文字
+	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | watch | reset
 tests/
 README.md                英文说明
@@ -91,7 +111,17 @@ docs/demo.md             手动演示步骤，有测试照着跑
 Dockerfile、docker-compose.yml
 ```
 
-依赖只有一个方向：`http` 把 `server` 和 `web` 装进一个进程，`server` 调 `usecases`，`usecases` 调 `core` 和 `store`。`web` 从 `store` 读数据，不写。`core` 不依赖外面的任何模块。有一条测试扫描 `core/` 的 import 来守住这条规则。
+依赖只有一个方向，上面的表从下层写到上层：
+
+- `core` 不依赖外面的任何模块。
+- `store` 依赖 `core`。`views` 依赖这两个。
+- `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
+- `confirm`、`calls`、`tools`、`server` 一层叠一层。`http` 把 `server` 和 `web` 装进一个进程。
+- 只有 `identity`、`calls`、`tools`、`server` 和 `http` 用到 MCP SDK。
+
+`calls.py` 和 `server.py` 要分开。工具要用 `calls` 里的函数，`build_server()` 又要用工具，放在一个文件里就成了循环导入。
+
+`tests/test_core_boundary.py` 守住这些规则。它列出每个模块能导入哪些模块，代码里多一个或少一个，测试都会失败。
 
 ## 5. 核心类型
 
@@ -169,7 +199,7 @@ def parse_definition(raw: Mapping) -> ProcessDefinition      # 结构不对时�
 def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]
 ```
 
-`ValidatedDefinition` 放在 `definition.py`，因为 `engine` 和 `validation` 都要用它，而 `validation` 又要调 `engine.advance()`。它是冻结的包装，带好按节点索引的出入连线。引擎只接受这个类型，所以引擎内部不再检查定义是否合法。它有两个来源：`validate()` 的返回值，以及 `store` 读取已发布版本时的重建。已发布这件事本身就是校验通过的证明。
+`ValidatedDefinition` 放在 `definition.py`，因为 `engine` 和 `validation` 都要用它，而 `validation` 又要调 `engine.advance()`。它是冻结的包装，带好按节点索引的出入连线。引擎只接受这个类型，所以引擎内部不再检查定义是否合法。它只有两个来源：`validate()` 的返回值，以及 `store.published_definition()`。后者只接受已发布的版本：发布时校验过，之后不会再变，所以已发布就是证明。干跑草稿用的是校验返回的那个值。有一条测试检查别处没有自己构造它。
 
 | 规则 | 错误码 |
 | --- | --- |
@@ -194,6 +224,8 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
 **已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并报错。`tests/test_validation.py` 里有一个构造出来的例子（实测）。演示用的两条流程不受影响。
 
 ### 5.3 引擎状态
+
+这些类型在 `state.py` 里，下一节的命令和事件也在。处理它们的函数在 `engine.py` 里。
 
 ```python
 @dataclass(frozen=True)
@@ -385,7 +417,7 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 - 查审计：给了单据编号，看得到这笔单的人就能查它的记录。没给编号就是查全部，只有管理员可以。
 - 干跑草稿只有管理员可以。干跑已发布的版本谁都可以。
 - 只有申请人能重新提交，别人得到 `PERMISSION_DENIED`。看不到这笔单的人得到 `NOT_FOUND`。这项检查在校验表单之前，免得让人去改一张他交不了的表单。
-- 一笔单的可见范围是申请人、现在有任务或有过任务的人（把任务转交出去的人也算）、管理员。按单据编号或任务编号调用的工具，以及 `search_requests`，用的是同一条规则，写在 `store._visible_to()` 里。返回里的 `notifications` 列出已经通知了谁。
+- 一笔单的可见范围是申请人、现在有任务或有过任务的人（把任务转交出去的人也算）、管理员。按单据编号或任务编号调用的工具，以及 `search_requests`，用的是同一条规则，写在 `store/visibility.py` 的 `_visible_to()` 里。返回里的 `notifications` 列出已经通知了谁。
 
 `get_instance` 的返回里，和驳回、会签、转交、催办有关的字段：
 
@@ -413,7 +445,7 @@ class ToolResult(BaseModel, Generic[T]):
 	error: ErrorInfo | None = None
 ```
 
-内核和用例只抛 `DomainError(code, message, details)`。`server.py` 里的一个包装函数把它转成信封。工具函数自己不写 `try`。
+内核和用例只抛 `DomainError(code, message, details)`。`calls.py` 里的包装函数 `run()` 把它转成信封。工具函数自己不写 `try`。
 
 | 错误码 | 含义 |
 | --- | --- |
@@ -430,7 +462,7 @@ class ToolResult(BaseModel, Generic[T]):
 | `BUSY` | 等数据库锁超时，没有改动，稍后重试 |
 | `INTERNAL_ERROR` | server 意外出错，没有改动。细节只写进 stderr 日志 |
 
-最后两个只存在于 `server.py`，不是领域错误。`NOT_FOUND` 查的是流程时，`details.known_processes` 列出调用者能看到的流程。
+最后两个只存在于 `calls.py`，不是领域错误。`NOT_FOUND` 查的是流程时，`details.known_processes` 列出调用者能看到的流程。
 
 `create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第二个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
 
@@ -503,7 +535,7 @@ README 写明了这两点。
 
 ### 6.5 审计
 
-每次工具调用写一行，由 `server.py` 的包装函数统一写。用例不直接写审计。
+每次工具调用写一行，由 `calls.py` 的 `run()` 统一写。用例不直接写审计。
 
 | 字段 | 内容 |
 | --- | --- |
@@ -556,7 +588,7 @@ README 写明了这两点。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，演示前用。
 
-`store` 对外是一组函数，有三十多个，读写库的都以事务 `tx` 为第一个参数。流程、单据、催办、幂等键、令牌和审计各有几个。给引擎准备输入、保存输出的是这四个：
+`store` 是一个包，每个文件管一类数据，见第 4 节。对外的函数有三十多个，都从 `flowforge.store` 导入，读写库的都以事务 `tx` 为第一个参数。给引擎准备输入、保存输出的是这四个：
 
 ```python
 def load_directory(tx: Tx) -> Directory
@@ -595,7 +627,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `/api/audit?limit=50` | 最新的审计记录，`limit` 是 1 到 200 | 不要 |
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
-- **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
+- **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
 - **为什么页面和 REST 不要 token**：它们不分身份，显示全部数据，所以默认只给本机看。
 - **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp` 和 `/health`，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
 - **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。
@@ -611,7 +643,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | --- | --- | --- |
 | `core` | 直接构造值，断言返回值 | 无数据库，无 SDK |
 | `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
-| `server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
+| `calls`、`tools`、`server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
 | `http` 和 `web` | 起一个真的进程，用 SDK 的 HTTP 客户端和普通 HTTP 请求去连 | 空闲端口 |
 
 确认机制测两组：
@@ -627,8 +659,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 1. 脚手架、`definition.py`、`validation.py`。检查：校验器每条规则各有通过和失败的测试。
 2. `engine.py`。检查：采购流程 3000 与 8000 走不同路径，设备流程两个分支都批准后才汇合。
-3. `store.py` 和 `usecases.py`，不含确认。检查：用临时库从建草稿跑到批准；改阈值发新版本后，旧单据仍按旧版本流转。
-4. `server.py`：身份、角色表、信封、审计。检查：进程内客户端列出全部工具；员工调 `create_process` 得到 `PERMISSION_DENIED`，审计里有这一行。
+3. `store` 和 `usecases`，不含确认。检查：用临时库从建草稿跑到批准；改阈值发新版本后，旧单据仍按旧版本流转。
+4. 边界层：身份、角色表、信封、审计。检查：进程内客户端列出全部工具；员工调 `create_process` 得到 `PERMISSION_DENIED`，审计里有这一行。
 5. `confirm.py`。检查：第 8 节的十个用例。
 6. `.mcp.json` 和 `docs/demo.md`。检查：在一个 MCP 客户端里按文档手动跑通。演示用 Claude Code，server 里没有针对它的代码。
 

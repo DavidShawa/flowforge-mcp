@@ -1,0 +1,206 @@
+"""The tables. Every datetime goes in and comes out as timezone-aware UTC."""
+
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    Dialect,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    TypeDecorator,
+    UniqueConstraint,
+)
+
+
+class UtcDateTime(TypeDecorator[datetime]):
+    """SQLite drops the offset, so everything is converted to UTC on the way in."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.utcoffset() is None:
+            raise ValueError(f"naive datetime: {value!r}")
+        return value.astimezone(UTC)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _deferred_fk(target: str, name: str) -> ForeignKey:
+    """For references that form a cycle: checked at commit, and ignored when ordering tables."""
+    return ForeignKey(target, name=name, use_alter=True, deferrable=True, initially="DEFERRED")
+
+
+metadata = MetaData()
+
+departments = Table(
+    "departments",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String, nullable=False),
+    Column("manager_id", _deferred_fk("users.id", "fk_department_manager"), nullable=False),
+)
+
+users = Table(
+    "users",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("name", String, nullable=False),
+    Column("department_id", ForeignKey("departments.id"), nullable=False),
+    Column("roles", JSON, nullable=False),
+)
+
+processes = Table(
+    "processes",
+    metadata,
+    Column("key", String, primary_key=True),
+    Column("name", String, nullable=False),
+    Column("current_version_id", _deferred_fk("process_versions.id", "fk_process_current_version")),
+)
+
+process_versions = Table(
+    "process_versions",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("process_key", ForeignKey("processes.key"), nullable=False),
+    Column("version_no", Integer, nullable=False),
+    Column("status", String, nullable=False),
+    Column("definition", JSON, nullable=False),
+    UniqueConstraint("process_key", "version_no"),
+)
+
+is_draft = process_versions.c.status == "draft"
+
+Index(
+    "one_draft_per_process",
+    process_versions.c.process_key,
+    unique=True,
+    sqlite_where=is_draft,
+    postgresql_where=is_draft,
+)
+
+instances = Table(
+    "instances",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("version_id", ForeignKey("process_versions.id"), nullable=False),
+    Column("applicant_id", ForeignKey("users.id"), nullable=False),
+    Column("status", String, nullable=False),
+    Column("form", JSON, nullable=False),
+    Column("round", Integer, nullable=False),
+    Column("next_seq", Integer, nullable=False),
+)
+
+tokens = Table(
+    "tokens",
+    metadata,
+    Column("instance_id", ForeignKey("instances.id"), primary_key=True),
+    Column("id", String, primary_key=True),
+    Column("position", Integer, nullable=False),
+    Column("node_id", String, nullable=False),
+    Column("arrived_via", String),
+)
+
+tasks = Table(
+    "tasks",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
+    Column("position", Integer, nullable=False),
+    # Not a foreign key: a task outlives its token.
+    Column("token_id", String, nullable=False),
+    Column("node_id", String, nullable=False),
+    Column("round", Integer, nullable=False),
+    Column("status", String, nullable=False),
+    Column("acted_by", ForeignKey("users.id")),
+    Column("comment", String),
+    Column("cancelled_by", _deferred_fk("tasks.id", "fk_task_cancelled_by")),
+)
+
+task_candidates = Table(
+    "task_candidates",
+    metadata,
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True),
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+)
+
+task_handovers = Table(
+    "task_handovers",
+    metadata,
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True),
+    Column("position", Integer, primary_key=True),
+    Column("from_user", ForeignKey("users.id"), nullable=False),
+    Column("to_user", ForeignKey("users.id"), nullable=False),
+    Column("comment", String),
+)
+
+notifications = Table(
+    "notifications",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
+    Column("node_id", String, nullable=False),
+    Column("recipient_id", ForeignKey("users.id"), nullable=False),
+)
+
+reminders = Table(
+    "reminders",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
+    Column("at", UtcDateTime, nullable=False),
+)
+
+reminder_recipients = Table(
+    "reminder_recipients",
+    metadata,
+    Column("reminder_id", ForeignKey("reminders.id"), primary_key=True),
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True),
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+)
+
+idempotency_keys = Table(
+    "idempotency_keys",
+    metadata,
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+    Column("key", String, primary_key=True),
+    Column("process_key", ForeignKey("processes.key"), nullable=False),
+    # As first submitted. The form of the request changes when it is resubmitted.
+    Column("form", JSON, nullable=False),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
+)
+
+confirmation_tokens = Table(
+    "confirmation_tokens",
+    metadata,
+    Column("token_hash", String, primary_key=True),
+    Column("user_id", ForeignKey("users.id"), nullable=False),
+    Column("fingerprint", String, nullable=False),
+    Column("expires_at", UtcDateTime, nullable=False),
+    Column("used_at", UtcDateTime),
+)
+
+audit_log = Table(
+    "audit_log",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("at", UtcDateTime, nullable=False),
+    Column("actor_id", ForeignKey("users.id"), nullable=False),
+    Column("tool", String, nullable=False),
+    Column("target_type", String),
+    Column("target_id", String),
+    Column("outcome", String, nullable=False),
+    Column("error_code", String),
+    Column("detail", JSON(none_as_null=True)),
+)

@@ -29,6 +29,9 @@ MAX_REPORTED = 100
 
 SUBMITTED = "submitted"  # validation context of a definition that is not stored yet
 
+VersionStatus = Literal["draft", "published"]
+Completion = Literal["any", "all"]
+
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr
 Text = Annotated[str, Field(max_length=MAX_TEXT_LENGTH)]
 Operand = (
@@ -159,7 +162,7 @@ class UserTask(Model):
     id: Text
     name: Text
     assignee: AssigneeRule
-    completion: Literal["any", "all"] = Field(
+    completion: Completion = Field(
         default="any",
         description="How many of the people named by the assignee have to approve. 'any': one of "
         "them is enough. 'all': every one of them has to.",
@@ -231,8 +234,8 @@ class ProcessDefinition(Model):
 class ValidatedDefinition:
     """A definition the engine may run without re-checking it.
 
-    Built only by `validation.validate()` and from published versions, where being published is
-    the proof.
+    Only two functions build one: `validation.validate()`, and `store.published_definition()` for
+    a version that passed when it was published.
     """
 
     definition: ProcessDefinition

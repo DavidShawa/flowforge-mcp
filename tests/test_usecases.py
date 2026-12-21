@@ -13,7 +13,6 @@ from flowforge.examples import load_example
 from flowforge.store import Store, Tx, load_directory
 from flowforge.usecases import (
     Done,
-    InstanceView,
     approve_request,
     create_draft_from_published,
     create_process,
@@ -28,6 +27,7 @@ from flowforge.usecases import (
     update_process_draft,
     validate_process,
 )
+from flowforge.views import InstanceView
 
 UseCase = Callable[..., Done[Any]]
 
@@ -45,8 +45,7 @@ def store(path: Path) -> Store:
 
 
 def principal(tx: Tx, user_id: str) -> Principal:
-    user = load_directory(tx).users[UserId(user_id)]
-    return Principal(user.id, user.roles, user.department_id)
+    return load_directory(tx).principal(UserId(user_id))
 
 
 def done(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Done[Any]:

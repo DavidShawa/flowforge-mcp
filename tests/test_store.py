@@ -14,7 +14,9 @@ from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
 from flowforge.core.definition import ProcessDefinition, Scalar, ValidatedDefinition
 from flowforge.core.directory import Role, UserId
-from flowforge.core.engine import (
+from flowforge.core.engine import apply, start
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.state import (
     Handover,
     InstanceId,
     InstanceState,
@@ -26,10 +28,7 @@ from flowforge.core.engine import (
     Token,
     TokenId,
     Transfer,
-    apply,
-    start,
 )
-from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
 from flowforge.store import (
     AuditEntry,

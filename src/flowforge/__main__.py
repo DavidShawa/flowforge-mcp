@@ -5,12 +5,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from flowforge.calls import App
 from flowforge.core.directory import Principal, UserId
-from flowforge.identity import BearerTokens
-from flowforge.server import App, build_server
+from flowforge.identity import read_tokens
+from flowforge.server import build_server
 from flowforge.store import Store, load_directory
 
-BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")  # what RFC 6750 allows in the header
 HOST_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -132,37 +132,13 @@ def read_confirm() -> bool:
     return confirm == "token"
 
 
-def read_tokens(store: Store) -> BearerTokens:
-    """Complaints name an entry by its number, because anything in it could be a secret."""
-    entries = os.environ.get("FLOWFORGE_TOKENS", "").strip()
-    if not entries:
-        sys.exit("flowforge: set FLOWFORGE_TOKENS to users and their tokens: alice=TOKEN,...")
-    with store.read() as tx:
-        users = load_directory(tx).users
-    principals: dict[str, Principal] = {}
-    for number, entry in enumerate(entries.split(","), 1):
-        user_id, _, token = entry.strip().partition("=")
-        where = f"flowforge: entry {number} of FLOWFORGE_TOKENS"
-        if not BEARER_TOKEN.fullmatch(token):
-            sys.exit(f"{where} is not a user id, '=' and a token of letters, digits and -._~+/")
-        user = users.get(UserId(user_id))
-        if user is None:
-            known = ", ".join(sorted(users))
-            sys.exit(f"{where} is for an unknown user. The users are: {known}.")
-        if token in principals:
-            sys.exit(f"{where} repeats an earlier token.")
-        principals[token] = Principal(user.id, user.roles, user.department_id)
-    return BearerTokens(principals)
-
-
 def find_principal(store: Store, user_id: UserId) -> Principal:
     with store.read() as tx:
-        users = load_directory(tx).users
-    user = users.get(user_id)
-    if user is None:
-        known = ", ".join(sorted(users))
+        directory = load_directory(tx)
+    if user_id not in directory.users:
+        known = ", ".join(sorted(directory.users))
         sys.exit(f"flowforge: FLOWFORGE_USER is '{user_id}', but the users are: {known}.")
-    return Principal(user.id, user.roles, user.department_id)
+    return directory.principal(user_id)
 
 
 if __name__ == "__main__":
