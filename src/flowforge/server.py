@@ -1,0 +1,349 @@
+"""The MCP boundary: tools, identity, the result envelope and the audit row of every call."""
+
+import logging
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from inspect import cleandoc
+from typing import Annotated, Any, Generic, Literal, TypeVar
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+
+from flowforge import usecases
+from flowforge.core.directory import Principal
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.policy import require_role
+from flowforge.store import AuditEntry, Store, insert_audit
+from flowforge.usecases import (
+    ApprovalView,
+    DefinitionSchemaView,
+    Done,
+    DraftView,
+    InstanceView,
+    PendingApprovals,
+    ProcessView,
+    PublishView,
+    ValidationReport,
+)
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class ErrorInfo(BaseModel):
+    code: ErrorCode | Literal["INTERNAL_ERROR"]
+    message: str
+    details: dict[str, Any] | None = None
+
+
+class ToolResult(BaseModel, Generic[T]):
+    """Every tool answers with this. `data` is set when `ok` is true, `error` when it is false."""
+
+    ok: bool
+    data: T | None = None
+    error: ErrorInfo | None = None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class App:
+    store: Store
+    principal: Principal
+    now: Callable[[], datetime] = _utc_now
+
+
+Ctx = Context[App, Any]
+
+
+def resolve_principal(ctx: Ctx) -> Principal:
+    """The only function that knows where the identity of a caller comes from."""
+    return ctx.request_context.lifespan_context.principal
+
+
+# --- One call: policy, transaction, audit row, envelope ---
+
+AuditOutcome = Literal["denied", "failed", "confirmation_required", "declined"]
+AUDIT_OUTCOMES: Mapping[str, AuditOutcome] = {
+    ErrorCode.PERMISSION_DENIED: "denied",
+    ErrorCode.NOT_ASSIGNEE: "denied",
+    ErrorCode.CONFIRMATION_REQUIRED: "confirmation_required",
+    ErrorCode.CONFIRMATION_DECLINED: "declined",
+}
+
+
+def run(ctx: Ctx, usecase: Callable[..., Done[T]], **arguments: Any) -> ToolResult[T]:
+    app = ctx.request_context.lifespan_context
+    principal = resolve_principal(ctx)
+    tool = _tool_name(ctx)
+
+    def audit(answer: Done[T] | Exception) -> AuditEntry:
+        return _audit_entry(app.now(), principal, tool, arguments, answer)
+
+    answer: Done[T] | Exception
+    try:
+        require_role(tool, principal)
+        with app.store.write() as tx:
+            answer = usecase(tx, principal, **arguments)
+            insert_audit(tx, audit(answer))
+    except Exception as error:
+        if not isinstance(error, DomainError):
+            logger.exception("%s failed unexpectedly", tool)
+        answer = error
+        with app.store.write() as tx:
+            insert_audit(tx, audit(answer))
+
+    if isinstance(answer, Done):
+        return ToolResult(ok=True, data=answer.data)
+    return ToolResult(ok=False, error=_error_info(answer))
+
+
+def _tool_name(ctx: Ctx) -> str:
+    params = ctx.request_context.params or {}
+    return str(params["name"])
+
+
+def _error_info(error: Exception) -> ErrorInfo:
+    if isinstance(error, DomainError):
+        return ErrorInfo(code=error.code, message=error.message, details=error.details)
+    return ErrorInfo(
+        code="INTERNAL_ERROR",
+        message="The server failed unexpectedly and changed nothing. Its log has the details.",
+    )
+
+
+def _audit_entry(
+    at: datetime,
+    principal: Principal,
+    tool: str,
+    arguments: Mapping[str, Any],
+    answer: Done[Any] | Exception,
+) -> AuditEntry:
+    if isinstance(answer, Done):
+        target = answer.target_type, answer.target_id
+        return AuditEntry(at, principal.user_id, tool, *target, "ok", detail=answer.detail)
+    code = _error_info(answer).code
+    outcome = AUDIT_OUTCOMES.get(code, "failed")
+    return AuditEntry(at, principal.user_id, tool, *_requested_target(arguments), outcome, code)
+
+
+def _requested_target(
+    arguments: Mapping[str, Any],
+) -> tuple[Literal["process", "instance", "task"] | None, str | None]:
+    match arguments:
+        case {"process_key": key} | {"definition": {"key": str(key)}}:
+            return "process", key
+        case {"instance_id": instance_id}:
+            return "instance", instance_id
+        case {"task_id": task_id}:
+            return "task", task_id
+    return None, None
+
+
+# --- Tools. The docstring of each one is what the agent reads. ---
+
+ProcessKey = Annotated[
+    str, Field(description="The `key` of the process definition, for example purchase_approval.")
+]
+Definition = Annotated[
+    dict[str, Any],
+    Field(
+        description="The whole process definition as a JSON object. "
+        "get_definition_schema returns its schema and an example."
+    ),
+]
+
+
+def get_definition_schema(ctx: Ctx) -> ToolResult[DefinitionSchemaView]:
+    """Get the JSON schema of a process definition, a complete example, and the known roles.
+
+    Call this first when you are about to write or change a definition. It changes nothing.
+
+    Next: write the definition and pass it to create_process, or to update_process_draft when the
+    process already has a draft.
+    """
+    return run(ctx, usecases.get_definition_schema)
+
+
+def create_process(ctx: Ctx, definition: Definition) -> ToolResult[DraftView]:
+    """Create a new approval process from a definition and save it as draft version 1. Admins only.
+
+    Call get_definition_schema before you write the definition. A definition with the wrong
+    structure is refused with INVALID_INPUT. One with the right structure but broken logic is saved,
+    and data.validation lists each issue with the id of the element to fix.
+
+    Next: fix any issues with update_process_draft. When data.validation.valid is true, call
+    publish_process, because nobody can start a request until the process is published. If the
+    process already exists, use create_draft_from_published or update_process_draft instead.
+    """
+    return run(ctx, usecases.create_process, definition=definition)
+
+
+def update_process_draft(
+    ctx: Ctx, process_key: ProcessKey, definition: Definition
+) -> ToolResult[DraftView]:
+    """Replace the draft of a process with a new definition. Admins only.
+
+    Send the whole definition, not only the changed part. Its `key` must equal process_key.
+    get_definition_schema returns the schema and an example, and get_process returns the current
+    draft. The published version stays as it is.
+
+    Next: fix the issues in data.validation by calling this again, then call publish_process.
+    A process without a draft needs create_draft_from_published first.
+    """
+    return run(ctx, usecases.update_process_draft, process_key=process_key, definition=definition)
+
+
+def validate_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[ValidationReport]:
+    """Check the draft of a process and list every issue. Admins only. It changes nothing.
+
+    create_process and update_process_draft already return the same report, so use this to check a
+    draft that was saved earlier. Each issue names the element to fix and gives a hint.
+
+    Next: fix the issues with update_process_draft, or call publish_process when data.valid is true.
+    """
+    return run(ctx, usecases.validate_process, process_key=process_key)
+
+
+def publish_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[PublishView]:
+    """Publish the draft of a process, so that new requests use it. Admins only.
+
+    A published version can never be changed. Requests that are already running keep the version
+    they started with. A draft with issues is refused with VALIDATION_FAILED.
+
+    Next: people can call start_process_instance. To change the process later, call
+    create_draft_from_published.
+    """
+    return run(ctx, usecases.publish_process, process_key=process_key)
+
+
+def create_draft_from_published(ctx: Ctx, process_key: ProcessKey) -> ToolResult[DraftView]:
+    """Copy the published version of a process into a new draft, to change it. Admins only.
+
+    Use this to change a process that is already published. A process has at most one draft, so
+    this is refused with INVALID_STATE while one exists.
+
+    Next: read the draft with get_process, send the changed definition to update_process_draft,
+    then call publish_process.
+    """
+    return run(ctx, usecases.create_draft_from_published, process_key=process_key)
+
+
+def get_process(ctx: Ctx, process_key: ProcessKey) -> ToolResult[ProcessView]:
+    """Show a process: its definition and a readable outline of the steps, branches and approvers.
+
+    Use it to learn which form fields a request needs, or who approves what. data.current is the
+    published version. data.draft is only shown to admins. It changes nothing.
+
+    Next: start_process_instance starts a request, with data.current.definition.form_fields as the
+    form to fill in.
+    """
+    return run(ctx, usecases.get_process, process_key=process_key)
+
+
+def start_process_instance(
+    ctx: Ctx,
+    process_key: ProcessKey,
+    form: Annotated[
+        dict[str, Any],
+        Field(
+            description="Values by field name, for example "
+            '{"item": "Oscilloscope", "amount": 8000}. get_process lists the fields.'
+        ),
+    ],
+) -> ToolResult[InstanceView]:
+    """Submit a request on a published process. You become its applicant.
+
+    Call get_process first to see the form fields. Wrong or missing values are refused with
+    INVALID_INPUT, which lists every problem.
+
+    Next: data.tasks shows who has to approve now. They find the request with
+    list_pending_approvals. Follow it with get_instance and data.instance_id.
+    """
+    return run(ctx, usecases.start_process_instance, process_key=process_key, form=form)
+
+
+def list_pending_approvals(ctx: Ctx) -> ToolResult[PendingApprovals]:
+    """List the requests that wait for an approval by the user you act for. It changes nothing.
+
+    Use it to find a task_id, or to answer "what do I have to approve?". An empty list means that
+    nothing waits for this user.
+
+    Next: show the request to the user, then call approve_request with its task_id. get_instance
+    has the full history.
+    """
+    return run(ctx, usecases.list_pending_approvals)
+
+
+def approve_request(
+    ctx: Ctx,
+    task_id: Annotated[str, Field(description="A task_id from list_pending_approvals.")],
+    comment: Annotated[
+        str | None, Field(description="An optional comment that is stored with the approval.")
+    ] = None,
+) -> ToolResult[ApprovalView]:
+    """Approve one task of a request, which moves the request to its next step.
+
+    Only an assignee of the task can approve it, anyone else gets NOT_ASSIGNEE. An approval cannot
+    be taken back.
+
+    Next: data.instance shows where the request is now and who approves next.
+    """
+    return run(ctx, usecases.approve_request, task_id=task_id, comment=comment)
+
+
+def get_instance(
+    ctx: Ctx,
+    instance_id: Annotated[str, Field(description="The id of a request, for example REQ-0001.")],
+) -> ToolResult[InstanceView]:
+    """Show one request: its form, status, current step, and every approval with its comment.
+
+    Use it to answer "where is my request?". It is visible to the applicant, to everyone who has or
+    had a task on it, and to admins. Everyone else gets NOT_FOUND. It changes nothing.
+
+    Next: if a pending task lists the user you act for, call approve_request with its task_id.
+    """
+    return run(ctx, usecases.get_instance, instance_id=instance_id)
+
+
+READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+ADDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+REPLACES = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+
+TOOLS: Mapping[Callable[..., ToolResult[Any]], ToolAnnotations] = {
+    get_definition_schema: READS,
+    create_process: ADDS,
+    update_process_draft: REPLACES,
+    validate_process: READS,
+    publish_process: REPLACES,
+    create_draft_from_published: ADDS,
+    get_process: READS,
+    start_process_instance: ADDS,
+    list_pending_approvals: READS,
+    approve_request: REPLACES,
+    get_instance: READS,
+}
+
+INSTRUCTIONS = """
+Build approval processes, then run them. An admin writes a definition, publishes it, and people
+start requests on it and approve them. Who you act for is fixed by the connection.
+Every tool answers with {ok, data, error}. When ok is false, error.code says why and error.message
+says what to do about it.
+"""
+
+
+def build_server(app: App) -> MCPServer[App]:
+    @asynccontextmanager
+    async def lifespan(_: MCPServer[App]) -> AsyncIterator[App]:
+        yield app
+
+    server = MCPServer("flowforge", instructions=cleandoc(INSTRUCTIONS), lifespan=lifespan)
+    for tool, annotations in TOOLS.items():
+        server.add_tool(tool, description=cleandoc(tool.__doc__ or ""), annotations=annotations)
+    return server

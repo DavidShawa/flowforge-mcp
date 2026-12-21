@@ -1,0 +1,36 @@
+from collections.abc import Mapping
+
+from flowforge.core.directory import Principal, Role
+from flowforge.core.errors import DomainError, ErrorCode
+
+ADMIN_ONLY = frozenset({Role.ADMIN})
+EVERYONE = frozenset(Role)
+
+POLICY: Mapping[str, frozenset[Role]] = {
+    "get_definition_schema": EVERYONE,
+    "create_process": ADMIN_ONLY,
+    "update_process_draft": ADMIN_ONLY,
+    "validate_process": ADMIN_ONLY,
+    "publish_process": ADMIN_ONLY,
+    "create_draft_from_published": ADMIN_ONLY,
+    "get_process": EVERYONE,
+    "start_process_instance": EVERYONE,
+    "list_pending_approvals": EVERYONE,
+    "approve_request": EVERYONE,
+    "get_instance": EVERYONE,
+}
+
+
+def require_role(tool: str, principal: Principal) -> None:
+    """Raises PERMISSION_DENIED. Rules about one object, such as NOT_ASSIGNEE, are in use cases."""
+    allowed = POLICY[tool]
+    if not allowed & principal.roles:
+        raise DomainError(
+            ErrorCode.PERMISSION_DENIED,
+            f"{principal.user_id} may not call {tool}. It needs the role {_listed(allowed)}.",
+            {"required_roles": sorted(allowed), "your_roles": sorted(principal.roles)},
+        )
+
+
+def _listed(roles: frozenset[Role]) -> str:
+    return " or ".join(sorted(roles))
