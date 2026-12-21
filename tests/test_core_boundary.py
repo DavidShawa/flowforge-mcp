@@ -1,6 +1,7 @@
 """The layers of ARCHITECTURE.md, section 4. Every import between two of them is listed here."""
 
 import ast
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 import flowforge
 
 ROOT = Path(flowforge.__file__).parent
+README = ROOT.parent.parent / "README.md"
 ALLOWED_THIRD_PARTY_IN_CORE = {"pydantic"}
 
 # What each module or package imports from flowforge, besides itself. Lower layers come first.
@@ -75,6 +77,28 @@ def test_a_layer_imports_only_the_layers_below_it(layer: str) -> None:
         if name.startswith("flowforge.")
     }
     assert used - {layer} == MAY_IMPORT[layer]
+
+
+def reachable(imports: dict[str, set[str]]) -> dict[str, set[str]]:
+    reached = {layer: set(below) for layer, below in imports.items()}
+    for layer in imports:  # lower layers come first, so theirs are complete
+        for below in imports[layer]:
+            reached[layer] |= reached[below]
+    return reached
+
+
+def test_the_diagram_in_the_readme_shows_these_layers() -> None:
+    """It leaves out an arrow where a longer path leads to the same module, and so does this."""
+    diagram = README.read_text("utf-8").split("```mermaid")[1].split("```")[0]
+    drawn: dict[str, set[str]] = {layer: set() for layer in MAY_IMPORT}
+    for above, below in re.findall(r"^ *(\w+) --> (\w+)$", diagram, re.M):
+        if above in MAY_IMPORT and below in MAY_IMPORT:
+            drawn[above].add(below)
+    shown = {layer for layer in MAY_IMPORT if re.search(rf'^ *{layer}\["', diagram, re.M)}
+    assert shown == MAY_IMPORT.keys() - {"__main__", "examples", "seed"}
+    assert {layer: reachable(drawn)[layer] for layer in shown} == {
+        layer: reachable(MAY_IMPORT)[layer] & shown for layer in shown
+    }
 
 
 def test_core_imports_only_itself_pydantic_and_the_standard_library() -> None:

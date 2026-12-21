@@ -223,7 +223,7 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-The tests use temporary databases and free ports, and never your `flowforge.db`.
+`scripts/check` runs all four at once, with the tests in four groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
 
 ## Known limits
 

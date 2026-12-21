@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Runs every check at once: the tests in four groups, mypy and ruff. Exits 1 if any of them fails.
+set -u
+cd "$(dirname "$0")/.."
+
+group_1=() group_2=() group_3=() group_4=()
+for file in tests/test_*.py; do
+    case "$(basename "$file")" in
+        test_c*) group_1+=("$file") ;;
+        test_s* | test_u*) group_2+=("$file") ;;
+        test_d* | test_e* | test_f*) group_3+=("$file") ;;
+        *) group_4+=("$file") ;;
+    esac
+done
+
+output=$(mktemp -d)
+trap 'rm -rf "$output"' EXIT
+names=() pids=()
+start() {
+    names+=("$1")
+    "${@:2}" >"$output/$1" 2>&1 &
+    pids+=($!)
+}
+start "tests 1" uv run pytest -q "${group_1[@]}"
+start "tests 2" uv run pytest -q "${group_2[@]}"
+start "tests 3" uv run pytest -q "${group_3[@]}"
+start "tests 4" uv run pytest -q "${group_4[@]}"
+start "mypy" uv run mypy
+start "ruff check" uv run ruff check
+start "ruff format" uv run ruff format --check
+
+failed=0
+for place in "${!pids[@]}"; do
+    name=${names[$place]}
+    if wait "${pids[$place]}"; then
+        echo "ok      $name: $(tail -n 1 "$output/$name")"
+    else
+        failed=1
+        echo "FAILED  $name"
+        cat "$output/$name"
+    fi
+done
+exit $failed
