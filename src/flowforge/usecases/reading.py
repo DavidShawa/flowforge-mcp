@@ -4,6 +4,7 @@ from typing import get_args
 
 from pydantic import BaseModel
 
+from flowforge.audit_detail import AuditDetail
 from flowforge.core.directory import Directory, Principal, Role
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.state import InstanceId, InstanceStatus
@@ -111,7 +112,7 @@ def search_requests(
         "text": text,
     }
     asked = {name: value for name, value in filters.items() if value is not None}
-    return Done(view, detail={"filters": asked, "total_matches": len(matches)})
+    return Done(view, detail=AuditDetail(filters=asked, total_matches=len(matches)))
 
 
 def _found(record: InstanceRecord, directory: Directory) -> FoundRequest:
@@ -170,7 +171,7 @@ def get_audit_log(
     filters = {"actor": actor, "tool": tool, "outcome": outcome}
     asked = {name: value for name, value in filters.items() if value is not None}
     target_type: TargetType | None = "instance" if instance_id is not None else None
-    return Done(view, target_type, instance_id, {"filters": asked})
+    return Done(view, target_type, instance_id, AuditDetail(filters=asked))
 
 
 def _left_out(total: int, limit: int, most: int) -> str | None:

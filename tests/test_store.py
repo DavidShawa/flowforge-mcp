@@ -8,7 +8,9 @@ from multiprocessing.synchronize import Barrier
 from pathlib import Path
 from typing import Any
 
+import definitions
 import pytest
+from office import dump
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
@@ -67,27 +69,12 @@ ALICE, DANA, MAYA, FIONA, FRANK, IVAN, INES = map(
 NOW = datetime(2026, 12, 21, 10, 15, 0, 123456, tzinfo=UTC)
 
 
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
-
-
-@pytest.fixture
-def store(path: Path) -> Store:
-    store = Store(path)
-    store.initialize()
-    return store
-
-
 def audit(tool: str, actor: UserId = DANA) -> AuditEntry:
     return AuditEntry(NOW, actor, tool, None, None, "ok")
 
 
 def purchase(threshold: Scalar = 5000, name: str = "Purchase Approval") -> ProcessDefinition:
-    raw = load_example("purchase_approval") | {"name": name}
-    [conditional] = [flow for flow in raw["flows"] if "condition" in flow]
-    conditional["condition"]["value"] = threshold
-    return ProcessDefinition.model_validate(raw)
+    return ProcessDefinition.model_validate(definitions.purchase(threshold) | {"name": name})
 
 
 def publish(tx: Tx, definition: ProcessDefinition) -> int:
@@ -128,11 +115,6 @@ def raises(code: ErrorCode) -> Any:
 def audited_tools(store: Store) -> list[str]:
     with store.read() as tx:
         return [entry.tool for entry in list_audit(tx)]
-
-
-def dump(path: Path) -> list[str]:
-    with closing(sqlite3.connect(path)) as conn:
-        return list(conn.iterdump())
 
 
 # --- Creating the database ---

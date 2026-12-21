@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from flowforge.audit_detail import AuditDetail
 from flowforge.core import engine
 from flowforge.core.definition import (
     Completion,
@@ -106,11 +107,11 @@ def simulate_request(
         note="This was a dry run. No request exists, and nobody was asked or notified. The path is "
         "the one a request with this form takes when every approver approves.",
     )
-    detail = {
-        "version_no": chosen.version_no,
-        "version_status": chosen.status,
-        "path": [node.node_id for node in path],
-    }
+    detail = AuditDetail(
+        version_no=chosen.version_no,
+        version_status=chosen.status,
+        path=[node.node_id for node in path],
+    )
     return Done(view, "process", process_key, detail)
 
 

@@ -31,6 +31,7 @@ flowchart LR
         web["web/<br/>live page and REST, read-only"]
         views["views.py<br/>shapes that tools and the page share"]
         store["store/<br/>tables, transactions, who sees what"]
+        audit_detail["audit_detail.py<br/>the stored format of an audit row"]
         core["core/<br/>validation and engine, pure functions"]
     end
 
@@ -53,7 +54,8 @@ flowchart LR
     views --> store
     identity --> store
     policy --> core
-    store --> core
+    store --> audit_detail
+    audit_detail --> core
     store --> db
 ```
 
@@ -159,6 +161,14 @@ The endpoints are read-only and need no token. `serve-http` has them on port 832
 curl http://127.0.0.1:8322/health
 curl http://127.0.0.1:8322/api/requests
 ```
+
+A request has its `tasks`, with the fields that `get_instance` returns except `node_name`, and `steps`, which says how each step of the process stands:
+
+- `status` is `not_reached`, `pending`, `approved`, `rejected`, `cancelled`, `joining` or `passed`. A step is `joining` while it waits for the other parallel branches. A step that nobody has to approve is `passed` once the request has gone through it.
+- `approved_by`, `waiting_for`, `rejected_by` and `cancelled_for` name the people. A rejection cancels the tasks of the people in `cancelled_for`. After a resubmission, `rejected_by` and `cancelled_for` are empty again.
+- `transfers` has the last transfer of each task, and `held_by` names who has the request there now. For a returned request, that is the applicant.
+
+The live page draws these values and works out none of them.
 
 ## Tools
 

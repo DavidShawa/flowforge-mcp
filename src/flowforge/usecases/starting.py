@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import Field
 
+from flowforge.audit_detail import AuditDetail
 from flowforge.core import engine
 from flowforge.core.definition import Scalar
 from flowforge.core.directory import Principal
@@ -24,7 +25,7 @@ from flowforge.store import (
     next_instance_id,
     published_definition,
 )
-from flowforge.usecases.done import Done, audit_detail
+from flowforge.usecases.done import Done
 from flowforge.usecases.guards import invalid_argument, nothing_published, visible_process
 from flowforge.views import InstanceView, instance_view
 
@@ -64,7 +65,10 @@ def start_process_instance(
         insert_key(tx, principal.user_id, idempotency_key, used)
     view = instance_view(tx, InstanceRecord(version, defn, state), directory)
     started = StartedView(**dict(view), is_replay=False, replay_note=None)
-    return Done(started, "instance", state.id, audit_detail(view, events))
+    detail = AuditDetail(
+        process_key=view.process_key, version_no=view.version_no, events=list(events)
+    )
+    return Done(started, "instance", state.id, detail)
 
 
 def _replay(
@@ -96,7 +100,9 @@ def _replay(
         f"This idempotency_key was used before, so no new request was created. This is "
         f"{used.instance_id}, which the first call created, as it is now."
     )
-    detail = audit_detail(view, ()) | {"is_replay": True}
+    detail = AuditDetail(
+        process_key=view.process_key, version_no=view.version_no, events=[], is_replay=True
+    )
     started = StartedView(**dict(view), is_replay=True, replay_note=note)
     return Done(started, "instance", used.instance_id, detail)
 

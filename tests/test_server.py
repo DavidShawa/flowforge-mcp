@@ -1,12 +1,12 @@
 import logging
-import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 from mcp import Client
+from office import execute
 
 from flowforge.__main__ import find_principal
 from flowforge.calls import App
@@ -81,23 +81,6 @@ TARGETS = {
 }
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
-
-
-@pytest.fixture
-def store(path: Path) -> Store:
-    store = Store(path)
-    store.initialize()
-    return store
-
-
 async def call(store: Store, user: str, tool: str, **arguments: Any) -> dict[str, Any]:
     async with Client(build_server(App(store, find_principal(store, UserId(user))))) as client:
         envelope = (await client.call_tool(tool, arguments)).structured_content
@@ -109,11 +92,6 @@ async def call(store: Store, user: str, tool: str, **arguments: Any) -> dict[str
 def audit(store: Store) -> list[AuditEntry]:
     with store.read() as tx:
         return list_audit(tx)
-
-
-def execute(path: Path, sql: str) -> None:
-    with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute(sql)
 
 
 async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> None:

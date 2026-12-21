@@ -8,17 +8,27 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+from definitions import PURCHASE
 from mcp import Client, types
 from mcp.server.mcpserver import MCPServer
 
 from flowforge.__main__ import find_principal
 from flowforge.calls import App
 from flowforge.core.directory import UserId
-from flowforge.examples import load_example
 from flowforge.server import build_server
 from flowforge.store import Store
 
-PURCHASE = "purchase_approval"
+
+def dump(path: Path) -> list[str]:
+    """Everything that is stored."""
+    with closing(sqlite3.connect(path)) as conn:
+        return list(conn.iterdump())
+
+
+def execute(path: Path, *statements: str) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for statement in statements:
+            conn.execute(statement)
 
 
 async def agree(_context: Any, _params: types.ElicitRequestParams) -> types.ElicitResult:
@@ -61,8 +71,7 @@ class Office:
 
     def dump(self) -> list[str]:
         """Everything that is stored except the audit log, which gets a row for every call."""
-        with closing(sqlite3.connect(self.path)) as conn:
-            return [line for line in conn.iterdump() if "audit_log" not in line]
+        return [line for line in dump(self.path) if "audit_log" not in line]
 
     def publish(self, definition: dict[str, Any]) -> None:
         self.ok("alice", "create_process", definition=definition)
@@ -88,13 +97,16 @@ class Office:
         task_id = self.task(user, instance_id)
         return self.ok(user, "reject_request", task_id=task_id, comment=comment)["instance"]
 
+    def transfer(
+        self, giver: str, receiver: str, instance_id: str = "REQ-0001", **arguments: Any
+    ) -> Any:
+        task_id = self.task(giver, instance_id)
+        arguments |= {"task_id": task_id, "to_user_id": receiver}
+        return self.ok(giver, "transfer_task", **arguments)
+
+    def resubmit(self, amount: float = 6000, instance_id: str = "REQ-0001", **more: Any) -> Any:
+        form = {"item": "Oscilloscope", "amount": amount} | more
+        return self.ok("dana", "resubmit_request", instance_id=instance_id, form=form)
+
     def show(self, user: str, instance_id: str = "REQ-0001") -> Any:
         return self.ok(user, "get_instance", instance_id=instance_id)
-
-
-def purchase(*, countersigned: bool = False) -> dict[str, Any]:
-    """Above 5,000 USD, finance reviews it after the manager: one of them, or every one."""
-    definition = load_example(PURCHASE)
-    [finance] = [node for node in definition["nodes"] if node["id"] == "finance_review"]
-    finance["completion"] = "all" if countersigned else "any"
-    return definition

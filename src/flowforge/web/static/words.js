@@ -68,7 +68,7 @@ const en = {
   to: "to",
   transferredTasks: (count) => `${count} tasks transferred`,
   states: {
-    idle: "not reached",
+    not_reached: "not reached",
     pending: "waiting for approval",
     approved: "approved",
     rejected: "rejected",
@@ -228,7 +228,7 @@ const zh = {
   to: "转交给",
   transferredTasks: (count) => `已转交 ${count} 个任务`,
   states: {
-    idle: "未到达",
+    not_reached: "未到达",
     pending: "等待审批",
     approved: "已批准",
     rejected: "已驳回",
@@ -257,7 +257,9 @@ const zh = {
   noFields: "这个流程不需要填表。",
   problems: (count) => `发布前要解决的问题（${count}）`,
   issue: (issue, where) =>
-    PROBLEMS[issue.code]?.replace("{id}", issue.element_id).replace("{at}", where ?? `“${issue.element_id}”`) ?? issue.message,
+    PROBLEMS[issue.code]
+      ?.replace("{id}", issue.element_id)
+      .replace("{at}", where ?? `“${issue.element_id}”`) ?? issue.message,
   step: (name) => `“${name}”`,
   branch: (label, from, to) =>
     label ? `通往 ${to} 的分支 “${label}”` : `从 ${from} 到 ${to} 的连线`,

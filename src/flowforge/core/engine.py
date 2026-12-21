@@ -271,9 +271,8 @@ def _check_receiver(
     directory: Directory, state: InstanceState, task: Task, receiver: UserId
 ) -> None:
     """Raises unless this person can take the task. The error lists everyone who can."""
-    at_this_step = [t for t in state.tasks if t.node_id == task.node_id and t.id != task.id]
     # Everyone else who has approved this step or still can. A second task would count them twice.
-    taken = [t.candidates for t in at_this_step if t.status in ("pending", "approved")]
+    taken = [t.candidates for t in standing_tasks(state, task.node_id) if t.id != task.id]
     holders = frozenset[UserId]().union(*taken)
     able = directory.users.keys() - task.candidates - holders - {state.applicant}
     if receiver in able:
@@ -319,6 +318,20 @@ def _stopped(state: InstanceState, round_: int) -> list[Task]:
     """The tasks that the rejection in this round ended: the rejected one and the cancelled ones."""
     rejected = {t.id for t in state.tasks if t.round == round_ and t.status == "rejected"}
     return [t for t in state.tasks if t.id in rejected or t.cancelled_by in rejected]
+
+
+def standing_tasks(state: InstanceState, node_id: str) -> list[Task]:
+    """The tasks that say how this step stands now.
+
+    A rejected or cancelled task counts only until the request is resubmitted, because then a new
+    task takes its place.
+    """
+    stopped = _stopped(state, state.round)
+    return [
+        task
+        for task in state.tasks
+        if task.node_id == node_id and (task.status in ("pending", "approved") or task in stopped)
+    ]
 
 
 def handovers_of(state: InstanceState, task: Task) -> Handovers:

@@ -1,37 +1,10 @@
 """Transfers, reminders and help with a comment."""
 
-from pathlib import Path
 from typing import Any
 
 import pytest
-from office import PURCHASE, Office, purchase
-
-
-@pytest.fixture
-def office(tmp_path: Path) -> Office:
-    office = Office(tmp_path / "flowforge.db")
-    office.publish(purchase())
-    return office
-
-
-@pytest.fixture
-def countersigned(tmp_path: Path) -> Office:
-    """REQ-0001 by dana waits for both fiona and frank."""
-    office = Office(tmp_path / "flowforge.db")
-    office.publish(purchase(countersigned=True))
-    office.buy()
-    office.approve("maya")
-    return office
-
-
-def transfer(office: Office, giver: str, receiver: str, **arguments: Any) -> Any:
-    task_id = office.task(giver)
-    return office.ok(giver, "transfer_task", task_id=task_id, to_user_id=receiver, **arguments)
-
-
-def resubmit(office: Office, amount: float = 6000) -> Any:
-    form = {"item": "Oscilloscope", "amount": amount}
-    return office.ok("dana", "resubmit_request", instance_id="REQ-0001", form=form)
+from definitions import PURCHASE
+from office import Office
 
 
 def current(view: Any) -> Any:
@@ -45,7 +18,7 @@ def current(view: Any) -> Any:
 def test_the_receiver_of_a_task_decides_and_the_giver_no_longer_can(office: Office) -> None:
     office.buy(3000)
     task_id = office.task("maya")
-    moved = transfer(office, "maya", "marcus", comment="  I am away this week ")
+    moved = office.transfer("maya", "marcus", comment="  I am away this week ")
     assert (moved["from_user_id"], moved["to_user_id"]) == ("maya", "marcus")
     assert (moved["node_name"], moved["comment"]) == (
         "Department manager approval",
@@ -80,7 +53,7 @@ def test_the_receiver_of_a_task_decides_and_the_giver_no_longer_can(office: Offi
 def test_the_other_assignees_keep_a_task_that_one_of_them_transfers(office: Office) -> None:
     office.buy()
     office.approve("maya")
-    transfer(office, "frank", "ines")
+    office.transfer("frank", "ines")
 
     assert current(office.show("dana"))["waiting_for"] == ["fiona", "ines"]
     [for_fiona], [for_ines] = office.pending("fiona"), office.pending("ines")
@@ -92,7 +65,7 @@ def test_the_other_assignees_keep_a_task_that_one_of_them_transfers(office: Offi
 
 
 def test_a_transfer_inside_a_step_for_everyone_replaces_one_of_them(countersigned: Office) -> None:
-    transfer(countersigned, "frank", "ines")
+    countersigned.transfer("frank", "ines")
     step = current(countersigned.approve("ines"))
     assert (step["approved_by"], step["waiting_for"]) == (["ines"], ["fiona"])
     assert countersigned.approve("fiona")["status"] == "completed"
@@ -163,7 +136,7 @@ def test_a_task_of_a_returned_request_is_not_transferred(countersigned: Office) 
 def test_a_transferred_task_stays_with_the_receiver_in_the_next_round(
     countersigned: Office,
 ) -> None:
-    transfer(countersigned, "frank", "ines", comment="You know this supplier")
+    countersigned.transfer("frank", "ines", comment="You know this supplier")
     countersigned.reject("fiona", "Too expensive")
     form = {"item": "Oscilloscope", "amount": 6000}
     countersigned.ok("dana", "resubmit_request", instance_id="REQ-0001", form=form)
@@ -177,8 +150,8 @@ def test_a_transferred_task_stays_with_the_receiver_in_the_next_round(
 
 def test_a_receiver_can_transfer_a_task_back(office: Office) -> None:
     office.buy(3000)
-    transfer(office, "maya", "marcus")
-    transfer(office, "marcus", "maya", comment="Not mine to decide")
+    office.transfer("maya", "marcus")
+    office.transfer("marcus", "maya", comment="Not mine to decide")
     [item] = office.pending("maya")
     assert item["transferred_to_you_by"]["user_id"] == "marcus"
     assert office.approve("maya")["status"] == "completed"
@@ -189,7 +162,7 @@ def test_a_confirmation_from_before_a_transfer_does_not_count(office: Office) ->
     task_id = office.task("maya")
     asked = office.call("maya", "approve_request", tokens=True, task_id=task_id)
     token = asked["error"]["details"]["confirmation_token"]
-    transfer(office, "maya", "marcus")
+    office.transfer("maya", "marcus")
     arguments = {"task_id": task_id, "confirmation_token": token}
     office.refused("maya", "approve_request", "NOT_ASSIGNEE", tokens=True, **arguments)
 
@@ -232,7 +205,7 @@ def test_whoever_sees_the_request_is_told_that_the_task_is_not_theirs(
 ) -> None:
     office.buy()
     task_id = office.task("maya")
-    transfer(office, "maya", "marcus")
+    office.transfer("maya", "marcus")
     for user in ("dana", "maya", "alice"):  # the applicant, a former holder and an admin
         office.refused(user, tool, "NOT_ASSIGNEE", task_id=task_id, **more)
 
@@ -250,7 +223,7 @@ def test_a_comment_that_shows_nothing_is_no_comment(office: Office, comment: str
     )
     assert "needs a comment" in error["message"]
 
-    assert transfer(office, "maya", "marcus", comment=comment)["comment"] is None
+    assert office.transfer("maya", "marcus", comment=comment)["comment"] is None
     [item] = office.pending("marcus")
     assert item["transferred_to_you_by"]["comment"] is None
     [task] = office.approve("marcus", comment=comment)["tasks"]
@@ -334,8 +307,8 @@ def test_the_context_of_a_comment_has_the_request_and_what_was_said_before(
     countersigned.reject("fiona", "Too expensive")
     form = {"item": "Oscilloscope", "amount": 6000}
     countersigned.ok("dana", "resubmit_request", instance_id="REQ-0001", form=form)
-    transfer(countersigned, "frank", "ines", comment="You know this supplier")
-    transfer(countersigned, "ines", "ivan")
+    countersigned.transfer("frank", "ines", comment="You know this supplier")
+    countersigned.transfer("ines", "ivan")
     countersigned.reject("fiona", "Ask for a quote")
     countersigned.ok("dana", "resubmit_request", instance_id="REQ-0001", form=form)
     countersigned.approve("fiona", comment="Fair price")
@@ -431,9 +404,9 @@ def notes(office: Office, user: str) -> list[tuple[int, str, str]]:
 
 def test_a_transfer_note_that_is_repeated_is_not_lost(office: Office) -> None:
     office.buy(3000)
-    transfer(office, "maya", "marcus", comment="Please cover")
-    transfer(office, "marcus", "maya", comment="Back to you")
-    transfer(office, "maya", "marcus", comment="Please cover")
+    office.transfer("maya", "marcus", comment="Please cover")
+    office.transfer("marcus", "maya", comment="Back to you")
+    office.transfer("maya", "marcus", comment="Please cover")
     assert notes(office, "marcus") == [
         (1, "maya", "Please cover"),
         (1, "marcus", "Back to you"),
@@ -443,15 +416,15 @@ def test_a_transfer_note_that_is_repeated_is_not_lost(office: Office) -> None:
 
 def test_a_note_is_repeated_in_a_later_round_and_inherited_ones_are_not(office: Office) -> None:
     office.buy(3000)
-    transfer(office, "maya", "marcus", comment="Please cover")
+    office.transfer("maya", "marcus", comment="Please cover")
     office.reject("marcus", "Which model?")
-    resubmit(office, 3000)
+    office.resubmit(3000)
     assert notes(office, "marcus") == [(1, "maya", "Please cover")]
 
-    transfer(office, "marcus", "maya", comment="Back to you")
-    transfer(office, "maya", "marcus", comment="Please cover")
+    office.transfer("marcus", "maya", comment="Back to you")
+    office.transfer("maya", "marcus", comment="Please cover")
     office.reject("marcus", "Which model?")
-    resubmit(office, 3000)
+    office.resubmit(3000)
     assert notes(office, "marcus") == [
         (1, "maya", "Please cover"),
         (2, "marcus", "Back to you"),
@@ -468,14 +441,14 @@ def test_a_note_is_repeated_in_a_later_round_and_inherited_ones_are_not(office: 
 def test_each_task_of_a_step_for_everyone_inherits_only_its_own_transfers(
     countersigned: Office,
 ) -> None:
-    transfer(countersigned, "frank", "ines", comment="Please cover")
+    countersigned.transfer("frank", "ines", comment="Please cover")
     countersigned.reject("fiona", "Too expensive")
-    resubmit(countersigned)
+    countersigned.resubmit()
     # The two tasks swap their holders, with notes that were used before.
-    transfer(countersigned, "ines", "ivan", comment="Please cover")
-    transfer(countersigned, "fiona", "ines", comment="Please cover")
-    transfer(countersigned, "ines", "fiona", comment="Please cover")
-    transfer(countersigned, "fiona", "ines", comment="Please cover")
+    countersigned.transfer("ines", "ivan", comment="Please cover")
+    countersigned.transfer("fiona", "ines", comment="Please cover")
+    countersigned.transfer("ines", "fiona", comment="Please cover")
+    countersigned.transfer("fiona", "ines", comment="Please cover")
 
     tasks = [t for t in countersigned.show("dana")["tasks"] if t["round"] == 2]
     moves = [
@@ -494,11 +467,11 @@ def test_each_task_of_a_step_for_everyone_inherits_only_its_own_transfers(
 
 def test_a_task_that_is_new_in_a_later_round_inherits_nothing(office: Office) -> None:
     office.buy()
-    transfer(office, "maya", "marcus", comment="Please cover")
+    office.transfer("maya", "marcus", comment="Please cover")
     office.reject("marcus", "Which model?")
-    resubmit(office)
+    office.resubmit()
     office.approve("marcus")
-    transfer(office, "frank", "ines", comment="Please cover")
+    office.transfer("frank", "ines", comment="Please cover")
     task = office.show("dana")["tasks"][-1]
     assert (task["round"], task["inherited_transfers"]) == (2, [])
     assert [one["from_user_id"] for one in task["transfers"]] == ["frank"]

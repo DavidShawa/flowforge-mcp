@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from definitions import PURCHASE
 from mcp import Client, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
@@ -25,18 +26,7 @@ from flowforge.store import Store, list_audit
 
 ROOT = Path(__file__).parent.parent
 [TOKENS] = re.findall(r"^FLOWFORGE_TOKENS=(.*)$", (ROOT / ".env.example").read_text(), re.M)
-PURCHASE = "purchase_approval"
 FORM = {"item": "Oscilloscope", "amount": 8000}
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
 
 
 @contextmanager
@@ -273,6 +263,14 @@ async def test_rest_returns_what_the_store_holds(url: str) -> None:
     )
     assert [(task["status"], task["candidates"]) for task in request["tasks"]] == [
         ("pending", ["maya"])
+    ]
+    assert [(step["node_id"], step["status"], step["held_by"]) for step in request["steps"]] == [
+        ("manager_approval", "pending", ["maya"]),
+        ("submitted", "passed", []),
+        ("amount_check", "not_reached", []),
+        ("finance_review", "not_reached", []),
+        ("notify_office", "not_reached", []),
+        ("done", "not_reached", []),
     ]
     assert request["taken"] == ["to_manager"]
     assert fetch(f"{url}/api/requests/REQ-0009")[0] == 404

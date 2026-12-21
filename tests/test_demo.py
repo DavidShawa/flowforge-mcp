@@ -47,11 +47,6 @@ CONTRACT_REVIEW = {
 ROLES = ("admin", "employee", "manager", "finance", "it")
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
 class Demo:
     def __init__(self, clients: dict[str, Client]) -> None:
         self.clients = clients

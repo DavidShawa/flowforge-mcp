@@ -70,6 +70,7 @@ src/flowforge/
 		directory.py     Principal、Directory
 		text.py          哪些字符看得见，一段文字算不算空白
 		errors.py        ErrorCode、DomainError
+	audit_detail.py      审计记录里 detail 的类型，以及写和读它的一对函数
 	examples/            三份示例定义（JSON）
 	seed.py              种子数据：部门和用户
 	policy.py            角色表
@@ -100,7 +101,7 @@ src/flowforge/
 		api.py           REST 接口
 		board.py         一次事务读出页面要的全部内容
 		layout.py        流程图布局，纯函数
-		static/          页面本身，没有构建步骤；words.js 放两种语言的全部文字
+		static/          页面本身，没有构建步骤。app.js 是整页，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | watch | reset
 tests/
@@ -114,7 +115,8 @@ Dockerfile、docker-compose.yml
 依赖只有一个方向，上面的表从下层写到上层：
 
 - `core` 不依赖外面的任何模块。
-- `store` 依赖 `core`。`views` 依赖这两个。
+- `audit_detail` 只依赖 `core`。写审计的 `usecases` 和 `calls`，读审计的 `store` 和 `web`，都经过它。
+- `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `confirm`、`calls`、`tools`、`server` 一层叠一层。`http` 把 `server` 和 `web` 装进一个进程。
 - 只有 `identity`、`calls`、`tools`、`server` 和 `http` 用到 MCP SDK。
@@ -545,6 +547,8 @@ README 写明了这两点。
 | `error_code` | 失败时的错误码 |
 | `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。失败的调用没有这一项 |
 
+`detail` 是存下来的格式，写进去的行不会再改。它的类型是 `audit_detail.py` 的 `AuditDetail`，用例填它，`write_detail()` 写成 JSON，`read_detail()` 读回来，别处不按字符串取里面的键。引擎事件在库里的名字列在同一个文件的 `EVENTS` 里，不跟着类名走。事件的字段名就是存下来的键，改名等于改格式。`tests/test_detail.py` 固定了全部名字，还用四个旧提交写出的真实记录检查旧行读得出来。同一个文件可能被另一个版本的程序写过，所以 `read_detail()` 跳过不认识的键和事件。`get_audit_log` 原样返回存下的 JSON，不会漏掉它们。
+
 成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。查不到或看不到的单据和任务，记的是 `failed` 和 `NOT_FOUND`，不是 `denied`。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
 
 没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。
@@ -606,7 +610,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **怎么知道有变化**：每个打开的页面占一条专用的 SQLite 连接，每 0.25 秒读一次 `PRAGMA data_version`。别的连接提交过，这个数就会变。MCP server 不用为页面做任何事。
 - **推送什么**：变化后把整块内容重新读一遍，用 SSE 发给页面。先看有没有变化再读，所以两步之间的提交只会多发一次，不会漏。最多 100 张单据、200 条动态。
 - **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
-- **驳回和会签**：驳回不移动令牌，所以单据的标签停在原来的节点，换成申请人部门的颜色。服务端给出每个任务的轮次、`cancelled_by`，以及退回这笔单的任务 `returned_by`。谁批了、还在等谁，页面从任务里数出来。改动前后的值取自审计记录的 `changes`。
+- **每一步站在哪里**：由服务端算好，放在单据的 `steps` 里，页面只管画。每个节点一项：`status`、`approved_by`、`waiting_for`、`rejected_by`、`cancelled_for`、`transfers`（每个任务最近一次转交）和 `held_by`（现在在谁手上，退回时是申请人）。`status` 有七种：`not_reached`、`pending`、`rejected`、`cancelled`、`approved`、`joining`（在汇合处等别的分支）、`passed`（不用人批的节点已经走过）。哪些任务还算数由引擎的 `standing_tasks()` 决定，再由 `views.py` 的 `standing_at()` 整理成名单。`get_instance` 的 `current_nodes` 用的是同一个函数，所以两边不会各说各话。
+- **驳回和会签**：驳回不移动令牌，所以单据的标签停在原来的节点，换成申请人部门的颜色。服务端给出每个任务的轮次、`cancelled_by`，以及退回这笔单的任务 `returned_by`。改动前后的值取自审计记录的 `changes`。
 - **转交和催办**：转交后，节点换成接手人的名字和部门颜色，下沿挂一张标签，写谁转给谁和附言。同一步有几个任务转交过，标签只写个数。审批表里每次转交都有一行，重新提交后带过来的旧转交不再重复列。哪些是带过来的由服务端给出，页面不自己判断。催办写在审批表上面：催了几次，最近一次是什么时候、催了谁。
 - **什么都没创建的调用**：重试发起和干跑在动态里单独说明没有创建单据。它们也不会让单据或流程亮起“有变化”的圆点。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
@@ -627,7 +632,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `/api/audit?limit=50` | 最新的审计记录，`limit` 是 1 到 200 | 不要 |
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
-- **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
+- **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`steps` 里的 `approved_by` 和 `waiting_for` 与 `get_instance` 的 `current_nodes` 同名同义，只是 `steps` 列出全部节点，见 7.1 节。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
 - **为什么页面和 REST 不要 token**：它们不分身份，显示全部数据，所以默认只给本机看。
 - **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp` 和 `/health`，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
 - **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。
@@ -645,6 +650,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
 | `calls`、`tools`、`server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
 | `http` 和 `web` | 起一个真的进程，用 SDK 的 HTTP 客户端和普通 HTTP 请求去连 | 空闲端口 |
+
+几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
 
 确认机制测两组：
 

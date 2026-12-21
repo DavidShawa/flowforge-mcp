@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from flowforge.audit_detail import AuditDetail, Change
 from flowforge.core import engine
 from flowforge.core.definition import Scalar
 from flowforge.core.directory import Directory, Principal, UserId
@@ -17,6 +18,7 @@ from flowforge.core.state import (
     Approve,
     Command,
     Event,
+    InstanceResubmitted,
     InstanceState,
     Reject,
     Resubmit,
@@ -38,7 +40,7 @@ from flowforge.store import (
     recent_decisions,
     save_instance,
 )
-from flowforge.usecases.done import Done, audit_detail
+from flowforge.usecases.done import Done
 from flowforge.usecases.guards import instance_with_task, viewer_of, visible_instance
 from flowforge.views import InstanceView, OpenStep, instance_view, open_steps
 
@@ -218,19 +220,24 @@ class _Acted:
     node_name: str
     form_fields_left_empty: list[str]
     events: tuple[Event, ...]
-    detail: dict[str, Any]
+    detail: AuditDetail
 
 
 def _act_on_task(tx: Tx, principal: Principal, command: Approve | Reject | Transfer) -> _Acted:
     record = instance_with_task(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
-    about = {"task_id": command.task_id, "comment": command.comment}
     return _Acted(
         instance=instance,
         node_name=next(t.node_name for t in instance.tasks if t.task_id == command.task_id),
         form_fields_left_empty=_left_empty(record),
         events=events,
-        detail=about | audit_detail(instance, events),
+        detail=AuditDetail(
+            task_id=command.task_id,
+            comment=command.comment,
+            process_key=instance.process_key,
+            version_no=instance.version_no,
+            events=list(events),
+        ),
     )
 
 
@@ -250,11 +257,11 @@ def remind_approvers(
         note="They see the reminder when they next call list_pending_approvals. No message leaves "
         "this server.",
     )
-    detail = {
-        "process_key": record.version.process_key,
-        "version_no": record.version.version_no,
-        "recipients": view.recipients,
-    }
+    detail = AuditDetail(
+        process_key=record.version.process_key,
+        version_no=record.version.version_no,
+        recipients=view.recipients,
+    )
     return Done(view, "instance", state.id, detail)
 
 
@@ -293,14 +300,23 @@ def resubmit_request(
     engine.check_resubmission(record.state, principal.user_id)
     parsed = parse_form(record.version.definition.form_fields, form)
     instance, events = _applied(tx, record, Resubmit(principal.user_id, parsed))
-    before = record.state.form
-    changes = {
-        name: {"before": before.get(name), "after": parsed.get(name)}
-        for name in dict.fromkeys([*before, *parsed])
-        if before.get(name) != parsed.get(name)
-    }
-    detail = {"changes": changes} | audit_detail(instance, events)
+    [resubmitted] = [event for event in events if isinstance(event, InstanceResubmitted)]
+    detail = AuditDetail(
+        changes=_changes(resubmitted),
+        process_key=instance.process_key,
+        version_no=instance.version_no,
+        events=list(events),
+    )
     return Done(instance, "instance", instance_id, detail)
+
+
+def _changes(resubmitted: InstanceResubmitted) -> dict[str, Change]:
+    before, after = resubmitted.before, resubmitted.after
+    return {
+        name: Change(before=before.get(name), after=after.get(name))
+        for name in dict.fromkeys([*before, *after])
+        if before.get(name) != after.get(name)
+    }
 
 
 def _applied(
@@ -353,7 +369,7 @@ def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[Comm
         "reason for a rejection are the user's, so ask for them. For an approval without a "
         "comment, leave comment out.",
     )
-    return Done(view, "instance", state.id, {"task_id": task.id})
+    return Done(view, "instance", state.id, AuditDetail(task_id=task.id))
 
 
 def _comments(record: InstanceRecord) -> list[EarlierComment]:

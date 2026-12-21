@@ -5,10 +5,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from flowforge.audit_detail import AuditDetail, Change, read_detail
 from flowforge.core.definition import (
     Completion,
     Condition,
@@ -24,11 +25,12 @@ from flowforge.core.definition import (
 from flowforge.core.describe import OPERATOR_SIGNS, literal
 from flowforge.core.directory import Directory
 from flowforge.core.engine import rejected_task
-from flowforge.core.state import InstanceId, InstanceStatus
+from flowforge.core.state import FlowTaken, InstanceId, InstanceStatus, TaskTransferred
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
     AuditEntry,
+    InstanceRecord,
     Tx,
     VersionRecord,
     load_directory,
@@ -41,7 +43,14 @@ from flowforge.store import (
     successes_on_instances,
     versions_of,
 )
-from flowforge.views import ReminderView, TaskView, reminder_views, task_views
+from flowforge.views import (
+    ReminderView,
+    Standing,
+    TaskView,
+    reminder_views,
+    standing_at,
+    task_views,
+)
 from flowforge.web.layout import Place, layout
 
 MAX_REQUESTS = 100
@@ -102,6 +111,25 @@ class TaskBoard(TaskView):
     node_name: str = Field(exclude=True)
 
 
+StepStatus = Literal[
+    "not_reached",
+    "pending",
+    "rejected",
+    "cancelled",
+    "approved",
+    "joining",  # waits at a join for the other branches
+    "passed",  # a step that nobody has to approve
+]
+
+
+class StepBoard(Standing):
+    """How one step of the version stands. A step is current while it is held or joining."""
+
+    node_id: str
+    status: StepStatus
+    held_by: list[str]  # its approvers, or the applicant while the request is returned
+
+
 class RequestBoard(BaseModel):
     id: str
     process_key: str
@@ -112,15 +140,12 @@ class RequestBoard(BaseModel):
     returned_by: str | None  # the task that was rejected, while the request is returned
     form: dict[str, Scalar]
     at: list[str]  # the node of every token
+    # Every one of the version. Those with tasks come first, in the order the request reached them.
+    steps: list[StepBoard]
     tasks: list[TaskBoard]
     taken: list[str]  # ids of the flows it went through
     notified: dict[str, list[str]]  # user ids by node
     reminders: list[ReminderView]  # sent by the applicant, oldest first
-
-
-class Change(BaseModel):
-    before: Scalar | None  # None when the field was empty
-    after: Scalar | None
 
 
 class Activity(BaseModel):
@@ -270,18 +295,47 @@ def _draw(drawn: _Drawing) -> tuple[tuple[DiagramNode, ...], tuple[DiagramFlow, 
     )
 
 
-def _events(entry: AuditEntry, kind: str) -> list[dict[str, Any]]:
-    events = (entry.detail or {}).get("events", [])
-    return [event for event in events if event["type"] == kind]
+def _route(detail: AuditDetail) -> list[FlowTaken]:
+    return [event for event in detail.events if isinstance(event, FlowTaken)]
 
 
-def _route(entry: AuditEntry) -> list[str]:
-    return [event["flow_id"] for event in _events(entry, "FlowTaken")]
+def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard]:
+    state = record.state
+    passed = {node_id for flow in taken for node_id in (flow.source, flow.target)}
+    resting = {token.node_id for token in state.tokens}
+
+    def status(node_id: str, at: Standing) -> StepStatus:
+        if at.rejected_by:
+            return "rejected"
+        if at.waiting_for:
+            return "pending"
+        if at.cancelled_for:
+            return "cancelled"
+        if at.approved_by:
+            return "approved"
+        if node_id in resting:
+            return "joining"
+        return "passed" if node_id in passed else "not_reached"
+
+    steps = []
+    for node_id in dict.fromkeys([*(task.node_id for task in state.tasks), *record.defn.nodes]):
+        at = standing_at(state, node_id)
+        stopped = at.rejected_by or at.cancelled_for
+        steps.append(
+            StepBoard(
+                **dict(at),
+                node_id=node_id,
+                status=status(node_id, at),
+                held_by=at.waiting_for or ([state.applicant] if stopped else []),
+            )
+        )
+    return steps
 
 
 def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> RequestBoard:
     record = load_instance(tx, instance_id)
     state = record.state
+    taken = [flow for entry in history for flow in _route(read_detail(entry.detail))]
     return RequestBoard(
         id=state.id,
         process_key=record.version.process_key,
@@ -292,8 +346,9 @@ def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> 
         returned_by=rejected_task(state).id if state.status == "returned" else None,
         form=dict(state.form),
         at=[token.node_id for token in state.tokens],
+        steps=_steps(record, taken),
         tasks=[TaskBoard(**dict(view)) for view in task_views(record)],
-        taken=[flow for entry in history for flow in _route(entry)],
+        taken=[flow.flow_id for flow in taken],
         notified={
             sent.node_id: sorted(sent.recipients) for sent in load_notifications(tx, state.id)
         },
@@ -302,7 +357,10 @@ def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> 
 
 
 def _activity(id_: int, entry: AuditEntry) -> Activity:
-    detail = entry.detail or {}
+    detail = read_detail(entry.detail)
+    received: list[str] = [
+        event.receiver for event in detail.events if isinstance(event, TaskTransferred)
+    ]
     request_id = None
     if entry.target_type == "instance":
         request_id = entry.target_id
@@ -316,16 +374,13 @@ def _activity(id_: int, entry: AuditEntry) -> Activity:
         lookup=entry.tool in LOOKUPS,
         outcome=entry.outcome,
         error_code=entry.error_code,
-        process_key=entry.target_id
-        if entry.target_type == "process"
-        else detail.get("process_key"),
-        version_no=detail.get("version_no"),
+        process_key=entry.target_id if entry.target_type == "process" else detail.process_key,
+        version_no=detail.version_no,
         request_id=request_id,
-        task_id=detail.get("task_id") or (entry.target_id if entry.target_type == "task" else None),
-        comment=detail.get("comment"),
-        changes=detail.get("changes"),
-        route=_route(entry),
-        to=[event["receiver"] for event in _events(entry, "TaskTransferred")]
-        or detail.get("recipients", []),
-        is_replay=detail.get("is_replay", False),
+        task_id=detail.task_id or (entry.target_id if entry.target_type == "task" else None),
+        comment=detail.comment,
+        changes=detail.changes,
+        route=[flow.flow_id for flow in _route(detail)],
+        to=received or detail.recipients,
+        is_replay=detail.is_replay,
     )

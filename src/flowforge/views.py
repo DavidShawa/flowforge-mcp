@@ -9,8 +9,8 @@ from pydantic import BaseModel
 
 from flowforge.core.definition import Completion, Scalar, UserTask
 from flowforge.core.directory import Directory
-from flowforge.core.engine import handovers_of, rejected_task
-from flowforge.core.state import Handover, InstanceId, InstanceStatus, TaskStatus
+from flowforge.core.engine import handovers_of, rejected_task, standing_tasks
+from flowforge.core.state import Handover, InstanceId, InstanceState, InstanceStatus, TaskStatus
 from flowforge.store import (
     AuditEntry,
     InstanceRecord,
@@ -36,6 +36,16 @@ class TransferView(BaseModel):
     from_user_id: str
     to_user_id: str
     comment: str | None  # a note to the person who received the task
+
+
+class Standing(BaseModel):
+    """The people at one step, by how their tasks stand now and in the order of those tasks."""
+
+    approved_by: list[str]
+    waiting_for: list[str]
+    rejected_by: str | None
+    cancelled_for: list[str]  # whom the rejection spared a decision
+    transfers: list[TransferView]  # the last one of each task that was handed over
 
 
 class TaskView(BaseModel):
@@ -165,20 +175,38 @@ def reminder_views(tx: Tx, instance_id: InstanceId) -> list[ReminderView]:
     ]
 
 
+def standing_at(state: InstanceState, node_id: str) -> Standing:
+    tasks = standing_tasks(state, node_id)
+
+    def asked(status: TaskStatus) -> list[str]:
+        found = [sorted(task.candidates) for task in tasks if task.status == status]
+        return list(dict.fromkeys(user_id for candidates in found for user_id in candidates))
+
+    def acted(status: TaskStatus) -> list[str]:
+        return [task.acted_by for task in tasks if task.status == status and task.acted_by]
+
+    return Standing(
+        approved_by=acted("approved"),
+        waiting_for=asked("pending"),
+        rejected_by=next(iter(acted("rejected")), None),
+        cancelled_for=asked("cancelled"),
+        transfers=_transfer_views(last for task in tasks for last in task.handovers[-1:]),
+    )
+
+
 def open_steps(record: InstanceRecord) -> list[OpenStep]:
     steps = []
     for node_id in dict.fromkeys(t.node_id for t in record.state.tasks if t.status == "pending"):
         node = record.defn.nodes[node_id]
         assert isinstance(node, UserTask)
-        tasks = [task for task in record.state.tasks if task.node_id == node_id]
-        pending = [task.candidates for task in tasks if task.status == "pending"]
+        standing = standing_at(record.state, node_id)
         steps.append(
             OpenStep(
                 node_id=node_id,
                 name=node.name,
                 completion=node.completion,
-                approved_by=[t.acted_by for t in tasks if t.status == "approved" and t.acted_by],
-                waiting_for=sorted(frozenset().union(*pending)),
+                approved_by=standing.approved_by,
+                waiting_for=sorted(standing.waiting_for),
             )
         )
     return steps

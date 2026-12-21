@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from flowforge.audit_detail import AuditDetail
 from flowforge.core.definition import ProcessDefinition, VersionStatus, parse_definition
 from flowforge.core.describe import describe, form_lines, outline
 from flowforge.core.directory import Directory, Principal, Role
@@ -114,7 +115,7 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
     """Validates the draft."""
     draft = draft_of(visible_process(tx, principal, process_key))
     report = _report(draft.definition, load_directory(tx))
-    detail = {"version_no": draft.version_no, "valid": report.valid}
+    detail = AuditDetail(version_no=draft.version_no, valid=report.valid)
     return Done(report, "process", process_key, detail)
 
 
@@ -136,7 +137,11 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
         added=list((after - before).elements()),
         definition_sha256=_sha256(published.definition),
     )
-    detail = view.model_dump(include={"version_no", "replaces_version", "definition_sha256"})
+    detail = AuditDetail(
+        version_no=view.version_no,
+        replaces_version=view.replaces_version,
+        definition_sha256=view.definition_sha256,
+    )
     return Done(view, "process", process_key, detail)
 
 
@@ -184,11 +189,11 @@ def _saved_draft(tx: Tx, draft: VersionRecord) -> Done[DraftView]:
         version_no=draft.version_no,
         validation=_report(draft.definition, load_directory(tx)),
     )
-    detail = {
-        "version_no": draft.version_no,
-        "definition_sha256": _sha256(draft.definition),
-        "valid": view.validation.valid,
-    }
+    detail = AuditDetail(
+        version_no=draft.version_no,
+        definition_sha256=_sha256(draft.definition),
+        valid=view.validation.valid,
+    )
     return Done(view, "process", draft.process_key, detail)
 
 

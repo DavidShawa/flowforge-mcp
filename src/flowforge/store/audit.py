@@ -25,7 +25,7 @@ class AuditEntry:
     target_id: str | None
     outcome: Outcome
     error_code: str | None = None
-    detail: dict[str, Any] | None = None
+    detail: dict[str, Any] | None = None  # as stored. audit_detail.read_detail() reads it
 
 
 def insert_audit(tx: Tx, entry: AuditEntry) -> None:

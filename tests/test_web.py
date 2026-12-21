@@ -1,56 +1,31 @@
 import json
 import os
 import socket
-import sqlite3
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from contextlib import closing
-from datetime import UTC, datetime
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from definitions import PURCHASE, purchase
+from office import Office, execute
 
-from flowforge import usecases, web
-from flowforge.calls import App, audit_entry
+from flowforge import web
 from flowforge.core.definition import ProcessDefinition
-from flowforge.core.directory import UserId
-from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.validation import IssueCode
 from flowforge.examples import load_example
 from flowforge.policy import POLICY
-from flowforge.store import Store, insert_audit, insert_process, load_directory
+from flowforge.store import insert_process
 from flowforge.web.board import Board, read_board
 from flowforge.web.layout import layout
 
 
-@pytest.fixture
-def store(tmp_path: Path) -> Store:
-    store = Store(tmp_path / "flowforge.db")
-    store.initialize()
-    return store
-
-
-def call(store: Store, user_id: str, tool: str, **arguments: Any) -> Any:
-    """What the server does for one call that needs no confirmation: the change and its row."""
-    with store.write() as tx:
-        principal = load_directory(tx).principal(UserId(user_id))
-        now = App(store, principal).now()
-        done = getattr(usecases, tool)(tx, principal, **arguments)
-        insert_audit(tx, audit_entry(now, principal, tool, arguments, done))
-    return done.data
-
-
-def publish(store: Store, name: str) -> None:
-    call(store, "alice", "create_process", definition=load_example(name))
-    call(store, "alice", "publish_process", process_key=name)
-
-
-def board(store: Store) -> Board:
-    with store.read() as tx:
+def board(office: Office) -> Board:
+    with office.store.read() as tx:
         return read_board(tx)
 
 
@@ -83,70 +58,56 @@ def test_a_layout_takes_any_draft(flows: list[tuple[str, str]]) -> None:
 # --- Board ---
 
 
-def test_an_empty_database_gives_an_empty_board(store: Store) -> None:
-    empty = board(store)
+def test_an_empty_database_gives_an_empty_board(empty_office: Office) -> None:
+    empty = board(empty_office)
     assert (empty.processes, empty.requests, empty.activity) == ([], [], [])
     assert len(empty.people) == 10
 
 
-def test_a_request_shows_its_route_and_who_was_told(store: Store) -> None:
-    publish(store, "purchase_approval")
-    form = {"item": "Oscilloscope", "amount": 8000}
-    request = call(
-        store, "dana", "start_process_instance", process_key="purchase_approval", form=form
-    )
-    call(store, "maya", "approve_request", task_id=request.tasks[0].task_id, comment="For the lab")
+def test_a_request_shows_its_route_and_who_was_told(office: Office) -> None:
+    office.buy()
+    office.approve("maya", comment="For the lab")
 
-    [shown] = board(store).requests
+    [shown] = board(office).requests
     assert shown.taken == ["to_manager", "to_check", "to_finance"]
     assert shown.at == ["finance_review"]
     assert [(task.status, task.acted_by) for task in shown.tasks] == [
         ("approved", "maya"),
         ("pending", None),
     ]
-    newest = board(store).activity[0]
+    newest = board(office).activity[0]
     assert newest.route == ["to_check", "to_finance"]
     assert (newest.request_id, newest.comment) == ("REQ-0001", "For the lab")
 
-    call(store, "frank", "approve_request", task_id=shown.tasks[1].task_id)
-    [shown] = board(store).requests
+    office.approve("frank")
+    [shown] = board(office).requests
     assert (shown.status, shown.at) == ("completed", [])
     assert shown.notified == {"notify_office": ["olivia"]}
 
 
-def test_a_join_keeps_the_copy_that_arrived_first(store: Store) -> None:
-    publish(store, "equipment_request")
+def equipment(office: Office) -> str:
+    """A request that waits for the reviews of IT and of finance side by side."""
+    office.publish(load_example("equipment_request"))
     form = {"equipment": "laptop", "estimated_cost": 1800}
-    request = call(
-        store, "dana", "start_process_instance", process_key="equipment_request", form=form
-    )
-    task = next(task for task in request.tasks if task.node_id == "it_review")
-    call(store, "ines", "approve_request", task_id=task.task_id)
-    assert sorted(board(store).requests[0].at) == ["finance_review", "merge"]
+    view = office.ok("dana", "start_process_instance", process_key="equipment_request", form=form)
+    return str(view["instance_id"])
 
 
-def countersigned(store: Store) -> str:
-    """A request that fiona has approved and that still needs frank."""
-    definition = load_example("purchase_approval")
-    [finance] = [node for node in definition["nodes"] if node["id"] == "finance_review"]
-    finance["completion"] = "all"
-    call(store, "alice", "create_process", definition=definition)
-    call(store, "alice", "publish_process", process_key="purchase_approval")
-    form = {"item": "Oscilloscope", "amount": 8000}
-    call(store, "dana", "start_process_instance", process_key="purchase_approval", form=form)
-    decide(store, "maya", "approve_request")
-    decide(store, "fiona", "approve_request")
-    return "REQ-0001"
+def test_a_join_keeps_the_copy_that_arrived_first(office: Office) -> None:
+    equipment(office)
+    office.approve("ines")
+    assert sorted(board(office).requests[0].at) == ["finance_review", "merge"]
 
 
-def decide(store: Store, user_id: str, tool: str, **arguments: Any) -> None:
-    """Acts on the first task that waits for this person."""
-    waiting = call(store, user_id, "list_pending_approvals").items
-    call(store, user_id, tool, task_id=waiting[0].task_id, **arguments)
+@pytest.fixture
+def half_approved(countersigned: Office) -> Office:
+    """REQ-0001 by dana, which fiona has approved and which still needs frank."""
+    countersigned.approve("fiona")
+    return countersigned
 
 
-def at_finance(store: Store) -> list[tuple[int, str, list[str], str | None]]:
-    [request] = board(store).requests
+def at_finance(office: Office) -> list[tuple[int, str, list[str], str | None]]:
+    [request] = board(office).requests
     return [
         (task.round, task.status, task.candidates, task.acted_by)
         for task in request.tasks
@@ -154,30 +115,30 @@ def at_finance(store: Store) -> list[tuple[int, str, list[str], str | None]]:
     ]
 
 
-def test_a_countersigned_step_shows_who_has_approved_and_who_is_awaited(store: Store) -> None:
-    countersigned(store)
-    [version] = board(store).processes[0].versions
+def test_a_countersigned_step_shows_who_has_approved_and_who_is_awaited(
+    half_approved: Office,
+) -> None:
+    [version] = board(half_approved).processes[0].versions
     assert {node.id: node.completion for node in version.nodes if node.completion} == {
         "manager_approval": "any",
         "finance_review": "all",
     }
-    assert at_finance(store) == [
+    assert at_finance(half_approved) == [
         (1, "approved", ["fiona"], "fiona"),
         (1, "pending", ["frank"], None),
     ]
 
 
-def test_a_rejected_request_shows_who_sent_it_back_and_why(store: Store) -> None:
-    countersigned(store)
-    assert board(store).requests[0].returned_by is None
+def test_a_rejected_request_shows_who_sent_it_back_and_why(half_approved: Office) -> None:
+    assert board(half_approved).requests[0].returned_by is None
 
-    decide(store, "frank", "reject_request", comment="Rent one instead")
-    [request] = board(store).requests
+    half_approved.reject("frank", "Rent one instead")
+    [request] = board(half_approved).requests
     assert (request.status, request.round, request.at) == ("returned", 1, ["finance_review"])
     [rejected] = [task for task in request.tasks if task.task_id == request.returned_by]
     assert (rejected.node_id, rejected.status) == ("finance_review", "rejected")
     assert (rejected.acted_by, rejected.comment) == ("frank", "Rent one instead")
-    newest = board(store).activity[0]
+    newest = board(half_approved).activity[0]
     assert (newest.tool, newest.request_id, newest.comment, newest.changes, newest.route) == (
         "reject_request",
         "REQ-0001",
@@ -187,12 +148,10 @@ def test_a_rejected_request_shows_who_sent_it_back_and_why(store: Store) -> None
     )
 
 
-def test_a_cancelled_task_names_the_rejection_that_cancelled_it(store: Store) -> None:
-    publish(store, "equipment_request")
-    form = {"equipment": "laptop", "estimated_cost": 1800}
-    call(store, "dana", "start_process_instance", process_key="equipment_request", form=form)
-    decide(store, "ines", "reject_request", comment="Pick a monitor")
-    [request] = board(store).requests
+def test_a_cancelled_task_names_the_rejection_that_cancelled_it(office: Office) -> None:
+    equipment(office)
+    office.reject("ines", "Pick a monitor")
+    [request] = board(office).requests
     assert request.returned_by is not None
     assert {task.node_id: (task.status, task.cancelled_by) for task in request.tasks} == {
         "it_review": ("rejected", None),
@@ -200,38 +159,36 @@ def test_a_cancelled_task_names_the_rejection_that_cancelled_it(store: Store) ->
     }
 
 
-def test_a_resubmission_starts_a_round_and_shows_what_changed(store: Store) -> None:
-    request_id = countersigned(store)
-    decide(store, "frank", "reject_request", comment="Rent one instead")
+def test_a_resubmission_starts_a_round_and_shows_what_changed(half_approved: Office) -> None:
+    half_approved.reject("frank", "Rent one instead")
     form = {"item": "Oscilloscope", "amount": 6000, "justification": "Rented"}
-    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
+    half_approved.resubmit(6000, justification="Rented")
 
-    [request] = board(store).requests
+    [request] = board(half_approved).requests
     assert (request.status, request.round, request.returned_by) == ("running", 2, None)
     assert request.form == form
-    assert at_finance(store) == [
+    assert at_finance(half_approved) == [
         (1, "approved", ["fiona"], "fiona"),
         (1, "rejected", ["frank"], "frank"),
         (2, "pending", ["frank"], None),
     ]
-    newest = board(store).activity[0]
+    newest = board(half_approved).activity[0]
     assert newest.tool == "resubmit_request" and newest.changes is not None
     assert {name: (c.before, c.after) for name, c in newest.changes.items()} == {
         "amount": (8000, 6000),
         "justification": (None, "Rented"),
     }
 
-    decide(store, "frank", "reject_request", comment="Still too much")
-    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
-    assert board(store).requests[0].round == 3
-    assert board(store).activity[0].changes == {}
+    half_approved.reject("frank", "Still too much")
+    half_approved.resubmit(6000, justification="Rented")
+    assert board(half_approved).requests[0].round == 3
+    assert board(half_approved).activity[0].changes == {}
 
 
-def test_a_transferred_task_shows_its_new_holder_and_the_note(store: Store) -> None:
-    countersigned(store)
-    decide(store, "frank", "transfer_task", to_user_id="ines", comment="You know them")
-    assert at_finance(store)[1] == (1, "pending", ["ines"], None)
-    newest = board(store).activity[0]
+def test_a_transferred_task_shows_its_new_holder_and_the_note(half_approved: Office) -> None:
+    half_approved.transfer("frank", "ines", comment="You know them")
+    assert at_finance(half_approved)[1] == (1, "pending", ["ines"], None)
+    newest = board(half_approved).activity[0]
     assert (newest.tool, newest.request_id, newest.comment, newest.route, newest.lookup) == (
         "transfer_task",
         "REQ-0001",
@@ -243,10 +200,10 @@ def test_a_transferred_task_shows_its_new_holder_and_the_note(store: Store) -> N
 
 
 def transfers(
-    store: Store, round_: int, kind: str = "transfers"
+    office: Office, round_: int, kind: str = "transfers"
 ) -> list[tuple[str, str, str | None]]:
     """From whom, to whom and the note, for every task of this round."""
-    [request] = board(store).requests
+    [request] = board(office).requests
     return [
         (transfer.from_user_id, transfer.to_user_id, transfer.comment)
         for task in request.tasks
@@ -256,60 +213,51 @@ def transfers(
 
 
 def test_a_task_keeps_its_own_transfers_apart_from_those_before_a_resubmission(
-    store: Store,
+    half_approved: Office,
 ) -> None:
-    request_id = countersigned(store)
-    assert transfers(store, 1) == []
-    decide(store, "frank", "transfer_task", to_user_id="ines", comment="You know them")
-    decide(store, "ines", "transfer_task", to_user_id="ivan")
+    assert transfers(half_approved, 1) == []
+    half_approved.transfer("frank", "ines", comment="You know them")
+    half_approved.transfer("ines", "ivan")
     passed_on = [("frank", "ines", "You know them"), ("ines", "ivan", None)]
-    assert transfers(store, 1) == passed_on
+    assert transfers(half_approved, 1) == passed_on
 
-    decide(store, "ivan", "reject_request", comment="Rent one instead")
-    form = {"item": "Oscilloscope", "amount": 6000}
-    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
-    assert transfers(store, 2) == []
-    assert transfers(store, 2, "inherited_transfers") == passed_on
+    half_approved.reject("ivan", "Rent one instead")
+    half_approved.resubmit()
+    assert transfers(half_approved, 2) == []
+    assert transfers(half_approved, 2, "inherited_transfers") == passed_on
 
-    decide(store, "ivan", "transfer_task", to_user_id="ines", comment="You know them")
-    assert transfers(store, 2) == [("ivan", "ines", "You know them")]
-    assert transfers(store, 2, "inherited_transfers") == passed_on
+    half_approved.transfer("ivan", "ines", comment="You know them")
+    assert transfers(half_approved, 2) == [("ivan", "ines", "You know them")]
+    assert transfers(half_approved, 2, "inherited_transfers") == passed_on
 
 
-def test_a_request_shows_when_its_approvers_were_reminded(store: Store) -> None:
-    request_id = countersigned(store)
-    assert board(store).requests[0].reminders == []
-    times = [datetime(2026, 12, 21, hour, tzinfo=UTC) for hour in (9, 15)]
-    for time in times:
-        call(store, "dana", "remind_approvers", instance_id=request_id, now=lambda at=time: at)
+def test_a_request_shows_when_its_approvers_were_reminded(half_approved: Office) -> None:
+    assert board(half_approved).requests[0].reminders == []
+    times = []
+    for _ in range(2):
+        half_approved.time += timedelta(hours=6)
+        half_approved.ok("dana", "remind_approvers", instance_id="REQ-0001")
+        times.append(half_approved.time)
 
-    [request] = board(store).requests
+    [request] = board(half_approved).requests
     assert [(r.reminded_at, r.recipients) for r in request.reminders] == [
         (times[0], ["frank"]),
         (times[1], ["frank"]),
     ]
-    newest = board(store).activity[0]
+    newest = board(half_approved).activity[0]
     assert (newest.tool, newest.request_id, newest.to, newest.lookup) == (
         "remind_approvers",
-        request_id,
+        "REQ-0001",
         ["frank"],
         False,
     )
 
 
-def test_a_repeated_start_is_told_from_the_first_one(store: Store) -> None:
-    publish(store, "purchase_approval")
-    form = {"item": "Oscilloscope", "amount": 8000}
+def test_a_repeated_start_is_told_from_the_first_one(office: Office) -> None:
+    start = {"process_key": PURCHASE, "form": {"item": "Oscilloscope", "amount": 8000}}
     for _ in range(2):
-        call(
-            store,
-            "dana",
-            "start_process_instance",
-            process_key="purchase_approval",
-            form=form,
-            idempotency_key="osc-1",
-        )
-    now = board(store)
+        office.ok("dana", "start_process_instance", **start, idempotency_key="osc-1")
+    now = board(office)
     assert [request.id for request in now.requests] == ["REQ-0001"]
     again, first = now.activity[:2]
     assert [(e.tool, e.request_id, e.outcome) for e in (again, first)] == [
@@ -319,13 +267,12 @@ def test_a_repeated_start_is_told_from_the_first_one(store: Store) -> None:
     assert (again.is_replay, again.route) == (True, [])
 
 
-def test_a_dry_run_belongs_to_its_process_and_moves_no_request(store: Store) -> None:
-    countersigned(store)
-    before = board(store).requests
+def test_a_dry_run_belongs_to_its_process_and_moves_no_request(half_approved: Office) -> None:
+    before = board(half_approved).requests
     form = {"item": "Oscilloscope", "amount": 8000}
-    call(store, "dana", "simulate_request", process_key="purchase_approval", form=form)
-    assert board(store).requests == before
-    newest = board(store).activity[0]
+    half_approved.ok("dana", "simulate_request", process_key=PURCHASE, form=form)
+    assert board(half_approved).requests == before
+    newest = board(half_approved).activity[0]
     assert (newest.process_key, newest.version_no, newest.request_id, newest.route) == (
         "purchase_approval",
         1,
@@ -334,9 +281,8 @@ def test_a_dry_run_belongs_to_its_process_and_moves_no_request(store: Store) -> 
     )
 
 
-def test_a_form_field_shows_its_smallest_value(store: Store) -> None:
-    publish(store, "purchase_approval")
-    [version] = board(store).processes[0].versions
+def test_a_form_field_shows_its_smallest_value(office: Office) -> None:
+    [version] = board(office).processes[0].versions
     assert {field.name: field.min for field in version.form} == {
         "item": None,
         "amount": 0.01,
@@ -344,19 +290,12 @@ def test_a_form_field_shows_its_smallest_value(store: Store) -> None:
     }
 
 
-def test_every_version_is_shown_and_only_drafts_have_issues(store: Store) -> None:
-    publish(store, "purchase_approval")
-    call(store, "alice", "create_draft_from_published", process_key="purchase_approval")
-    definition = load_example("purchase_approval")
+def test_every_version_is_shown_and_only_drafts_have_issues(office: Office) -> None:
+    office.ok("alice", "create_draft_from_published", process_key=PURCHASE)
+    definition = purchase()
     definition["flows"][2]["condition"]["field"] = "total"
-    call(
-        store,
-        "alice",
-        "update_process_draft",
-        process_key="purchase_approval",
-        definition=definition,
-    )
-    [process] = board(store).processes
+    office.ok("alice", "update_process_draft", process_key=PURCHASE, definition=definition)
+    [process] = board(office).processes
     assert process.current_version == 1
     draft, published = process.versions
     assert [issue.code for issue in draft.issues] == ["UNKNOWN_FIELD"]
@@ -372,41 +311,245 @@ def test_every_version_is_shown_and_only_drafts_have_issues(store: Store) -> Non
     }
 
 
-def test_a_draft_with_repeated_ids_and_loose_ends_is_drawn(store: Store) -> None:
-    definition = load_example("purchase_approval")
+def test_a_draft_with_repeated_ids_and_loose_ends_is_drawn(empty_office: Office) -> None:
+    definition = purchase()
     definition["nodes"].append(definition["nodes"][1])
     definition["flows"].append({"id": "loose", "source": "done", "target": "nowhere"})
-    with store.write() as tx:
+    with empty_office.store.write() as tx:
         insert_process(tx, ProcessDefinition.model_validate(definition))
-    [version] = board(store).processes[0].versions
+    [version] = board(empty_office).processes[0].versions
     assert len(version.nodes) == 6 and "loose" not in [flow.id for flow in version.flows]
     assert {issue.code for issue in version.issues} >= {"DUPLICATE_ID", "DANGLING_FLOW"}
 
 
-def test_a_refused_approval_belongs_to_its_request(store: Store) -> None:
-    with store.write() as tx:
-        principal = load_directory(tx).principal(UserId("ines"))
-        refusal = DomainError(ErrorCode.NOT_ASSIGNEE, "No.")
-        arguments = {"task_id": "REQ-0007-T3"}
-        now = App(store, principal).now()
-        insert_audit(tx, audit_entry(now, principal, "approve_request", arguments, refusal))
-    [entry] = board(store).activity
+def test_a_refused_approval_belongs_to_its_request(office: Office) -> None:
+    office.buy()
+    task_id = office.task("maya")
+    office.refused("dana", "approve_request", "NOT_ASSIGNEE", task_id=task_id)
+    entry = board(office).activity[0]
     assert (entry.request_id, entry.task_id, entry.outcome, entry.error_code) == (
-        "REQ-0007",
-        "REQ-0007-T3",
+        "REQ-0001",
+        "REQ-0001-T2",
         "denied",
         "NOT_ASSIGNEE",
     )
+
+
+# --- How each step stands. The page draws this as it is, so every rule about it is tested here. ---
+
+NOBODY = {
+    "approved_by": [],
+    "waiting_for": [],
+    "rejected_by": None,
+    "cancelled_for": [],
+    "transfers": [],
+    "held_by": [],
+}
+
+
+def steps(office: Office, instance_id: str = "REQ-0001") -> dict[str, Any]:
+    """The steps of a request as JSON, by node. Whatever is empty is left out."""
+    [request] = [r for r in board(office).requests if r.id == instance_id]
+    found = [step.model_dump() for step in request.steps]
+    assert all(step.keys() == NOBODY.keys() | {"node_id", "status"} for step in found)
+    return {
+        step["node_id"]: {
+            name: value
+            for name, value in step.items()
+            if name != "node_id" and value != NOBODY.get(name)
+        }
+        for step in found
+    }
+
+
+APPROVED_BY_MAYA = {"status": "approved", "approved_by": ["maya"]}
+PASSED = {"status": "passed"}
+NOT_REACHED = {"status": "not_reached"}
+
+
+def test_every_step_says_whether_it_is_passed_current_or_not_reached(
+    half_approved: Office,
+) -> None:
+    assert steps(half_approved) == {
+        "submitted": PASSED,
+        "manager_approval": APPROVED_BY_MAYA,
+        "amount_check": PASSED,
+        "finance_review": {
+            "status": "pending",
+            "approved_by": ["fiona"],
+            "waiting_for": ["frank"],
+            "held_by": ["frank"],
+        },
+        "notify_office": NOT_REACHED,
+        "done": NOT_REACHED,
+    }
+    half_approved.approve("frank")
+    assert steps(half_approved) == {
+        "submitted": PASSED,
+        "manager_approval": APPROVED_BY_MAYA,
+        "amount_check": PASSED,
+        "finance_review": {"status": "approved", "approved_by": ["fiona", "frank"]},
+        "notify_office": PASSED,
+        "done": PASSED,
+    }
+
+
+def test_a_step_on_a_branch_that_was_not_taken_is_not_reached(office: Office) -> None:
+    office.buy(300)
+    office.approve("maya")
+    assert steps(office)["finance_review"] == NOT_REACHED
+    assert steps(office)["done"] == PASSED
+
+
+def test_a_returned_request_is_with_its_applicant_at_the_step_that_rejected_it(
+    half_approved: Office,
+) -> None:
+    half_approved.reject("frank", "Rent one instead")
+    assert steps(half_approved)["finance_review"] == {
+        "status": "rejected",
+        "approved_by": ["fiona"],
+        "rejected_by": "frank",
+        "held_by": ["dana"],
+    }
+    assert steps(half_approved)["manager_approval"] == APPROVED_BY_MAYA
+
+
+def test_a_step_names_those_whom_its_rejection_spared_a_decision(countersigned: Office) -> None:
+    countersigned.reject("fiona", "Rent one instead")
+    assert steps(countersigned)["finance_review"] == {
+        "status": "rejected",
+        "rejected_by": "fiona",
+        "cancelled_for": ["frank"],
+        "held_by": ["dana"],
+    }
+
+
+def test_a_second_round_forgets_the_rejection_and_keeps_the_approval(
+    half_approved: Office,
+) -> None:
+    half_approved.reject("frank", "Rent one instead")
+    half_approved.resubmit()
+    waiting = {
+        "status": "pending",
+        "approved_by": ["fiona"],
+        "waiting_for": ["frank"],
+        "held_by": ["frank"],
+    }
+    assert steps(half_approved)["finance_review"] == waiting
+
+    half_approved.reject("frank", "Still too much")
+    assert steps(half_approved)["finance_review"]["rejected_by"] == "frank"
+    half_approved.resubmit()
+    assert steps(half_approved)["finance_review"] == waiting
+
+
+def test_a_transferred_task_is_with_its_receiver_and_names_its_last_transfer(
+    half_approved: Office,
+) -> None:
+    def handed_over(giver: str, receiver: str, comment: str | None) -> dict[str, Any]:
+        last = {"from_user_id": giver, "to_user_id": receiver, "comment": comment}
+        return {
+            "status": "pending",
+            "approved_by": ["fiona"],
+            "waiting_for": [receiver],
+            "transfers": [last],
+            "held_by": [receiver],
+        }
+
+    half_approved.transfer("frank", "ines", comment="You know them")
+    assert steps(half_approved)["finance_review"] == handed_over("frank", "ines", "You know them")
+    half_approved.transfer("ines", "ivan")
+    last = handed_over("ines", "ivan", None)
+    assert steps(half_approved)["finance_review"] == last
+
+    # The task of the next round goes to the same person, so what is said about it stays true.
+    half_approved.reject("ivan", "Rent one instead")
+    half_approved.resubmit()
+    assert steps(half_approved)["finance_review"] == last
+
+
+def test_people_are_named_in_the_order_of_their_tasks(countersigned: Office) -> None:
+    countersigned.transfer("fiona", "marcus")
+    countersigned.transfer("frank", "alice")
+    step = steps(countersigned)["finance_review"]
+    assert step["waiting_for"] == step["held_by"] == ["marcus", "alice"]
+    assert [one["from_user_id"] for one in step["transfers"]] == ["fiona", "frank"]
+
+
+def test_parallel_branches_stand_apart_until_they_join(office: Office) -> None:
+    equipment(office)
+    it, finance = ["ines", "ivan"], ["fiona", "frank"]
+    for_finance = {"status": "pending", "waiting_for": finance, "held_by": finance}
+    assert steps(office) == {
+        "submitted": PASSED,
+        "split": PASSED,
+        "it_review": {"status": "pending", "waiting_for": it, "held_by": it},
+        "finance_review": for_finance,
+        "merge": NOT_REACHED,
+        "done": NOT_REACHED,
+    }
+    office.approve("ines")
+    joined = steps(office)
+    assert joined["it_review"] == {"status": "approved", "approved_by": ["ines"]}
+    assert (joined["finance_review"], joined["merge"]) == (for_finance, {"status": "joining"})
+
+    office.reject("frank", "Too dear")
+    returned = steps(office)
+    assert returned["it_review"] == {"status": "approved", "approved_by": ["ines"]}
+    assert returned["finance_review"] == {
+        "status": "rejected",
+        "rejected_by": "frank",
+        "held_by": ["dana"],
+    }
+    assert returned["merge"] == {"status": "joining"}
+
+
+def test_a_rejection_on_one_branch_stops_the_other(office: Office) -> None:
+    equipment(office)
+    office.reject("ines", "Pick a monitor")
+    returned = steps(office)
+    assert returned["it_review"] == {
+        "status": "rejected",
+        "rejected_by": "ines",
+        "held_by": ["dana"],
+    }
+    assert returned["finance_review"] == {
+        "status": "cancelled",
+        "cancelled_for": ["fiona", "frank"],
+        "held_by": ["dana"],
+    }
+
+
+def test_the_steps_that_wait_are_those_that_get_instance_shows_in_the_same_order(
+    office: Office,
+) -> None:
+    """In this process, the branches leave the fork in the reverse order of the list of steps."""
+    definition = load_example("equipment_request")
+    fork = definition["flows"][1:3]
+    definition["flows"][1:3] = reversed(fork)
+    office.publish(definition)
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    office.ok("dana", "start_process_instance", process_key="equipment_request", form=form)
+    waiting = [
+        (step.node_id, step.approved_by, sorted(step.waiting_for))
+        for step in board(office).requests[0].steps
+        if step.status == "pending"
+    ]
+    assert [node_id for node_id, *_ in waiting] == ["finance_review", "it_review"]
+    assert waiting == [
+        (step["node_id"], step["approved_by"], step["waiting_for"])
+        for step in office.show("dana")["current_nodes"]
+    ]
 
 
 # --- The page and its stream, from a real process ---
 
 
 @pytest.fixture
-def page(store: Store, tmp_path: Path) -> Iterator[str]:
+def page(empty_office: Office) -> Iterator[str]:
     process = subprocess.Popen(
         [sys.executable, "-m", "flowforge", "watch", "--port", "0"],
-        env=os.environ | {"FLOWFORGE_DB": str(tmp_path / "flowforge.db")},
+        env=os.environ | {"FLOWFORGE_DB": str(empty_office.path)},
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -424,10 +567,10 @@ def next_board(stream: Any) -> dict[str, Any]:
             return dict(json.loads(line.removeprefix("data: ")))
 
 
-def test_a_change_by_another_process_reaches_an_open_page(store: Store, page: str) -> None:
+def test_a_change_by_another_process_reaches_an_open_page(empty_office: Office, page: str) -> None:
     with urllib.request.urlopen(f"{page}/events", timeout=10) as stream:
         assert next_board(stream)["processes"] == []
-        publish(store, "purchase_approval")
+        empty_office.publish(purchase())
         while not (processes := next_board(stream)["processes"]):
             pass
         assert processes[0]["key"] == "purchase_approval"
@@ -469,25 +612,19 @@ def test_every_tool_has_words_in_both_languages() -> None:
 
 
 def test_a_draft_that_an_earlier_version_saved_with_infinity_is_shown_and_can_be_replaced(
-    store: Store, tmp_path: Path
+    empty_office: Office,
 ) -> None:
-    definition = load_example("purchase_approval")
-    call(store, "alice", "create_process", definition=definition)
+    definition = purchase()
+    empty_office.ok("alice", "create_process", definition=definition)
     stored = json.dumps(definition).replace("5000}", "Infinity}")
     assert "Infinity" in stored
-    with closing(sqlite3.connect(tmp_path / "flowforge.db")) as conn, conn:
-        conn.execute("UPDATE process_versions SET definition = ?", (stored,))
+    execute(empty_office.path, f"UPDATE process_versions SET definition = '{stored}'")
 
-    [version] = board(store).processes[0].versions
+    [version] = board(empty_office).processes[0].versions
     assert "amount > Infinity" in [flow.condition for flow in version.flows]
     assert [issue.code for issue in version.issues] == ["OPERATOR_TYPE_MISMATCH"]
 
-    draft = call(
-        store,
-        "alice",
-        "update_process_draft",
-        process_key="purchase_approval",
-        definition=definition,
-    )
-    assert draft.validation.valid
-    assert board(store).processes[0].versions[0].issues == []
+    change = {"process_key": PURCHASE, "definition": definition}
+    draft = empty_office.ok("alice", "update_process_draft", **change)
+    assert draft["validation"]["valid"]
+    assert board(empty_office).processes[0].versions[0].issues == []

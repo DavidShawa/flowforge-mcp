@@ -1,11 +1,11 @@
 """Trying a form without creating a request, and starting one safely more than once."""
 
 import threading
-from pathlib import Path
 from typing import Any
 
 import pytest
-from office import PURCHASE, Office, purchase
+from definitions import PURCHASE, purchase
+from office import Office
 
 from flowforge.__main__ import find_principal
 from flowforge.core.directory import UserId
@@ -14,13 +14,6 @@ from flowforge.examples import load_example
 from flowforge.usecases import resubmit_request, start_process_instance
 
 FORM = {"item": "Oscilloscope", "amount": 8000}
-
-
-@pytest.fixture
-def office(tmp_path: Path) -> Office:
-    office = Office(tmp_path / "flowforge.db")
-    office.publish(purchase())
-    return office
 
 
 def simulate(office: Office, user: str = "dana", key: str = PURCHASE, **more: Any) -> Any:

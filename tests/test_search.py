@@ -1,10 +1,10 @@
 """Finding requests and reading the audit log."""
 
-from pathlib import Path
 from typing import Any
 
 import pytest
-from office import PURCHASE, Office, purchase
+from definitions import PURCHASE
+from office import Office
 from sqlalchemy import text
 
 from flowforge.examples import load_example
@@ -21,13 +21,6 @@ EVERYONE = (
     "olivia",
     "marcus",
 )
-
-
-@pytest.fixture
-def office(tmp_path: Path) -> Office:
-    office = Office(tmp_path / "flowforge.db")
-    office.publish(purchase())
-    return office
 
 
 @pytest.fixture

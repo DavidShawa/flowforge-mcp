@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from definitions import purchase
 
 from flowforge.core.definition import ProcessDefinition, ValidatedDefinition
 from flowforge.core.directory import Department, DepartmentId, Directory, Role, User, UserId
@@ -55,7 +56,7 @@ def definition(raw: dict[str, Any]) -> ValidatedDefinition:
     return ValidatedDefinition(ProcessDefinition.model_validate(raw))
 
 
-PURCHASE = definition(load_example("purchase_approval"))
+PURCHASE = definition(purchase())
 EQUIPMENT = definition(load_example("equipment_request"))
 
 
@@ -387,16 +388,7 @@ def test_apply_leaves_the_given_state_alone_and_is_repeatable() -> None:
 # --- Everyone has to approve ---
 
 
-def finance_sign_off(completion: str | None) -> ValidatedDefinition:
-    """The purchase example, whose finance review now names how many have to approve."""
-    raw = load_example("purchase_approval")
-    [step] = [node for node in raw["nodes"] if node["id"] == "finance_review"]
-    if completion:
-        step["completion"] = completion
-    return definition(raw)
-
-
-TOGETHER = finance_sign_off("all")
+TOGETHER = definition(purchase(countersigned=True))
 GRACE = UserId("grace")
 THREE = people(FIONA, FELIX, GRACE)
 
@@ -461,7 +453,11 @@ def test_start_finds_a_later_step_for_everyone_that_has_nobody() -> None:
 
 
 def test_one_approval_is_enough_unless_the_step_says_otherwise() -> None:
-    assert finance_sign_off(None) == finance_sign_off("any") != TOGETHER
+    one_is_enough = purchase()
+    [step] = [node for node in one_is_enough["nodes"] if node["id"] == "finance_review"]
+    assert "completion" not in step
+    step["completion"] = "any"
+    assert definition(purchase()) == definition(one_is_enough) != TOGETHER
 
 
 # --- Reject and resubmit ---

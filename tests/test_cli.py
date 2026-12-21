@@ -69,11 +69,6 @@ def test_reset_empties_the_file_named_by_the_environment(tmp_path: Path) -> None
 # --- Real server processes over stdio ---
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
 def server(path: Path, user: str, **env: str) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,

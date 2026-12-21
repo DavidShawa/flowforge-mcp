@@ -3,13 +3,15 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from typing import Literal
 
 from sqlalchemy import ColumnElement, func, or_, select, true
 
+from flowforge.audit_detail import read_detail
 from flowforge.core.definition import Scalar
 from flowforge.core.directory import UserId
-from flowforge.core.state import InstanceId
+from flowforge.core.state import InstanceId, TaskApproved, TaskRejected
 from flowforge.store.database import Tx
 from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
@@ -124,24 +126,32 @@ def recent_decisions(
 ) -> list[Decision]:
     """Newest first, from the other requests that the viewer may see, whatever their version.
 
-    Only the audit log knows when a task was decided.
+    They come from the audit log, because only that knows when a task was decided.
     """
     rows = tx.execute(
-        select(
-            tasks.c.instance_id, tasks.c.status, tasks.c.acted_by, tasks.c.comment, audit_log.c.at
-        )
-        .join_from(tasks, audit_log, audit_log.c.detail["task_id"].as_string() == tasks.c.id)
-        .join(instances, instances.c.id == tasks.c.instance_id)
+        select(instances.c.id, audit_log.c.at, audit_log.c.detail)
+        .join_from(audit_log, instances, audit_log.c.target_id == instances.c.id)
         .join(process_versions)
         .where(
-            audit_log.c.tool.in_(("approve_request", "reject_request")),
+            audit_log.c.target_type == "instance",
             audit_log.c.outcome == "ok",
             process_versions.c.process_key == process_key,
-            tasks.c.node_id == node_id,
             instances.c.id != besides,
             _visible_to(viewer),
         )
         .order_by(audit_log.c.id.desc())
-        .limit(limit)
     )
-    return [Decision(**row._asdict()) for row in rows]
+    decisions = (
+        Decision(
+            instance_id=row.id,
+            status="approved" if isinstance(event, TaskApproved) else "rejected",
+            acted_by=event.actor,
+            comment=detail.comment,
+            at=row.at,
+        )
+        for row in rows
+        for detail in [read_detail(row.detail)]
+        for event in detail.events
+        if isinstance(event, TaskApproved | TaskRejected) and event.node_id == node_id
+    )
+    return list(islice(decisions, limit))

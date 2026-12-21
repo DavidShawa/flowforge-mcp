@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from mcp import Client, types
+from office import dump, execute
 
 from flowforge import usecases
 from flowforge.__main__ import find_principal
@@ -25,23 +26,6 @@ MODES = pytest.mark.parametrize("mode", ["auto", "legacy"])
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 YES = types.ElicitResult(action="accept", content={})
 NO = types.ElicitResult(action="decline")
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
-
-
-@pytest.fixture
-def store(path: Path) -> Store:
-    store = Store(path)
-    store.initialize()
-    return store
 
 
 class Person:
@@ -115,17 +99,6 @@ def audit(store: Store) -> list[AuditEntry]:
 
 def outcomes(store: Store) -> list[tuple[str, str | None]]:
     return [(entry.outcome, entry.error_code) for entry in audit(store)]
-
-
-def execute(path: Path, *statements: str) -> None:
-    with closing(sqlite3.connect(path)) as conn, conn:
-        for statement in statements:
-            conn.execute(statement)
-
-
-def dump(path: Path) -> str:
-    with closing(sqlite3.connect(path)) as conn:
-        return "\n".join(conn.iterdump())
 
 
 def code(envelope: dict[str, Any]) -> str | None:
@@ -479,7 +452,7 @@ async def test_a_raw_token_is_never_stored_or_logged(
         await call(store, "maya", "approve_request", arguments, at=late)
         await call(store, "maya", "approve_request", arguments)
     assert len(audit(store)) == 3
-    assert token not in dump(path)
+    assert token not in "\n".join(dump(path))
     assert token not in caplog.text
 
 

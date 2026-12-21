@@ -13,6 +13,7 @@ from mcp.types import ClientCapabilities, ElicitationCapability, FormElicitation
 from pydantic import BaseModel
 
 from flowforge import confirm
+from flowforge.audit_detail import write_detail
 from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, TokenRequired
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
@@ -143,7 +144,8 @@ def audit_entry(
 ) -> AuditEntry:
     if isinstance(answer, Done):
         target = answer.target_type, answer.target_id
-        return AuditEntry(at, principal.user_id, tool, *target, "ok", detail=answer.detail)
+        detail = write_detail(answer.detail)
+        return AuditEntry(at, principal.user_id, tool, *target, "ok", detail=detail)
     code = _error_info(answer).code
     outcome = AUDIT_OUTCOMES.get(code, "failed")
     return AuditEntry(at, principal.user_id, tool, *_requested_target(arguments), outcome, code)

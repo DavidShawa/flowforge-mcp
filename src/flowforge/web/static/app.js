@@ -1,4 +1,4 @@
-import { decisionMark, drawDiagram, holder, signature, standings } from "./diagram.js";
+import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
 
@@ -249,7 +249,11 @@ function drawNavigation() {
     h("option", { value: address(subject), selected: address(subject) === address(selected) }, text);
   $("jump").replaceChildren(
     h("optgroup", { label: t.processes }, board.processes.map((p) => option(shownVersion(p), p.name))),
-    h("optgroup", { label: t.requests }, board.requests.map((r) => option({ kind: "request", id: r.id }, `${r.id} ${subjectLine(r)}`))),
+    h(
+      "optgroup",
+      { label: t.requests },
+      board.requests.map((r) => option({ kind: "request", id: r.id }, `${r.id} ${subjectLine(r)}`)),
+    ),
   );
   $("jump").disabled = !board.processes.length;
 }
@@ -307,18 +311,15 @@ function requestLink(request) {
 const subjectLine = (request) => text(Object.values(request.form)[0] ?? "");
 
 /** Every step that waits, with who has the request there. */
-function holders(request) {
-  const nodes = new Set(request.tasks.filter((t) => t.status === "pending").map((t) => t.node_id));
-  return [...nodes].map((id) => ({ id, ...holder(request, id, people) }));
-}
+const holders = (request) =>
+  request.steps
+    .filter((step) => step.status === "pending")
+    .map((step) => ({ id: step.node_id, ...people(step.held_by) }));
 
 function standing(request) {
   if (request.status === "completed") return t.completed;
   if (request.status === "returned") return t.returnedTo(nameOf(request.applicant_id));
-  const departments = holders(request).map(({ ply }) => {
-    const index = Number(ply.at(-1));
-    return Number.isNaN(index) ? t.severalDepartments : Object.values(board.departments)[index];
-  });
+  const departments = holders(request).map(({ department }) => department ?? t.severalDepartments);
   return t.holder(allOf([...new Set(departments)]));
 }
 
@@ -335,13 +336,8 @@ async function drawStage(route = []) {
   const process = processOf(request?.process_key ?? selected.key);
   const version = versionOf(process, request?.version_no ?? selected.version);
   document.title = `${request?.id ?? process.name} · Flowforge`;
-  if (request) {
-    drawRequest(request, process, version);
-    const ends = version.flows.filter((flow) => request.taken.includes(flow.id));
-    request.passed = new Set(ends.flatMap((flow) => [flow.source, flow.target]));
-  } else {
-    drawProcess(process, version);
-  }
+  if (request) drawRequest(request, process, version);
+  else drawProcess(process, version);
 
   const known = !request && drawn.key === process.key ? drawn.nodes : null;
   drawn = { key: request ? null : process.key, nodes: new Set(version.nodes.map(signature)) };
@@ -452,7 +448,11 @@ function drawRequest(request, process, version) {
       {},
       h("th", { scope: "row" }, stepName(task.node_id)),
       h("td", {}, h("span", { class: "person" }, h("span", { class: `swatch ${ply}` }), names)),
-      h("td", {}, h("span", { class: `decision ${task.status}` }, decisionMark(task.status), t.decisions[task.status])),
+      h(
+        "td",
+        {},
+        h("span", { class: `decision ${task.status}` }, decisionMark(task.status), t.decisions[task.status]),
+      ),
       h("td", {}, task.comment ?? ""),
     );
     return [decision, ...task.transfers.map(transferRow)];
@@ -461,7 +461,13 @@ function drawRequest(request, process, version) {
     request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, t.round(no))) : null,
     ...tasks.flatMap(row),
   ]);
-  render($("details"), h("h2", {}, t.approvals), countersigns(request, version), reminded(request), table(t.approvalColumns, ...rounds));
+  render(
+    $("details"),
+    h("h2", {}, t.approvals),
+    countersigns(request, version),
+    reminded(request),
+    table(t.approvalColumns, ...rounds),
+  );
 }
 
 function transferRow({ from_user_id, to_user_id, comment }) {
@@ -486,16 +492,16 @@ function reminded({ applicant_id, reminders }) {
 function countersigns(request, version) {
   return version.nodes
     .filter((node) => node.completion === "all")
-    .map((node) => ({ name: node.name, ...standings(request, node.id) }))
-    .filter(({ pending }) => pending.length)
-    .map(({ name, approved, pending }) =>
+    .map((node) => ({ name: node.name, ...stepOf(request, node.id) }))
+    .filter(({ status }) => status === "pending")
+    .map(({ name, approved_by, waiting_for }) =>
       h(
         "p",
         { class: "standing" },
         sentence(t.countersign, {
           step: h("strong", {}, name),
-          approved: approved.length ? allOf(approved.map(nameOf)) : t.nobodyYet,
-          awaited: allOf(pending.map(nameOf)),
+          approved: approved_by.length ? allOf(approved_by.map(nameOf)) : t.nobodyYet,
+          awaited: allOf(waiting_for.map(nameOf)),
         }),
       ),
     );
@@ -514,19 +520,19 @@ function drawProcess(process, version) {
     process.versions.length === 1
       ? h("p", {}, name(version))
       : h(
-      "nav",
-      { class: "versions", "aria-label": t.versions },
-      process.versions.map((v) =>
-        h(
-          "a",
-          {
-            href: address(processSubject(process, v.version_no)),
-            "aria-current": v === version ? "true" : null,
-          },
-          name(v),
+          "nav",
+          { class: "versions", "aria-label": t.versions },
+          process.versions.map((v) =>
+            h(
+              "a",
+              {
+                href: address(processSubject(process, v.version_no)),
+                "aria-current": v === version ? "true" : null,
+              },
+              name(v),
+            ),
+          ),
         ),
-      ),
-    ),
   );
 
   const type = (field) =>
@@ -553,7 +559,12 @@ function drawProcess(process, version) {
             "ul",
             { class: "problems" },
             version.issues.map((issue) =>
-              h("li", {}, icon("refused"), h("span", {}, t.issue(issue, whereIs(issue, version)), " ", h("code", {}, issue.code))),
+              h(
+                "li",
+                {},
+                icon("refused"),
+                h("span", {}, t.issue(issue, whereIs(issue, version)), " ", h("code", {}, issue.code)),
+              ),
             ),
           ),
         ]
@@ -583,7 +594,8 @@ function markProblems(canvas, version) {
 
 function table(heads, ...groups) {
   const head = h("tr", {}, heads.map((text) => h("th", { scope: "col" }, text)));
-  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, head), groups.map((rows) => h("tbody", {}, rows))));
+  const bodies = groups.map((rows) => h("tbody", {}, rows));
+  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, head), bodies));
 }
 
 // --- Activity ---
@@ -678,7 +690,12 @@ function activityRow(entry) {
       entry.comment ? h("p", { class: "comment" }, t.quote(entry.comment)) : null,
       entry.changes ? formChanges(entry.changes) : null,
       nothing ? h("p", {}, nothing) : null,
-      h("p", { class: "call" }, wasRefused ? icon("refused") : null, h("code", {}, entry.error_code ? `${entry.tool} ${entry.error_code}` : entry.tool)),
+      h(
+        "p",
+        { class: "call" },
+        wasRefused ? icon("refused") : null,
+        h("code", {}, entry.error_code ? `${entry.tool} ${entry.error_code}` : entry.tool),
+      ),
     ),
     h("time", { datetime: entry.at }, clock.format(new Date(entry.at))),
   );

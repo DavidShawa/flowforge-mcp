@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from definitions import purchase
+from office import dump
 
+from flowforge.audit_detail import write_detail
 from flowforge.core.directory import Principal, UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.examples import load_example
@@ -32,18 +35,6 @@ from flowforge.views import InstanceView
 UseCase = Callable[..., Done[Any]]
 
 
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
-
-
-@pytest.fixture
-def store(path: Path) -> Store:
-    store = Store(path)
-    store.initialize()
-    return store
-
-
 def principal(tx: Tx, user_id: str) -> Principal:
     return load_directory(tx).principal(UserId(user_id))
 
@@ -62,15 +53,15 @@ def preview(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Any:
         return usecase(tx, principal(tx, user_id), *args).data
 
 
+def recorded(result: Done[Any]) -> dict[str, Any]:
+    """What the audit row of this call says about it."""
+    return write_detail(result.detail)
+
+
 def refused(store: Store, user_id: str, usecase: UseCase, *args: Any) -> DomainError:
     with pytest.raises(DomainError) as caught:
         call(store, user_id, usecase, *args)
     return caught.value
-
-
-def dump(path: Path) -> list[str]:
-    with closing(sqlite3.connect(path)) as conn:
-        return list(conn.iterdump())
 
 
 def notified(path: Path) -> list[tuple[str, str]]:
@@ -78,13 +69,6 @@ def notified(path: Path) -> list[tuple[str, str]]:
         return conn.execute(
             "SELECT instance_id, recipient_id FROM notifications ORDER BY id"
         ).fetchall()
-
-
-def purchase(threshold: float = 5000) -> dict[str, Any]:
-    raw = load_example("purchase_approval")
-    [conditional] = [flow for flow in raw["flows"] if "condition" in flow]
-    conditional["condition"]["value"] = threshold
-    return raw
 
 
 def straight(key: str, *steps: dict[str, Any], **changes: Any) -> dict[str, Any]:
@@ -225,7 +209,7 @@ def test_an_instance_can_complete_at_once(store: Store, path: Path) -> None:
     assert notified(path) == [("REQ-0001", user) for user in managers_by_id]
     [told] = view.notifications
     assert (told.node_id, told.node_name, told.recipients) == ("notice", "Notice", managers_by_id)
-    [event] = [event for event in result.detail["events"] if event["type"] == "Notified"]
+    [event] = [event for event in recorded(result)["events"] if event["type"] == "Notified"]
     assert event["recipients"] == managers_by_id
 
 
@@ -811,19 +795,18 @@ def test_audit_details_explain_what_happened(store: Store) -> None:
 
     for result in (created, published):
         assert (result.target_type, result.target_id) == ("process", "purchase_approval")
-        assert result.detail["version_no"] == 1
-        assert result.detail["definition_sha256"] == published.data.definition_sha256
+        assert recorded(result)["version_no"] == 1
+        assert recorded(result)["definition_sha256"] == published.data.definition_sha256
     for result in (started, approved):
         assert (result.target_type, result.target_id) == ("instance", "REQ-0001")
-        assert (result.detail["process_key"], result.detail["version_no"]) == (
-            "purchase_approval",
-            1,
-        )
+        about = recorded(result)
+        assert (about["process_key"], about["version_no"]) == ("purchase_approval", 1)
     for result in (created, published, started, approved):
-        assert json.loads(json.dumps(result.detail)) == result.detail
+        assert json.loads(json.dumps(recorded(result))) == recorded(result)
 
-    assert (approved.detail["task_id"], approved.detail["comment"]) == (task_id, "Fine")
-    assert approved.detail["events"] == [
+    approval = recorded(approved)
+    assert (approval["task_id"], approval["comment"]) == (task_id, "Fine")
+    assert approval["events"] == [
         {
             "type": "TaskApproved",
             "task_id": task_id,
@@ -857,17 +840,10 @@ def test_a_blank_comment_counts_as_none(store: Store) -> None:
     result = done(store, "maya", approve_request, task_id, " \n ")
     assert result.data.comment is None
     assert result.data.instance.tasks[0].comment is None
-    assert result.detail["comment"] is None
+    assert recorded(result)["comment"] is None
 
 
 # --- Reject and resubmit ---
-
-
-def with_everyone_in_finance() -> dict[str, Any]:
-    raw = purchase()
-    [step] = [node for node in raw["nodes"] if node["id"] == "finance_review"]
-    step["completion"] = "all"
-    return raw
 
 
 def task_of(store: Store, user_id: str) -> str:
@@ -931,7 +907,7 @@ def test_a_rejected_branch_shows_which_tasks_it_cancelled(store: Store) -> None:
 
 
 def test_a_step_for_everyone_shows_who_approved_and_who_is_missing(store: Store) -> None:
-    publish(store, with_everyone_in_finance())
+    publish(store, purchase(countersigned=True))
     call(store, "maya", approve_request, start_purchase(store, 8000).tasks[0].task_id)
 
     def open_step() -> tuple[str, list[str], list[str]]:
@@ -951,7 +927,7 @@ def test_a_step_for_everyone_shows_who_approved_and_who_is_missing(store: Store)
 
 
 def test_the_outline_says_when_everyone_has_to_approve(store: Store) -> None:
-    call(store, "alice", create_process, with_everyone_in_finance())
+    call(store, "alice", create_process, purchase(countersigned=True))
     outline = call(store, "alice", get_process, "purchase_approval").draft.outline
     assert '(approver: role "finance", everyone has to approve)' in outline[2]
     assert "everyone" not in outline[0]
@@ -1046,21 +1022,20 @@ def test_the_audit_details_of_a_rejection_and_a_resubmission(store: Store) -> No
 
     for result in (rejected, resubmitted):
         assert (result.target_type, result.target_id) == ("instance", "REQ-0001")
-        assert (result.detail["process_key"], result.detail["version_no"]) == (
-            "purchase_approval",
-            1,
-        )
-        assert json.loads(json.dumps(result.detail)) == result.detail
-    assert (rejected.detail["task_id"], rejected.detail["comment"]) == (task_id, "Which model?")
-    assert [event["type"] for event in rejected.detail["events"]] == [
+        about = recorded(result)
+        assert (about["process_key"], about["version_no"]) == ("purchase_approval", 1)
+        assert json.loads(json.dumps(recorded(result))) == recorded(result)
+    rejection, resubmission = recorded(rejected), recorded(resubmitted)
+    assert (rejection["task_id"], rejection["comment"]) == (task_id, "Which model?")
+    assert [event["type"] for event in rejection["events"]] == [
         "TaskRejected",
         "InstanceReturned",
     ]
-    assert resubmitted.detail["changes"] == {
+    assert resubmission["changes"] == {
         "amount": {"before": 3000, "after": 2900},
         "justification": {"before": "Lab", "after": None},
     }
-    assert [event["type"] for event in resubmitted.detail["events"]] == [
+    assert [event["type"] for event in resubmission["events"]] == [
         "InstanceResubmitted",
         "TaskCreated",
     ]

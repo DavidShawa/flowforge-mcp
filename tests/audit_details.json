@@ -1,0 +1,62 @@
+{
+  "324f234": [
+    {"version_no": 1, "definition_sha256": "96858b3e6afec69262b56f2687a7570216360de6d99acbbc6b7e01529d34ebb8", "valid": true},
+    {"version_no": 1, "valid": true},
+    {"version_no": 1, "replaces_version": null, "definition_sha256": "96858b3e6afec69262b56f2687a7570216360de6d99acbbc6b7e01529d34ebb8"},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [{"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "candidates": ["maya"]}]},
+    {},
+    {"task_id": "REQ-0001-T2", "comment": "Needed", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "actor": "maya"}, {"type": "FlowTaken", "flow_id": "to_check", "source": "manager_approval", "target": "amount_check"}, {"type": "FlowTaken", "flow_id": "to_finance", "source": "amount_check", "target": "finance_review"}, {"type": "TaskCreated", "task_id": "REQ-0001-T3", "node_id": "finance_review", "candidates": ["fiona", "frank"]}]},
+    {"task_id": "REQ-0001-T3", "comment": null, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0001-T3", "node_id": "finance_review", "actor": "fiona"}, {"type": "FlowTaken", "flow_id": "finance_to_notify", "source": "finance_review", "target": "notify_office"}, {"type": "Notified", "node_id": "notify_office", "recipients": ["olivia"]}, {"type": "FlowTaken", "flow_id": "to_done", "source": "notify_office", "target": "done"}, {"type": "InstanceCompleted"}]},
+    {"task_id": "REQ-0003-T5", "comment": "ok", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0003-T5", "node_id": "finance_review", "actor": "frank"}, {"type": "FlowTaken", "flow_id": "finance_done", "source": "finance_review", "target": "merge"}, {"type": "TokensJoined", "node_id": "merge"}, {"type": "FlowTaken", "flow_id": "to_done", "source": "merge", "target": "done"}, {"type": "InstanceCompleted"}]}
+  ],
+  "69e422b": [
+    {"version_no": 1, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a", "valid": true},
+    {"version_no": 1, "valid": true},
+    {"version_no": 1, "replaces_version": null, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a"},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [{"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "candidates": ["maya"]}]},
+    {},
+    {"task_id": "REQ-0001-T2", "comment": "Needed", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "actor": "maya"}, {"type": "FlowTaken", "flow_id": "to_check", "source": "manager_approval", "target": "amount_check"}, {"type": "FlowTaken", "flow_id": "to_finance", "source": "amount_check", "target": "finance_review"}, {"type": "TaskCreated", "task_id": "REQ-0001-T3", "node_id": "finance_review", "candidates": ["fiona"]}, {"type": "TaskCreated", "task_id": "REQ-0001-T4", "node_id": "finance_review", "candidates": ["frank"]}]},
+    {"task_id": "REQ-0001-T4", "comment": "Smaller", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0001-T4", "node_id": "finance_review", "actor": "frank"}, {"type": "InstanceReturned"}]},
+    {"changes": {"amount": {"before": 8000, "after": 7000.5}, "justification": {"before": null, "after": "ok"}}, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "InstanceResubmitted", "round": 2, "before": {"item": "Oscilloscope", "amount": 8000}, "after": {"item": "Oscilloscope", "amount": 7000.5, "justification": "ok"}}, {"type": "TaskCreated", "task_id": "REQ-0001-T5", "node_id": "finance_review", "candidates": ["frank"]}]},
+    {"task_id": "REQ-0004-T4", "comment": "No", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0004-T4", "node_id": "it_review", "actor": "ines"}, {"type": "TaskCancelled", "task_id": "REQ-0004-T5", "node_id": "finance_review", "cancelled_by": "REQ-0004-T4"}, {"type": "InstanceReturned"}]},
+    {"task_id": "REQ-0003-T5", "comment": "ok", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0003-T5", "node_id": "finance_review", "actor": "frank"}, {"type": "FlowTaken", "flow_id": "finance_done", "source": "finance_review", "target": "merge"}, {"type": "TokensJoined", "node_id": "merge"}, {"type": "FlowTaken", "flow_id": "to_done", "source": "merge", "target": "done"}, {"type": "InstanceCompleted"}]}
+  ],
+  "e580628": [
+    {"version_no": 1, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a", "valid": true},
+    {"version_no": 1, "valid": true},
+    {"version_no": 1, "replaces_version": null, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a"},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [{"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "candidates": ["maya"]}]},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [], "is_replay": true},
+    {"version_no": 1, "version_status": "published", "path": ["submitted", "manager_approval", "amount_check", "finance_review", "notify_office", "done"]},
+    {},
+    {"task_id": "REQ-0001-T2", "comment": "Needed", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "actor": "maya"}, {"type": "FlowTaken", "flow_id": "to_check", "source": "manager_approval", "target": "amount_check"}, {"type": "FlowTaken", "flow_id": "to_finance", "source": "amount_check", "target": "finance_review"}, {"type": "TaskCreated", "task_id": "REQ-0001-T3", "node_id": "finance_review", "candidates": ["fiona"]}, {"type": "TaskCreated", "task_id": "REQ-0001-T4", "node_id": "finance_review", "candidates": ["frank"]}]},
+    {"process_key": "purchase_approval", "version_no": 1, "recipients": ["frank"]},
+    {"task_id": "REQ-0001-T4", "comment": "You know them", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskTransferred", "task_id": "REQ-0001-T4", "node_id": "finance_review", "actor": "frank", "receiver": "ines"}]},
+    {"task_id": "REQ-0001-T4", "comment": "Smaller", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0001-T4", "node_id": "finance_review", "actor": "ines"}, {"type": "InstanceReturned"}]},
+    {"changes": {"amount": {"before": 8000, "after": 7000.5}, "justification": {"before": null, "after": "ok"}}, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "InstanceResubmitted", "round": 2, "before": {"item": "Oscilloscope", "amount": 8000}, "after": {"item": "Oscilloscope", "amount": 7000.5, "justification": "ok"}}, {"type": "TaskCreated", "task_id": "REQ-0001-T5", "node_id": "finance_review", "candidates": ["ines"]}]},
+    {"task_id": "REQ-0003-T4", "comment": "No", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0003-T4", "node_id": "it_review", "actor": "ines"}, {"type": "TaskCancelled", "task_id": "REQ-0003-T5", "node_id": "finance_review", "cancelled_by": "REQ-0003-T4"}, {"type": "InstanceReturned"}]},
+    {"task_id": "REQ-0002-T5", "comment": "ok", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0002-T5", "node_id": "finance_review", "actor": "frank"}, {"type": "FlowTaken", "flow_id": "finance_done", "source": "finance_review", "target": "merge"}, {"type": "TokensJoined", "node_id": "merge"}, {"type": "FlowTaken", "flow_id": "to_done", "source": "merge", "target": "done"}, {"type": "InstanceCompleted"}]},
+    {"filters": {"text": "osc"}, "total_matches": 1},
+    {"filters": {"outcome": "ok"}},
+    {"task_id": "REQ-0004-T2"}
+  ],
+  "e5db3ea": [
+    {"version_no": 1, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a", "valid": true},
+    {"version_no": 1, "valid": true},
+    {"version_no": 1, "replaces_version": null, "definition_sha256": "0c43da7c9fc2ab9dcbc58dc5902cf421ecf88c964964dca73046fbb125a0542a"},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [{"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "candidates": ["maya"]}]},
+    {"process_key": "purchase_approval", "version_no": 1, "events": [], "is_replay": true},
+    {"version_no": 1, "version_status": "published", "path": ["submitted", "manager_approval", "amount_check", "finance_review", "notify_office", "done"]},
+    {},
+    {"task_id": "REQ-0001-T2", "comment": "Needed", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "actor": "maya"}, {"type": "FlowTaken", "flow_id": "to_check", "source": "manager_approval", "target": "amount_check"}, {"type": "FlowTaken", "flow_id": "to_finance", "source": "amount_check", "target": "finance_review"}, {"type": "TaskCreated", "task_id": "REQ-0001-T3", "node_id": "finance_review", "candidates": ["fiona"]}, {"type": "TaskCreated", "task_id": "REQ-0001-T4", "node_id": "finance_review", "candidates": ["frank"]}]},
+    {"process_key": "purchase_approval", "version_no": 1, "recipients": ["frank"]},
+    {"task_id": "REQ-0001-T4", "comment": "You know them", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskTransferred", "task_id": "REQ-0001-T4", "node_id": "finance_review", "actor": "frank", "receiver": "ines"}]},
+    {"task_id": "REQ-0001-T4", "comment": "Smaller", "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0001-T4", "node_id": "finance_review", "actor": "ines"}, {"type": "InstanceReturned"}]},
+    {"changes": {"amount": {"before": 8000, "after": 7000.5}, "justification": {"before": null, "after": "ok"}}, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "InstanceResubmitted", "round": 2, "before": {"item": "Oscilloscope", "amount": 8000}, "after": {"item": "Oscilloscope", "amount": 7000.5, "justification": "ok"}}, {"type": "TaskCreated", "task_id": "REQ-0001-T5", "node_id": "finance_review", "candidates": ["ines"]}]},
+    {"task_id": "REQ-0003-T4", "comment": "No", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskRejected", "task_id": "REQ-0003-T4", "node_id": "it_review", "actor": "ines"}, {"type": "TaskCancelled", "task_id": "REQ-0003-T5", "node_id": "finance_review", "cancelled_by": "REQ-0003-T4"}, {"type": "InstanceReturned"}]},
+    {"task_id": "REQ-0002-T5", "comment": "ok", "process_key": "equipment_request", "version_no": 1, "events": [{"type": "TaskApproved", "task_id": "REQ-0002-T5", "node_id": "finance_review", "actor": "frank"}, {"type": "FlowTaken", "flow_id": "finance_done", "source": "finance_review", "target": "merge"}, {"type": "TokensJoined", "node_id": "merge"}, {"type": "FlowTaken", "flow_id": "to_done", "source": "merge", "target": "done"}, {"type": "InstanceCompleted"}]},
+    {"filters": {"text": "osc"}, "total_matches": 1},
+    {"filters": {"outcome": "ok"}},
+    {"task_id": "REQ-0004-T2"}
+  ]
+}
