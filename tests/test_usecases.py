@@ -1,0 +1,641 @@
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from flowforge.core.directory import Principal, UserId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.examples import load_example
+from flowforge.store import Store, Tx, load_directory
+from flowforge.usecases import (
+    Done,
+    InstanceView,
+    approve_request,
+    create_draft_from_published,
+    create_process,
+    get_definition_schema,
+    get_instance,
+    get_process,
+    list_pending_approvals,
+    publish_process,
+    start_process_instance,
+    update_process_draft,
+    validate_process,
+)
+
+UseCase = Callable[..., Done[Any]]
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "flowforge.db"
+
+
+@pytest.fixture
+def store(path: Path) -> Store:
+    store = Store(path)
+    store.initialize()
+    return store
+
+
+def principal(tx: Tx, user_id: str) -> Principal:
+    user = load_directory(tx).users[UserId(user_id)]
+    return Principal(user.id, user.roles, user.department_id)
+
+
+def done(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Done[Any]:
+    with store.write() as tx:
+        return usecase(tx, principal(tx, user_id), *args)
+
+
+def call(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Any:
+    return done(store, user_id, usecase, *args).data
+
+
+def preview(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Any:
+    with store.preview() as tx:
+        return usecase(tx, principal(tx, user_id), *args).data
+
+
+def refused(store: Store, user_id: str, usecase: UseCase, *args: Any) -> DomainError:
+    with pytest.raises(DomainError) as caught:
+        call(store, user_id, usecase, *args)
+    return caught.value
+
+
+def dump(path: Path) -> list[str]:
+    with closing(sqlite3.connect(path)) as conn:
+        return list(conn.iterdump())
+
+
+def notified(path: Path) -> list[tuple[str, str]]:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute(
+            "SELECT instance_id, recipient_id FROM notifications ORDER BY id"
+        ).fetchall()
+
+
+def purchase(threshold: float = 5000) -> dict[str, Any]:
+    raw = load_example("purchase_approval")
+    [conditional] = [flow for flow in raw["flows"] if "condition" in flow]
+    conditional["condition"]["value"] = threshold
+    return raw
+
+
+def straight(key: str, *steps: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """A definition without branches: start, the steps, end."""
+    nodes = [
+        {"type": "startEvent", "id": "start", "name": "Start"},
+        *steps,
+        {"type": "endEvent", "id": "end", "name": "End"},
+    ]
+    flows = [
+        {"id": f"flow_{i}", "source": a["id"], "target": b["id"]}
+        for i, (a, b) in enumerate(zip(nodes, nodes[1:], strict=False))
+    ]
+    return {"key": key, "name": key, "form_fields": [], "nodes": nodes, "flows": flows} | changes
+
+
+def publish(store: Store, definition: dict[str, Any]) -> None:
+    call(store, "alice", create_process, definition)
+    call(store, "alice", publish_process, definition["key"])
+
+
+def start_purchase(store: Store, amount: int, applicant: str = "dana") -> InstanceView:
+    form = {"item": "Oscilloscope", "amount": amount}
+    view: InstanceView = call(store, applicant, start_process_instance, "purchase_approval", form)
+    return view
+
+
+def inbox(store: Store, user_id: str) -> list[str]:
+    return [item.task_id for item in call(store, user_id, list_pending_approvals).items]
+
+
+def at(view: InstanceView) -> list[str]:
+    return [node.node_id for node in view.current_nodes]
+
+
+# --- The two example processes, end to end ---
+
+
+def test_a_purchase_of_8000_goes_through_the_manager_and_finance(store: Store, path: Path) -> None:
+    draft = call(store, "alice", create_process, purchase())
+    assert (draft.process_key, draft.version_no) == ("purchase_approval", 1)
+    assert draft.validation.valid and draft.validation.issues == []
+    call(store, "alice", publish_process, "purchase_approval")
+
+    request = start_purchase(store, 8000)
+    assert request.instance_id == "REQ-0001"
+    assert (request.applicant_id, request.applicant_name) == ("dana", "Dana Lee")
+    assert request.form == {"item": "Oscilloscope", "amount": 8000}
+    assert (request.status, at(request)) == ("running", ["manager_approval"])
+    [manager_task] = request.tasks
+    assert manager_task.candidates == ["maya"]
+
+    [item] = call(store, "maya", list_pending_approvals).items
+    assert item.model_dump() == {
+        "task_id": manager_task.task_id,
+        "node_name": "Department manager approval",
+        "instance_id": "REQ-0001",
+        "process_name": "Purchase Approval",
+        "applicant_name": "Dana Lee",
+        "form": {"item": "Oscilloscope", "amount": 8000},
+    }
+    assert inbox(store, "fiona") == inbox(store, "dana") == []
+
+    approved = call(store, "maya", approve_request, manager_task.task_id, "  Needed for the lab ")
+    assert (approved.node_name, approved.comment, approved.notified) == (
+        "Department manager approval",
+        "Needed for the lab",
+        [],
+    )
+    assert at(approved.instance) == ["finance_review"]
+    first, finance_task = approved.instance.tasks
+    assert (first.status, first.acted_by, first.comment) == (
+        "approved",
+        "maya",
+        "Needed for the lab",
+    )
+    assert (finance_task.status, finance_task.candidates) == ("pending", ["fiona", "frank"])
+    assert inbox(store, "maya") == []
+    assert inbox(store, "fiona") == inbox(store, "frank") == [finance_task.task_id]
+
+    final = call(store, "frank", approve_request, finance_task.task_id)
+    assert final.notified == ["olivia"]
+    assert (final.instance.status, at(final.instance)) == ("completed", [])
+    assert inbox(store, "fiona") == []
+    assert notified(path) == [("REQ-0001", "olivia")]
+    assert call(store, "dana", get_instance, "REQ-0001") == final.instance
+
+
+def test_a_purchase_of_3000_skips_finance(store: Store, path: Path) -> None:
+    publish(store, purchase())
+    request = start_purchase(store, 3000)
+
+    approved = call(store, "maya", approve_request, request.tasks[0].task_id)
+
+    assert approved.instance.status == "completed"
+    assert [task.node_id for task in approved.instance.tasks] == ["manager_approval"]
+    assert inbox(store, "fiona") == []
+    assert notified(path) == [("REQ-0001", "olivia")]
+
+
+@pytest.mark.parametrize("order", [("ines", "frank"), ("frank", "ines")])
+def test_equipment_waits_for_both_reviews_in_either_order(
+    store: Store, order: tuple[str, str]
+) -> None:
+    publish(store, load_example("equipment_request"))
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    request = call(store, "dana", start_process_instance, "equipment_request", form)
+    assert sorted(at(request)) == ["finance_review", "it_review"]
+    assert {task.node_id: task.candidates for task in request.tasks} == {
+        "it_review": ["ines", "ivan"],
+        "finance_review": ["fiona", "frank"],
+    }
+
+    first, second = order
+    [task_id] = inbox(store, first)
+    halfway = call(store, first, approve_request, task_id).instance
+    waiting = {"ines": "it_review", "frank": "finance_review"}[second]
+    assert halfway.status == "running"
+    assert sorted(at(halfway)) == sorted([waiting, "merge"])
+
+    [task_id] = inbox(store, second)
+    assert call(store, second, approve_request, task_id).instance.status == "completed"
+
+
+def test_an_instance_can_complete_at_once(store: Store, path: Path) -> None:
+    managers = {"kind": "role", "role": "manager"}
+    notice = {"type": "sendTask", "id": "notice", "name": "Notice", "recipients": managers}
+    publish(store, straight("announcement", notice))
+
+    result = done(store, "dana", start_process_instance, "announcement", {})
+
+    view = result.data
+    assert (view.status, view.current_nodes, view.tasks) == ("completed", [], [])
+    managers_by_id = ["fiona", "ivan", "marcus", "maya"]
+    assert notified(path) == [("REQ-0001", user) for user in managers_by_id]
+    [event] = [event for event in result.detail["events"] if event["type"] == "Notified"]
+    assert event["recipients"] == managers_by_id
+
+
+# --- Versions ---
+
+
+def test_a_running_request_keeps_the_threshold_it_started_with(store: Store) -> None:
+    publish(store, purchase(5000))
+    before = start_purchase(store, 8000)
+
+    draft = call(store, "alice", create_draft_from_published, "purchase_approval")
+    assert (draft.version_no, draft.validation.valid) == (2, True)
+    renamed = purchase(10_000) | {"name": "Purchase Approval 2027"}
+    call(store, "alice", update_process_draft, "purchase_approval", renamed)
+    assert start_purchase(store, 8000).version_no == 1  # an unpublished draft changes nothing
+    published = call(store, "alice", publish_process, "purchase_approval")
+    assert (published.version_no, published.replaces_version) == (2, 1)
+    assert published.name == "Purchase Approval 2027"
+    after = start_purchase(store, 8000)
+
+    old = call(store, "maya", approve_request, before.tasks[0].task_id).instance
+    new = call(store, "maya", approve_request, after.tasks[0].task_id).instance
+
+    assert (old.version_no, old.process_name, at(old)) == (
+        1,
+        "Purchase Approval",
+        ["finance_review"],
+    )
+    assert (new.version_no, new.process_name, new.status) == (
+        2,
+        "Purchase Approval 2027",
+        "completed",
+    )
+
+
+def test_a_mistake_is_saved_reported_refused_fixed_and_published(store: Store) -> None:
+    broken = purchase()
+    [flow] = [flow for flow in broken["flows"] if "condition" in flow]
+    flow["condition"]["field"] = "total"
+
+    saved = call(store, "alice", create_process, broken).validation
+    assert not saved.valid
+    [issue] = saved.issues
+    assert (issue.code, issue.element_id) == ("UNKNOWN_FIELD", "to_finance")
+    assert call(store, "alice", validate_process, "purchase_approval") == saved
+    stored = call(store, "alice", get_process, "purchase_approval").draft
+    assert "Finance review (approver: role finance) [total > 5000]" in stored.outline[2]
+
+    error = refused(store, "alice", publish_process, "purchase_approval")
+    assert error.code == ErrorCode.VALIDATION_FAILED
+    assert error.details == {"issues": [issue.model_dump(mode="json")]}
+    json.dumps(error.details)
+    assert call(store, "alice", get_process, "purchase_approval").current is None
+
+    fixed = call(store, "alice", update_process_draft, "purchase_approval", purchase())
+    assert (fixed.version_no, fixed.validation.valid) == (1, True)
+    assert call(store, "alice", validate_process, "purchase_approval").valid
+    published = call(store, "alice", publish_process, "purchase_approval")
+    assert (published.version_no, published.replaces_version) == (1, None)
+
+
+def test_drafts_that_cannot_be_saved(store: Store, path: Path) -> None:
+    call(store, "alice", create_process, purchase())
+    before = dump(path)
+
+    malformed = refused(store, "alice", create_process, purchase() | {"key": "Not A Key"})
+    mismatch = refused(store, "alice", update_process_draft, "other", purchase())
+    unknown = refused(store, "alice", update_process_draft, "other", purchase() | {"key": "other"})
+    repeated = refused(store, "alice", create_process, purchase())
+
+    assert malformed.code == mismatch.code == ErrorCode.INVALID_INPUT
+    for error in (malformed, mismatch):
+        assert error.details and [i["path"] for i in error.details["issues"]] == [["key"]]
+    assert unknown.code == ErrorCode.NOT_FOUND
+    assert repeated.code == ErrorCode.INVALID_STATE
+    assert dump(path) == before
+
+
+def test_draft_steps_need_the_right_state(store: Store) -> None:
+    key = "purchase_approval"
+    for usecase in (validate_process, publish_process, create_draft_from_published):
+        assert refused(store, "alice", usecase, key).code == ErrorCode.NOT_FOUND
+
+    call(store, "alice", create_process, purchase())
+    error = refused(store, "alice", create_draft_from_published, key)
+    assert error.code == ErrorCode.INVALID_STATE  # nothing is published
+
+    call(store, "alice", publish_process, key)
+    for usecase in (validate_process, publish_process):
+        assert refused(store, "alice", usecase, key).code == ErrorCode.INVALID_STATE  # no draft
+
+    call(store, "alice", create_draft_from_published, key)
+    error = refused(store, "alice", create_draft_from_published, key)
+    assert error.code == ErrorCode.INVALID_STATE  # already has a draft
+
+
+# --- Who may do what ---
+
+
+def test_only_a_candidate_approves_and_only_once(store: Store, path: Path) -> None:
+    publish(store, purchase())
+    call(store, "maya", approve_request, start_purchase(store, 8000).tasks[0].task_id)
+    [finance_task] = inbox(store, "fiona")
+    before = dump(path)
+
+    for user in ("evan", "maya", "alice", "dana"):  # outsider, earlier approver, admin, applicant
+        error = refused(store, user, approve_request, finance_task)
+        assert error.code == ErrorCode.NOT_ASSIGNEE
+    assert refused(store, "fiona", approve_request, "REQ-0001-T99").code == ErrorCode.NOT_FOUND
+    assert dump(path) == before
+
+    call(store, "fiona", approve_request, finance_task)
+    for user in ("fiona", "frank"):
+        error = refused(store, user, approve_request, finance_task)
+        assert error.code == ErrorCode.INVALID_STATE
+
+
+def test_an_applicant_who_has_the_role_cannot_approve_their_own_request(store: Store) -> None:
+    publish(store, purchase())
+    request = start_purchase(store, 8000, applicant="frank")
+    call(store, "fiona", approve_request, request.tasks[0].task_id)
+
+    [finance_task] = inbox(store, "fiona")
+    assert inbox(store, "frank") == []
+    error = refused(store, "frank", approve_request, finance_task)
+    assert error.code == ErrorCode.NOT_ASSIGNEE
+
+
+def test_a_request_nobody_else_can_approve_is_not_started(store: Store, path: Path) -> None:
+    publish(store, purchase())
+    before = dump(path)
+
+    form = {"item": "Desk", "amount": 100}
+    error = refused(store, "maya", start_process_instance, "purchase_approval", form)
+
+    assert error.code == ErrorCode.NO_ASSIGNEE
+    assert dump(path) == before
+
+
+def test_a_form_that_does_not_fit_is_refused(store: Store) -> None:
+    publish(store, purchase())
+    form = {"item": "Desk", "amount": "100"}
+    error = refused(store, "dana", start_process_instance, "purchase_approval", form)
+    assert error.code == ErrorCode.INVALID_INPUT
+    assert error.details and [i["path"] for i in error.details["issues"]] == ["amount"]
+
+
+def test_a_request_is_visible_to_those_involved_and_to_admins(store: Store) -> None:
+    publish(store, purchase())
+    request = start_purchase(store, 8000)
+    missing = refused(store, "evan", get_instance, "REQ-9999")
+    assert missing.code == ErrorCode.NOT_FOUND
+
+    def sees(user_id: str) -> bool:
+        try:
+            view = call(store, user_id, get_instance, "REQ-0001")
+        except DomainError as error:
+            assert error.code == missing.code
+            assert error.message == missing.message.replace("REQ-9999", "REQ-0001")
+            assert error.details == missing.details
+            return False
+        assert view.instance_id == "REQ-0001"
+        return True
+
+    everyone = ("alice", "dana", "evan", "maya", "fiona", "frank", "ivan", "olivia")
+    assert {user for user in everyone if sees(user)} == {"alice", "dana", "maya"}
+
+    call(store, "maya", approve_request, request.tasks[0].task_id)
+    call(store, "frank", approve_request, inbox(store, "frank")[0])
+    # Fiona was a candidate but did not act, and Maya's part is over.
+    assert {user for user in everyone if sees(user)} == {"alice", "dana", "maya", "fiona", "frank"}
+
+
+def test_drafts_are_visible_to_admins_only(store: Store) -> None:
+    key = "purchase_approval"
+    missing = refused(store, "dana", get_process, "no_such_process")
+    call(store, "alice", create_process, purchase())
+
+    seen = call(store, "alice", get_process, key)
+    assert seen.current is None
+    assert (seen.draft.version_no, seen.draft.status) == (1, "draft")
+    form = {"item": "Desk", "amount": 100}
+    for error in (
+        refused(store, "dana", get_process, key),
+        refused(store, "dana", start_process_instance, key, form),
+    ):
+        assert (error.code, error.details) == (ErrorCode.NOT_FOUND, missing.details)
+        assert error.message == missing.message.replace("no_such_process", key)
+    error = refused(store, "alice", start_process_instance, key, form)
+    assert error.code == ErrorCode.INVALID_STATE
+
+    call(store, "alice", publish_process, key)
+    call(store, "alice", create_draft_from_published, key)
+    for_admin = call(store, "alice", get_process, key)
+    for_dana = call(store, "dana", get_process, key)
+    assert (for_admin.current.version_no, for_admin.draft.version_no) == (1, 2)
+    assert for_dana.current == for_admin.current
+    assert for_dana.current.status == "published"
+    assert for_dana.draft is None
+
+
+def test_pending_approvals_are_oldest_first(store: Store) -> None:
+    publish(store, purchase())
+    for applicant in ("dana", "evan", "dana"):
+        start_purchase(store, 8000, applicant)
+
+    items = call(store, "maya", list_pending_approvals).items
+    assert [(item.instance_id, item.applicant_name) for item in items] == [
+        ("REQ-0001", "Dana Lee"),
+        ("REQ-0002", "Evan Park"),
+        ("REQ-0003", "Dana Lee"),
+    ]
+    call(store, "maya", approve_request, items[1].task_id)
+    assert inbox(store, "maya") == [items[0].task_id, items[2].task_id]
+
+
+# --- What a confirmation is bound to ---
+
+
+def test_a_preview_returns_what_the_real_run_returns_and_changes_nothing(
+    store: Store, path: Path
+) -> None:
+    def check(user_id: str, usecase: UseCase, *args: Any) -> Any:
+        before = dump(path)
+        previews = [preview(store, user_id, usecase, *args).model_dump_json() for _ in range(2)]
+        assert dump(path) == before
+        real = call(store, user_id, usecase, *args)
+        assert dump(path) != before
+        assert previews == [real.model_dump_json()] * 2
+        return real
+
+    call(store, "alice", create_process, purchase())
+    check("alice", publish_process, "purchase_approval")
+    request = start_purchase(store, 8000)
+    manager_step = check("maya", approve_request, request.tasks[0].task_id, "Fine")
+    check("frank", approve_request, manager_step.instance.tasks[1].task_id)
+
+
+def test_the_publish_view_shows_a_change_the_outline_does_not(store: Store) -> None:
+    call(store, "alice", create_process, purchase())
+    before = preview(store, "alice", publish_process, "purchase_approval")
+
+    relaxed = purchase()
+    relaxed["form_fields"][0]["required"] = False
+    call(store, "alice", update_process_draft, "purchase_approval", relaxed)
+    after = preview(store, "alice", publish_process, "purchase_approval")
+    assert after.outline == before.outline
+    assert after.definition_sha256 != before.definition_sha256
+
+    # The same definition with its JSON keys in another order is the same definition.
+    reordered = dict(reversed(purchase().items()))
+    call(store, "alice", update_process_draft, "purchase_approval", reordered)
+    assert preview(store, "alice", publish_process, "purchase_approval") == before
+
+
+# --- Outline ---
+
+
+def test_the_outline_shows_every_flow_condition_and_approver(store: Store) -> None:
+    call(store, "alice", create_process, purchase())
+    view = call(store, "alice", publish_process, "purchase_approval")
+    assert view.outline == [
+        "Request submitted -> Department manager approval (approver: applicant's manager)",
+        "Department manager approval -> Amount above 5,000 USD?",
+        "Amount above 5,000 USD? -> Finance review (approver: role finance) [amount > 5000]",
+        "Amount above 5,000 USD? -> Notify office administration (notifies: user olivia) [default]",
+        "Finance review -> Notify office administration (notifies: user olivia)",
+        "Notify office administration -> Approved",
+    ]
+
+
+def test_the_outline_of_a_broken_draft_hides_nothing(store: Store) -> None:
+    review = {"type": "userTask", "name": "Review", "assignee": {"kind": "role", "role": "it"}}
+    broken = straight("broken", review | {"id": "first"}, review | {"id": "second"})
+    condition = {"field": "size", "op": "in", "value": ["5000", 5000]}
+    broken["flows"][2] |= {"target": "nowhere", "condition": condition}
+
+    call(store, "alice", create_process, broken)
+
+    assert call(store, "alice", get_process, "broken").draft.outline == [
+        "Start -> Review #first (approver: role it)",
+        "Review #first -> Review #second (approver: role it)",
+        "Review #second -> missing node 'nowhere' [size in [\"5000\", 5000]]",
+    ]
+
+
+# --- Schema ---
+
+
+def test_the_schema_example_can_be_submitted_as_returned(store: Store) -> None:
+    view = call(store, "alice", get_definition_schema).model_dump(mode="json")
+    assert view["roles"] == ["admin", "employee", "manager", "finance", "it"]
+    assert set(view["json_schema"]["properties"]) == set(view["example"])
+    assert call(store, "alice", create_process, view["example"]).validation.valid
+
+
+def test_the_advice_in_the_schema_matches_the_validator(store: Store) -> None:
+    schema = call(store, "alice", get_definition_schema).json_schema
+    assert (
+        "Exclusive branches must meet at one node before a parallel fork" in (schema["description"])
+    )
+
+    def branches_then_fork(*between: dict[str, Any]) -> list[str]:
+        """Two exclusive branches lead to `between`, whose last node forks to two reviews."""
+        ids = [node["id"] for node in between]
+        nodes = [
+            {"type": "startEvent", "id": "start", "name": "Start"},
+            {"type": "exclusiveGateway", "id": "big", "name": "Big?", "default_flow": "no"},
+            *between,
+            *(
+                {
+                    "type": "userTask",
+                    "id": role,
+                    "name": role,
+                    "assignee": {"kind": "role", "role": role},
+                }
+                for role in ("it", "finance")
+            ),
+            {"type": "parallelGateway", "id": "join", "name": "Join"},
+            {"type": "endEvent", "id": "end", "name": "End"},
+        ]
+        big = {"field": "amount", "op": "gt", "value": 5000}
+        flows = [
+            {"id": "begin", "source": "start", "target": "big"},
+            {"id": "yes", "source": "big", "target": ids[0], "condition": big},
+            {"id": "no", "source": "big", "target": ids[0]},
+            *(
+                {"id": f"{a}_out", "source": a, "target": b}
+                for a, b in zip(ids, ids[1:], strict=False)
+            ),
+            {"id": "to_it", "source": ids[-1], "target": "it"},
+            {"id": "to_finance", "source": ids[-1], "target": "finance"},
+            {"id": "it_done", "source": "it", "target": "join"},
+            {"id": "finance_done", "source": "finance", "target": "join"},
+            {"id": "finish", "source": "join", "target": "end"},
+        ]
+        definition = {
+            "key": f"process_{'_'.join(ids)}",
+            "name": "Branches, then a fork",
+            "form_fields": [{"name": "amount", "type": "number"}],
+            "nodes": nodes,
+            "flows": flows,
+        }
+        report = call(store, "alice", create_process, definition).validation
+        return [issue.code for issue in report.issues]
+
+    fork = {"type": "parallelGateway", "id": "fork", "name": "Fork"}
+    parallel = {"type": "parallelGateway", "id": "meet_parallel", "name": "Meet"}
+    exclusive = {
+        "type": "exclusiveGateway",
+        "id": "meet",
+        "name": "Meet",
+        "default_flow": "meet_out",
+    }
+    assert branches_then_fork(fork) == ["MIXED_PARALLEL_GATEWAY"]
+    assert branches_then_fork(parallel, fork) == ["PARALLEL_JOIN_STARVED"]
+    assert branches_then_fork(exclusive, fork) == []
+
+
+# --- What the audit row gets ---
+
+
+def test_audit_details_explain_what_happened(store: Store) -> None:
+    created = done(store, "alice", create_process, purchase())
+    published = done(store, "alice", publish_process, "purchase_approval")
+    form = {"item": "Oscilloscope", "amount": 8000}
+    started = done(store, "dana", start_process_instance, "purchase_approval", form)
+    task_id = started.data.tasks[0].task_id
+    approved = done(store, "maya", approve_request, task_id, " Fine ")
+
+    for result in (created, published):
+        assert (result.target_type, result.target_id) == ("process", "purchase_approval")
+        assert result.detail["version_no"] == 1
+        assert result.detail["definition_sha256"] == published.data.definition_sha256
+    for result in (started, approved):
+        assert (result.target_type, result.target_id) == ("instance", "REQ-0001")
+        assert (result.detail["process_key"], result.detail["version_no"]) == (
+            "purchase_approval",
+            1,
+        )
+    for result in (created, published, started, approved):
+        assert json.loads(json.dumps(result.detail)) == result.detail
+
+    assert (approved.detail["task_id"], approved.detail["comment"]) == (task_id, "Fine")
+    assert approved.detail["events"] == [
+        {
+            "type": "TaskApproved",
+            "task_id": task_id,
+            "node_id": "manager_approval",
+            "actor": "maya",
+        },
+        {
+            "type": "FlowTaken",
+            "flow_id": "to_check",
+            "source": "manager_approval",
+            "target": "amount_check",
+        },
+        {
+            "type": "FlowTaken",
+            "flow_id": "to_finance",
+            "source": "amount_check",
+            "target": "finance_review",
+        },
+        {
+            "type": "TaskCreated",
+            "task_id": approved.data.instance.tasks[1].task_id,
+            "node_id": "finance_review",
+            "candidates": ["fiona", "frank"],
+        },
+    ]
+
+
+def test_a_blank_comment_counts_as_none(store: Store) -> None:
+    publish(store, purchase())
+    task_id = start_purchase(store, 3000).tasks[0].task_id
+    result = done(store, "maya", approve_request, task_id, " \n ")
+    assert result.data.comment is None
+    assert result.data.instance.tasks[0].comment is None
+    assert result.detail["comment"] is None
