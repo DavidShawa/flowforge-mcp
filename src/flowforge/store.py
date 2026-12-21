@@ -319,10 +319,9 @@ class Store:
 
 
 def _is_busy(error: BaseException | None) -> bool:
-    return (
-        isinstance(error, sqlite3.OperationalError)
-        and error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
-    )
+    # Errors that the driver raises itself have no code. The low byte is the primary code.
+    code: int = getattr(error, "sqlite_errorcode", 0)
+    return code & 0xFF == sqlite3.SQLITE_BUSY
 
 
 def _raise_when_busy(context: ExceptionContext) -> None:

@@ -301,6 +301,9 @@ def test_a_new_file_that_stays_locked_is_reported_as_busy(path: Path) -> None:
 def test_another_database_error_is_not_busy(store: Store) -> None:
     with pytest.raises(OperationalError, match="no such table"), store.write() as tx:
         tx.execute(text("SELECT * FROM missing"))
+    # Python raises this one itself, so it has no SQLite error code.
+    with pytest.raises(OperationalError, match="decode"), store.read() as tx:
+        tx.execute(text("SELECT CAST(x'ff' AS TEXT)")).all()
 
 
 def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:

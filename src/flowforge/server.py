@@ -118,14 +118,15 @@ def _audit_failure(store: Store, entry: AuditEntry) -> None:
     try:
         with store.write() as tx:
             insert_audit(tx, entry)
-    except Exception:
-        logger.exception(
-            "No audit row could be written for actor=%r tool=%r target=%r %r code=%r",
+    except Exception as error:
+        logger.error(
+            "No audit row could be written for actor=%r tool=%r target=%r %r code=%r: %r",
             entry.actor_id,
             entry.tool,
             entry.target_type,
             entry.target_id,
             entry.error_code,
+            error,
         )
 
 

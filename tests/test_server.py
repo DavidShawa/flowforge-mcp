@@ -264,6 +264,7 @@ async def test_a_busy_database_is_reported_in_the_envelope(
     assert busy["error"] == BUSY
     # The lock was still taken when the audit row was due, so the log has it instead.
     [record] = caplog.records
+    assert record.exc_info is None  # one line, without a traceback
     for part in ("alice", tool, "purchase_approval", "BUSY"):
         assert part in record.getMessage()
     assert len(audit(store)) == 1
@@ -298,5 +299,6 @@ async def test_a_failed_call_keeps_its_answer_when_the_audit_row_cannot_be_writt
 
     assert refused["error"]["code"] == "PERMISSION_DENIED"
     [record] = caplog.records
+    assert record.exc_info is None  # one line, without a traceback
     for part in ("dana", "create_process", "process", "purchase_approval", "PERMISSION_DENIED"):
         assert part in record.getMessage()
