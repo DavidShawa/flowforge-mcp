@@ -42,6 +42,7 @@ class IssueCode(StrEnum):
     MISSING_CONDITION = "MISSING_CONDITION"
     UNEXPECTED_CONDITION = "UNEXPECTED_CONDITION"
     UNKNOWN_FIELD = "UNKNOWN_FIELD"
+    OPTIONAL_CONDITION_FIELD = "OPTIONAL_CONDITION_FIELD"
     OPERATOR_TYPE_MISMATCH = "OPERATOR_TYPE_MISMATCH"
     UNKNOWN_ROLE = "UNKNOWN_ROLE"
     UNKNOWN_USER = "UNKNOWN_USER"
@@ -326,6 +327,15 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 hint=f"Use one of: {_listed(fields)}. Or add the field to form_fields.",
             )
             continue
+        if not field.required:
+            yield Issue(
+                code=IssueCode.OPTIONAL_CONDITION_FIELD,
+                element_id=flow.id,
+                message=f"The condition on '{flow.id}' reads '{field.name}', which is optional. An "
+                "applicant who leaves it out never meets the condition.",
+                hint=f"Set required to true on the form field '{field.name}', or read a field "
+                "that is required.",
+            )
         operators = OPERATORS[field.type]
         if condition.op not in operators:
             yield Issue(

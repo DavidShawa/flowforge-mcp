@@ -245,6 +245,12 @@ def test_a_condition_reads_a_form_field(purchase: Raw) -> None:
     assert issues_of(purchase) == [("UNKNOWN_FIELD", "to_finance")]
 
 
+def test_a_condition_reads_a_required_field(purchase: Raw) -> None:
+    """Otherwise an applicant skips the finance review by leaving `amount` out."""
+    purchase["form_fields"][1]["required"] = False
+    assert issues_of(purchase) == [("OPTIONAL_CONDITION_FIELD", "to_finance")]
+
+
 ORDERING = ["gt", "gte", "lt", "lte"]
 VALID_VALUE = {
     "string": "laptop",
