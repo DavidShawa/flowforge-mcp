@@ -253,6 +253,36 @@ def test_only_a_candidate_may_approve() -> None:
     assert error(PURCHASE, state, task_id, FIONA) is ErrorCode.NOT_ASSIGNEE
 
 
+def message(state: InstanceState, task_id: TaskId, actor: UserId) -> str:
+    with pytest.raises(DomainError) as caught:
+        apply(PURCHASE, DIRECTORY, state, Approve(task_id, actor))
+    return caught.value.message
+
+
+def test_a_refused_approval_points_to_the_tools_that_help() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    refused = message(state, task_id, FIONA)
+    assert task_id in refused and "list_pending_approvals" in refused
+    assert "fiona" not in refused and "mark" not in refused
+
+    approved, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    returned = replace(state, status="returned")
+    for late, status in ((approved, "approved"), (returned, "returned")):
+        handled = message(late, task_id, MARK)
+        assert task_id in handled and status in handled
+        assert "get_instance" in handled and "P-1" in handled.replace(task_id, "")
+        assert "list_pending_approvals" in handled
+
+
+def test_an_unstaffed_step_is_named_for_the_admin() -> None:
+    with pytest.raises(DomainError) as caught:
+        start_purchase(8000, applicant=FIONA, directory=people(FIONA))
+    assert "Finance review" in caught.value.message
+    assert "admin" in caught.value.message
+    assert "fiona" not in caught.value.message
+
+
 def test_an_unknown_task_is_not_found() -> None:
     state, _ = start_purchase(8000)
     assert error(PURCHASE, state, TaskId("P-1-T999"), MARK) is ErrorCode.NOT_FOUND

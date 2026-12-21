@@ -222,13 +222,21 @@ def apply(
     if command.actor not in task.candidates:
         raise DomainError(
             ErrorCode.NOT_ASSIGNEE,
-            f"{command.actor} is not an assignee of task {task.id}.",
+            f"Only an assignee can approve task {task.id}. list_pending_approvals shows the tasks "
+            "you can approve.",
             {"task_id": task.id, "actor": command.actor},
         )
     if task.status != "pending" or state.status != "running":
+        if task.status != "pending":
+            reason = (
+                f"Task {task.id} is already {task.status}, so there is nothing left to do on it"
+            )
+        else:
+            reason = f"Task {task.id} cannot be approved while its instance is {state.status}"
         raise DomainError(
             ErrorCode.INVALID_STATE,
-            f"Task {task.id} is {task.status} and its instance is {state.status}.",
+            f"{reason}. get_instance shows where {state.id} stands, and list_pending_approvals "
+            "shows the tasks you can approve.",
             {"task_id": task.id, "task_status": task.status, "instance_status": state.status},
         )
 
@@ -276,7 +284,8 @@ def _proceed(
         if not candidates:
             raise DomainError(
                 ErrorCode.NO_ASSIGNEE,
-                f"Nobody other than the applicant can approve '{node.name}'.",
+                f"Nobody other than the applicant can approve '{node.name}'. Nothing was changed. "
+                "An admin has to give this step another approver.",
                 {"node_id": node.id},
             )
         task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")
