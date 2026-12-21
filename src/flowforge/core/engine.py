@@ -4,15 +4,23 @@ from dataclasses import dataclass, replace
 from typing import Literal, NewType
 
 from flowforge.core.definition import (
+    ApplicantManager,
+    AssigneeRule,
     EndEvent,
     ExclusiveGateway,
     ParallelGateway,
+    RoleRule,
     Scalar,
+    SendTask,
     SequenceFlow,
+    StartEvent,
+    UserRule,
     UserTask,
     ValidatedDefinition,
 )
-from flowforge.core.directory import Directory, UserId
+from flowforge.core.directory import Directory, Role, UserId
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.form import holds
 
 InstanceId = NewType("InstanceId", str)
 TokenId = NewType("TokenId", str)
@@ -174,10 +182,111 @@ def start(
     applicant: UserId,
     form: Mapping[str, Scalar],
 ) -> Step:
-    raise NotImplementedError
+    start_event = next(node for node in defn.nodes.values() if isinstance(node, StartEvent))
+    state = InstanceState(
+        id=instance_id,
+        applicant=applicant,
+        form=form,
+        status="running",
+        round=1,
+        next_seq=2,
+        tokens=(Token(TokenId("K1"), start_event.id, None),),
+        tasks=(),
+    )
+    return _proceed(defn, directory, state)
 
 
 def apply(
     defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Command
 ) -> Step:
-    raise NotImplementedError
+    task = next((task for task in state.tasks if task.id == command.task_id), None)
+    if task is None:
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"There is no task {command.task_id}.",
+            {"task_id": command.task_id},
+        )
+    if command.actor not in task.candidates:
+        raise DomainError(
+            ErrorCode.NOT_ASSIGNEE,
+            f"{command.actor} is not an assignee of task {task.id}.",
+            {"task_id": task.id, "actor": command.actor},
+        )
+    if task.status != "pending" or state.status != "running":
+        raise DomainError(
+            ErrorCode.INVALID_STATE,
+            f"Task {task.id} is {task.status} and its instance is {state.status}.",
+            {"task_id": task.id, "task_status": task.status, "instance_status": state.status},
+        )
+
+    approved = replace(task, status="approved", acted_by=command.actor, comment=command.comment)
+    tasks = tuple(approved if t.id == task.id else t for t in state.tasks)
+    held = [t for t in tasks if t.token_id == task.token_id and t.round == state.round]
+    done = all(t.status == "approved" for t in held)
+    released = frozenset({task.token_id}) if done else frozenset[TokenId]()
+
+    after, events = _proceed(defn, directory, replace(state, tasks=tasks), released)
+    return after, (TaskApproved(task.id, task.node_id, command.actor), *events)
+
+
+def _proceed(
+    defn: ValidatedDefinition,
+    directory: Directory,
+    state: InstanceState,
+    released: frozenset[TokenId] = frozenset(),
+) -> Step:
+    """Advance the tokens, then create a task for each one that reached a new user task."""
+
+    def decide(gateway: ExclusiveGateway) -> SequenceFlow:
+        flows = {flow.id: flow for flow in defn.outgoing[gateway.id]}
+        default = flows.pop(gateway.default_flow)
+        matching = (f for f in flows.values() if f.condition and holds(f.condition, state.form))
+        return next(matching, default)
+
+    moved = advance(defn, state.tokens, decide, state.next_seq, released)
+
+    events: list[Event] = []
+    for event in moved.events:
+        events.append(event)
+        if isinstance(event, FlowTaken):
+            target = defn.nodes[event.target]
+            if isinstance(target, SendTask):
+                recipients = _people(target.recipients, directory, state.applicant)
+                events.append(Notified(target.id, recipients))
+
+    created: list[Task] = []
+    for token in moved.tokens:
+        node = defn.nodes[token.node_id]
+        if token in state.tokens or not isinstance(node, UserTask):
+            continue
+        candidates = _people(node.assignee, directory, state.applicant) - {state.applicant}
+        if not candidates:
+            raise DomainError(
+                ErrorCode.NO_ASSIGNEE,
+                f"Nobody other than the applicant can approve '{node.name}'.",
+                {"node_id": node.id},
+            )
+        task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")
+        created.append(Task(task_id, token.id, node.id, state.round, candidates, "pending"))
+        events.append(TaskCreated(task_id, node.id, candidates))
+
+    if not moved.tokens:
+        events.append(InstanceCompleted())
+    after = replace(
+        state,
+        status="running" if moved.tokens else "completed",
+        next_seq=moved.next_seq + len(created),
+        tokens=moved.tokens,
+        tasks=(*state.tasks, *created),
+    )
+    return after, tuple(events)
+
+
+def _people(rule: AssigneeRule, directory: Directory, applicant: UserId) -> frozenset[UserId]:
+    match rule:
+        case ApplicantManager():
+            return frozenset({directory.manager_of(applicant)})
+        case RoleRule():
+            return directory.with_role(Role(rule.role))
+        case UserRule():
+            return frozenset({UserId(rule.user_id)})
