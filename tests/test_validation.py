@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Any
 
@@ -522,6 +523,187 @@ def test_an_inner_exclusive_branch_that_jumps_to_the_outer_join() -> None:
         ("PARALLEL_JOIN_STARVED", "inner_join"),
         ("PARALLEL_JOIN_STARVED", "outer_join"),
     ]
+
+
+# Hints. An agent follows them literally, so each test applies the advice and validates the result.
+
+
+def hint_for(raw: Raw, code: str, element_id: str) -> str:
+    result = validate(parse_definition(raw), DIRECTORY)
+    assert isinstance(result, list)
+    [hint] = [i.hint for i in result if (i.code.value, i.element_id) == (code, element_id)]
+    assert hint
+    return hint
+
+
+def names(hint: str, element_id: str) -> bool:
+    return re.search(rf"\b{re.escape(element_id)}\b", hint) is not None
+
+
+def test_a_missing_default_flow_is_one_without_a_condition(purchase: Raw) -> None:
+    element(purchase, "amount_check")["default_flow"] = "nowhere"
+    hint = hint_for(purchase, "MISSING_DEFAULT_FLOW", "amount_check")
+    assert names(hint, "to_notify") and not names(hint, "to_finance")
+
+    element(purchase, "amount_check")["default_flow"] = "to_notify"
+    assert issues_of(purchase) == []
+
+
+def test_a_missing_default_flow_is_added_when_every_flow_has_a_condition(purchase: Raw) -> None:
+    drop(purchase, "to_notify")
+    hint = hint_for(purchase, "MISSING_DEFAULT_FLOW", "amount_check")
+    assert names(hint, "amount_check") and not names(hint, "to_finance")
+
+    purchase["flows"].append(flow("amount_check", "notify_office"))
+    element(purchase, "amount_check")["default_flow"] = "amount_check>notify_office"
+    assert issues_of(purchase) == []
+
+
+def test_a_default_flow_with_a_condition_gives_way_to_another_flow(purchase: Raw) -> None:
+    element(purchase, "amount_check")["default_flow"] = "to_finance"
+    hint = hint_for(purchase, "UNEXPECTED_CONDITION", "to_finance")
+    assert names(hint, "to_notify")
+
+    element(purchase, "amount_check")["default_flow"] = "to_notify"
+    assert issues_of(purchase) == []
+
+
+def test_a_default_flow_with_a_condition_gives_way_to_a_new_flow(purchase: Raw) -> None:
+    drop(purchase, "to_notify")
+    element(purchase, "amount_check")["default_flow"] = "to_finance"
+    assert names(hint_for(purchase, "UNEXPECTED_CONDITION", "to_finance"), "amount_check")
+
+    purchase["flows"].append(flow("amount_check", "notify_office"))
+    element(purchase, "amount_check")["default_flow"] = "amount_check>notify_office"
+    assert issues_of(purchase) == []
+
+
+def test_a_condition_behind_a_task_moves_to_a_new_gateway(purchase: Raw) -> None:
+    condition = {"field": "amount", "op": "gt", "value": 100}
+    element(purchase, "to_manager")["condition"] = condition
+    hint = hint_for(purchase, "UNEXPECTED_CONDITION", "to_manager")
+    assert names(hint, "submitted") and names(hint, "manager_approval")
+
+    drop(purchase, "to_manager")
+    purchase["nodes"].append(node("exclusiveGateway", "small", default_flow="small>done"))
+    purchase["flows"] += [
+        flow("submitted", "small"),
+        flow("small", "manager_approval", condition),
+        flow("small", "done"),
+    ]
+    assert issues_of(purchase) == []
+
+
+def into_a_fork(kind: str, *flows_in: Raw, **extra: Any) -> Raw:
+    """Two branches of `split` enter `gate`, which forks to `x` and `y`."""
+    return with_graph(
+        [
+            node("startEvent", "start"),
+            node(kind, "split", **extra),
+            node("userTask", "a"),
+            node("userTask", "b"),
+            node("parallelGateway", "gate"),
+            node("userTask", "x"),
+            node("userTask", "y"),
+            node("parallelGateway", "join"),
+            node("endEvent", "end"),
+        ],
+        [
+            flow("start", "split"),
+            flow("split", "a"),
+            flow("split", "b", COSTLY if kind == "exclusiveGateway" else None),
+            *flows_in,
+            flow("gate", "x"),
+            flow("gate", "y"),
+            flow("x", "join"),
+            flow("y", "join"),
+            flow("join", "end"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra", "meeting"),
+    [
+        ("parallelGateway", {}, node("parallelGateway", "meet")),
+        (
+            "exclusiveGateway",
+            {"default_flow": "split>a"},
+            node("exclusiveGateway", "meet", default_flow="meet>gate"),
+        ),
+        ("exclusiveGateway", {"default_flow": "split>a"}, node("userTask", "meet")),
+    ],
+)
+def test_branches_that_enter_a_fork_meet_first(kind: str, extra: Raw, meeting: Raw) -> None:
+    raw = into_a_fork(kind, flow("a", "gate"), flow("b", "gate"), **extra)
+    hint = hint_for(raw, "MIXED_PARALLEL_GATEWAY", "gate")
+    assert names(hint, "gate") and names(hint, meeting["type"].replace("userTask", "task"))
+
+    raw = into_a_fork(kind, flow("a", "meet"), flow("b", "meet"), flow("meet", "gate"), **extra)
+    raw["nodes"].append(meeting)
+    assert issues_of(raw) == []
+
+
+def test_a_parallel_gateway_that_does_nothing_is_removed(purchase: Raw) -> None:
+    purchase["nodes"].append(node("parallelGateway", "gate"))
+    purchase["flows"].append(flow("gate", "done"))
+    element(purchase, "to_done")["target"] = "gate"
+    hint = hint_for(purchase, "MIXED_PARALLEL_GATEWAY", "gate")
+    assert all(names(hint, element_id) for element_id in ("gate", "gate>done", "to_done", "done"))
+
+    drop(purchase, "gate", "gate>done")
+    element(purchase, "to_done")["target"] = "done"
+    assert issues_of(purchase) == []
+
+
+def test_a_branch_that_skips_the_fork_skips_the_join(equipment: Raw) -> None:
+    equipment["nodes"].append(node("exclusiveGateway", "cheap", default_flow="cheap>merge"))
+    equipment["flows"] += [flow("cheap", "split", COSTLY), flow("cheap", "merge")]
+    element(equipment, "to_split")["target"] = "cheap"
+    assert names(hint_for(equipment, "PARALLEL_JOIN_STARVED", "merge"), "done")
+
+    element(equipment, "cheap>merge")["target"] = "done"
+    assert issues_of(equipment) == []
+
+
+def test_a_branch_that_skips_an_inner_fork_meets_its_join_before_the_outer_one() -> None:
+    raw = nested("inner_join")
+    raw["nodes"].append(node("exclusiveGateway", "pick", default_flow="pick>inner_join"))
+    raw["flows"] += [flow("pick", "inner_fork", COSTLY), flow("pick", "inner_join")]
+    element(raw, "outer_fork>inner_fork")["target"] = "pick"
+    hint = hint_for(raw, "PARALLEL_JOIN_STARVED", "inner_join")
+    assert names(hint, "exclusiveGateway") and names(hint, "outer_join")
+
+    raw["nodes"].append(node("exclusiveGateway", "meet", default_flow="meet>outer_join"))
+    raw["flows"].append(flow("meet", "outer_join"))
+    element(raw, "pick>inner_join")["target"] = "meet"
+    element(raw, "inner_join>outer_join")["target"] = "meet"
+    assert issues_of(raw) == []
+
+
+def test_exclusive_branches_that_need_the_join_meet_before_it(equipment: Raw) -> None:
+    add_a_branch_around_the_join(equipment)
+    hint = hint_for(equipment, "PARALLEL_JOIN_STARVED", "merge")
+    assert names(hint, "merge") and names(hint, "exclusiveGateway")
+
+    equipment["nodes"].append(node("exclusiveGateway", "meet", default_flow="meet>merge"))
+    equipment["flows"].append(flow("meet", "merge"))
+    element(equipment, "cheap>merge")["target"] = "meet"
+    element(equipment, "cheap>done")["target"] = "meet"
+    assert issues_of(equipment) == []
+
+
+@pytest.mark.parametrize(("op", "value"), [("gt", 5000), ("gt", "5000"), ("eq", 5000)])
+def test_a_field_of_the_wrong_type_can_change_its_type(purchase: Raw, op: str, value: Any) -> None:
+    purchase["form_fields"][1]["type"] = "string"
+    element(purchase, "to_finance")["condition"].update(op=op, value=value)
+    result = validate(parse_definition(purchase), DIRECTORY)
+    assert isinstance(result, list)
+    assert all(names(i.hint or "", "amount") and names(i.hint or "", "number") for i in result)
+
+    purchase["form_fields"][1]["type"] = "number"
+    element(purchase, "to_finance")["condition"]["value"] = 5000
+    assert issues_of(purchase) == []
 
 
 def exclusive_chain(length: int) -> Raw:

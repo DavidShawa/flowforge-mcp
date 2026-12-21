@@ -10,9 +10,11 @@ from flowforge.core.definition import (
     AssigneeRule,
     EndEvent,
     ExclusiveGateway,
+    FormField,
     ParallelGateway,
     ProcessDefinition,
     RoleRule,
+    Scalar,
     SendTask,
     SequenceFlow,
     StartEvent,
@@ -88,6 +90,8 @@ OPERATORS: Mapping[str, frozenset[str]] = {
     "date": ORDERED,
     "enum": DISCRETE,
 }
+
+MEETING_POINT = "a task, or an exclusiveGateway whose only outgoing flow is its default_flow"
 
 
 @dataclass(frozen=True)
@@ -254,16 +258,38 @@ def _cycles(graph: ValidatedDefinition) -> Iterator[Issue]:
 
 def _mixed_parallel_gateways(graph: ValidatedDefinition) -> Iterator[Issue]:
     for node in graph.nodes.values():
-        into, out = len(graph.incoming[node.id]), len(graph.outgoing[node.id])
+        incoming, outgoing = graph.incoming[node.id], graph.outgoing[node.id]
+        into, out = len(incoming), len(outgoing)
         if isinstance(node, ParallelGateway) and into and out and (into == 1) == (out == 1):
+            if into == 1:
+                hint = (
+                    "Add the parallel branch that is missing. If there is none, remove "
+                    f"'{node.id}' and '{outgoing[0].id}', and set the target of "
+                    f"'{incoming[0].id}' to '{outgoing[0].target}'."
+                )
+            else:
+                hint = (
+                    f"Let '{node.id}' only fork. If the branches that enter it run in parallel, "
+                    "join them with a parallelGateway of their own first, and lead that to "
+                    f"'{node.id}'. If only one of them is ever taken, let them meet at "
+                    f"{MEETING_POINT}, and lead that to '{node.id}'."
+                )
             yield Issue(
                 code=IssueCode.MIXED_PARALLEL_GATEWAY,
                 element_id=node.id,
                 message=f"Parallel gateway '{node.id}' has {into} incoming and {out} outgoing "
                 "flows, so it is neither a fork nor a join.",
-                hint="A fork has 1 incoming and several outgoing flows, a join the reverse. "
-                "Use two gateways to do both, or none if nothing runs in parallel.",
+                hint=hint,
             )
+
+
+def _default_flow_hint(gateway_id: str, outgoing: Iterable[SequenceFlow]) -> str:
+    if free := [flow.id for flow in outgoing if flow.condition is None]:
+        return f"Set default_flow to a flow without a condition: {_listed(free)}."
+    return (
+        f"Add a flow without a condition from '{gateway_id}' to the step that follows when no "
+        "condition holds, and set default_flow to its id."
+    )
 
 
 def _default_flows(graph: ValidatedDefinition) -> Iterator[Issue]:
@@ -278,7 +304,7 @@ def _default_flows(graph: ValidatedDefinition) -> Iterator[Issue]:
                 code=IssueCode.MISSING_DEFAULT_FLOW,
                 element_id=node.id,
                 message=f"default_flow '{node.default_flow}' does not leave gateway '{node.id}'.",
-                hint=f"Set default_flow to one of: {_listed(f.id for f in outgoing)}.",
+                hint=_default_flow_hint(node.id, outgoing),
             )
             continue
         for flow in outgoing:
@@ -299,15 +325,26 @@ def _unexpected_conditions(graph: ValidatedDefinition) -> Iterator[Issue]:
             continue
         if not isinstance(source, ExclusiveGateway):
             why = f"starts at {source.type} '{source.id}', and only exclusive gateways choose"
+            hint = (
+                f"If '{flow.target}' depends on the condition, put an exclusiveGateway between "
+                f"'{source.id}' and '{flow.target}'. Move the condition to its flow to "
+                f"'{flow.target}', and lead its default_flow to the step that follows when the "
+                "condition does not hold. Otherwise remove the condition."
+            )
         elif source.default_flow == flow.id:
             why = f"is the default flow of '{source.id}', taken when no condition holds"
+            hint = (
+                f"{_default_flow_hint(source.id, graph.outgoing[source.id])} Keep the condition. "
+                "Remove it only when this flow is meant for every request that meets none of the "
+                "other conditions."
+            )
         else:
             continue
         yield Issue(
             code=IssueCode.UNEXPECTED_CONDITION,
             element_id=flow.id,
             message=f"Flow '{flow.id}' has a condition but {why}.",
-            hint="Remove the condition, or move it to a non-default flow of an exclusiveGateway.",
+            hint=hint,
         )
 
 
@@ -337,15 +374,16 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 "that is required.",
             )
         operators = OPERATORS[field.type]
+        values = condition.value if isinstance(condition.value, list) else [condition.value]
+        other_type = _other_type(field, condition.op, values)
         if condition.op not in operators:
             yield Issue(
                 code=IssueCode.OPERATOR_TYPE_MISMATCH,
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' uses '{condition.op}' on {field.type} "
                 f"field '{field.name}'.",
-                hint=f"Operators for {field.type}: {_listed(sorted(operators))}.",
+                hint=f"Operators for {field.type}: {_listed(sorted(operators))}." + other_type,
             )
-        values = condition.value if isinstance(condition.value, list) else [condition.value]
         for value in values:
             if wanted := mismatch(field, value):
                 yield Issue(
@@ -353,8 +391,21 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                     element_id=flow.id,
                     message=f"The condition on '{flow.id}' compares {field.type} field "
                     f"'{field.name}' with {value!r}.",
-                    hint=f"Use {wanted}.",
+                    hint=f"Use {wanted}." + other_type,
                 )
+
+
+def _other_type(field: FormField, op: str, values: list[Scalar]) -> str:
+    """Offers the field types that fit the condition as it stands."""
+    supporting = [
+        field.model_copy(update={"type": name})
+        for name, operators in OPERATORS.items()
+        if name not in (field.type, "enum") and op in operators
+    ]
+    fitting = [f.type for f in supporting if not any(mismatch(f, value) for value in values)]
+    if not fitting and op not in OPERATORS[field.type] | DISCRETE:
+        fitting = [f.type for f in supporting]
+    return f" Or change the type of '{field.name}' to {' or '.join(fitting)}." if fitting else ""
 
 
 def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
@@ -468,13 +519,20 @@ def _starved_joins(graph: ValidatedDefinition, run: Run) -> Iterator[Issue]:
     for join_id in dict.fromkeys(token.node_id for token in run.waiting):
         arrived = {token.arrived_via for token in run.waiting if token.node_id == join_id}
         missing = [flow.id for flow in graph.incoming[join_id] if flow.id not in arrived]
+        after = graph.outgoing[join_id][0].target
+        if isinstance(graph.nodes[after], ParallelGateway):
+            around = f"lead it and '{join_id}' to {MEETING_POINT}, and only that to '{after}'"
+        else:
+            around = f"lead it to '{after}'"
         yield Issue(
             code=IssueCode.PARALLEL_JOIN_STARVED,
             element_id=join_id,
             message=f"Join '{join_id}' waits forever for a token on {_listed(missing)}, "
             f"{_when(run)}.",
-            hint="Every flow into a join must bring exactly one token on every path. Bring "
-            "exclusive branches back together before the join, not around it.",
+            hint="Every flow into a join must bring exactly one token on every path. A branch that "
+            f"goes around the fork must also go around '{join_id}': {around}. Exclusive branches "
+            f"that start after the fork must meet before '{join_id}': lead them all to "
+            f"{MEETING_POINT}, and only that to '{join_id}'.",
         )
 
 
