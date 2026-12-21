@@ -169,8 +169,8 @@ class ProcessDefinition(Model):
 class ValidatedDefinition:
     """A definition the engine may run without re-checking it.
 
-    Built in two places only: `validation.validate()`, and `store` when it reads a published
-    version, where being published is the proof.
+    Built only by `validation.validate()` and from published versions, where being published is
+    the proof.
     """
 
     definition: ProcessDefinition
