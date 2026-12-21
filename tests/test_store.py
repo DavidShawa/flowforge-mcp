@@ -1,0 +1,593 @@
+import multiprocessing
+import sqlite3
+import threading
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
+from multiprocessing.synchronize import Barrier
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy.exc import IntegrityError, StatementError
+
+from flowforge.core.definition import ProcessDefinition, Scalar
+from flowforge.core.directory import Role, UserId
+from flowforge.core.engine import (
+    InstanceId,
+    InstanceState,
+    Notified,
+    Task,
+    TaskId,
+    Token,
+    TokenId,
+)
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.examples import load_example
+from flowforge.store import (
+    AuditEntry,
+    ConfirmationToken,
+    Store,
+    Tx,
+    find_confirmation,
+    insert_audit,
+    insert_confirmation,
+    insert_draft,
+    insert_instance,
+    insert_notifications,
+    insert_process,
+    instance_of_task,
+    instances_awaiting,
+    list_audit,
+    load_directory,
+    load_instance,
+    load_process,
+    mark_confirmation_used,
+    next_instance_id,
+    publish_draft,
+    replace_draft,
+    save_instance,
+)
+
+ALICE, DANA, MAYA, FIONA, FRANK, IVAN, INES = map(
+    UserId, ["alice", "dana", "maya", "fiona", "frank", "ivan", "ines"]
+)
+NOW = datetime(2026, 12, 21, 10, 15, 0, 123456, tzinfo=UTC)
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    return tmp_path / "flowforge.db"
+
+
+@pytest.fixture
+def store(path: Path) -> Store:
+    store = Store(path)
+    store.initialize()
+    return store
+
+
+def audit(tool: str, actor: UserId = DANA) -> AuditEntry:
+    return AuditEntry(NOW, actor, tool, None, None, "ok")
+
+
+def purchase(threshold: Scalar = 5000, name: str = "Purchase Approval") -> ProcessDefinition:
+    raw = load_example("purchase_approval") | {"name": name}
+    [conditional] = [flow for flow in raw["flows"] if "condition" in flow]
+    conditional["condition"]["value"] = threshold
+    return ProcessDefinition.model_validate(raw)
+
+
+def publish(tx: Tx, definition: ProcessDefinition) -> int:
+    insert_process(tx, definition)
+    return publish_draft(tx, definition.key).id
+
+
+def pending(task_id: str, *candidates: UserId, token: str = "K1") -> Task:
+    return Task(
+        TaskId(task_id),
+        TokenId(token),
+        "manager_approval",
+        1,
+        frozenset(candidates),
+        "pending",
+    )
+
+
+def running(instance_id: str, *tasks: Task, **changes: Any) -> InstanceState:
+    """One token per task, resting where the task is."""
+    state = InstanceState(
+        id=InstanceId(instance_id),
+        applicant=DANA,
+        form={"item": "Oscilloscope", "amount": 8000},
+        status="running",
+        round=1,
+        next_seq=3,
+        tokens=tuple(Token(task.token_id, task.node_id, "to_manager") for task in tasks),
+        tasks=tasks,
+    )
+    return replace(state, **changes)
+
+
+def raises(code: ErrorCode) -> Any:
+    return pytest.raises(DomainError, check=lambda error: error.code == code)
+
+
+def audited_tools(store: Store) -> list[str]:
+    with store.read() as tx:
+        return [entry.tool for entry in list_audit(tx)]
+
+
+def dump(path: Path) -> list[str]:
+    with closing(sqlite3.connect(path)) as conn:
+        return list(conn.iterdump())
+
+
+# --- Creating the database ---
+
+
+def test_initialize_seeds_the_company_and_creates_the_parent_directory(tmp_path: Path) -> None:
+    store = Store(tmp_path / "missing" / "nested" / "flowforge.db")
+    store.initialize()
+
+    with store.read() as tx:
+        directory = load_directory(tx)
+
+    assert len(directory.users) == 10
+    assert {d.id: d.manager_id for d in directory.departments.values()} == {
+        "operations": "marcus",
+        "engineering": "maya",
+        "finance": "fiona",
+        "it": "ivan",
+    }
+    assert directory.manager_of(DANA) == MAYA
+    assert directory.with_role(Role.FINANCE) == {FIONA, FRANK}
+    assert directory.with_role(Role.IT) == {IVAN, INES}
+    assert directory.with_role(Role.ADMIN) == {ALICE}
+
+
+def test_initialize_again_keeps_existing_rows_and_restores_missing_ones(
+    store: Store, path: Path
+) -> None:
+    with store.write() as tx:
+        insert_audit(tx, audit("kept"))
+    before = dump(path)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DELETE FROM users WHERE id = 'olivia'")
+        conn.execute("UPDATE users SET name = 'Renamed' WHERE id = 'dana'")
+
+    store.initialize()
+
+    with store.read() as tx:
+        directory = load_directory(tx)
+    assert UserId("olivia") in directory.users
+    assert directory.users[DANA].name == "Renamed"
+    assert len(dump(path)) == len(before)
+    assert audited_tools(store) == ["kept"]
+
+
+INITIALIZE_ROUNDS = 10
+
+
+def initialize_repeatedly(directory: Path, barrier: Barrier) -> None:
+    try:
+        for number in range(INITIALIZE_ROUNDS):
+            store = Store(directory / f"race-{number}" / "flowforge.db")
+            barrier.wait(timeout=30)
+            store.initialize()
+    except BaseException:
+        barrier.abort()  # so the other workers fail now instead of waiting for this one
+        raise
+
+
+def test_five_processes_initialize_one_missing_file_at_once(tmp_path: Path, path: Path) -> None:
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(5)
+    workers = [
+        context.Process(target=initialize_repeatedly, args=(tmp_path, barrier)) for _ in range(5)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=60)
+    assert [worker.exitcode for worker in workers] == [0] * 5
+
+    Store(path).initialize()
+    once = dump(path)
+    for number in range(INITIALIZE_ROUNDS):
+        assert dump(tmp_path / f"race-{number}" / "flowforge.db") == once
+
+
+def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, path: Path) -> None:
+    fresh = dump(path)
+    inode = path.stat().st_ino
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        rejected = replace(pending("T1", MAYA), status="rejected", acted_by=MAYA)
+        cancelled = replace(
+            pending("T2", FRANK, token="K2"), status="cancelled", cancelled_by=TaskId("T1")
+        )
+        insert_instance(tx, version_id, running("REQ-0001", rejected, cancelled))
+        insert_notifications(
+            tx, InstanceId("REQ-0001"), [Notified("notify_office", frozenset({ALICE}))]
+        )
+        insert_confirmation(tx, ConfirmationToken("hash", DANA, "print", NOW))
+        insert_audit(tx, audit("old"))
+
+    other = Store(path)
+    with other.read() as tx:
+        assert len(list_audit(tx)) == 1
+        store.reset()
+        assert len(list_audit(tx)) == 1
+
+    assert audited_tools(other) == []
+    assert dump(path) == fresh
+    assert path.stat().st_ino == inode
+    with other.write() as tx:
+        insert_audit(tx, audit("new"))
+    assert audited_tools(store) == ["new"]
+
+
+def test_reset_works_on_a_missing_file(path: Path) -> None:
+    store = Store(path)
+    store.reset()
+    with store.read() as tx:
+        assert len(load_directory(tx).users) == 10
+
+
+# --- Transactions ---
+
+
+@pytest.mark.parametrize("kind", ["write", "preview"])
+def test_write_and_preview_hold_the_write_lock_before_any_statement(
+    store: Store, path: Path, kind: str
+) -> None:
+    with closing(sqlite3.connect(path, timeout=0, isolation_level=None)) as other:
+        with getattr(store, kind)():
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        other.execute("BEGIN IMMEDIATE")
+
+
+def test_a_second_writer_waits_for_the_first_and_sees_its_commit(store: Store, path: Path) -> None:
+    trying, entered = threading.Event(), threading.Event()
+    seen: list[str] = []
+
+    def second() -> None:
+        other = Store(path)
+        trying.set()
+        with other.write() as tx:
+            entered.set()
+            seen.extend(entry.tool for entry in list_audit(tx))
+            insert_audit(tx, audit("second"))
+
+    thread = threading.Thread(target=second)
+    with store.write() as tx:
+        thread.start()
+        assert trying.wait(5)
+        insert_audit(tx, audit("first"))
+        assert not entered.wait(0.3)
+    thread.join(10)
+
+    assert seen == ["first"]
+    assert audited_tools(store) == ["first", "second"]
+
+
+def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:
+    with pytest.raises(RuntimeError, match="boom"), store.write() as tx:
+        insert_audit(tx, audit("lost"))
+        raise RuntimeError("boom")
+    assert audited_tools(store) == []
+
+    with store.write() as tx:
+        insert_audit(tx, audit("next"))
+    assert audited_tools(store) == ["next"]
+
+
+def test_preview_shows_its_changes_inside_and_leaves_nothing_behind(store: Store) -> None:
+    with store.preview() as tx:
+        insert_audit(tx, audit("previewed"))
+        assert [entry.tool for entry in list_audit(tx)] == ["previewed"]
+    assert audited_tools(store) == []
+
+    with pytest.raises(RuntimeError), store.preview() as tx:
+        insert_audit(tx, audit("previewed"))
+        raise RuntimeError
+    assert audited_tools(store) == []
+
+
+def test_a_read_keeps_one_snapshot_and_does_not_block_a_writer(store: Store, path: Path) -> None:
+    with store.read() as tx:
+        assert list_audit(tx) == []
+        with Store(path).write() as other:
+            insert_audit(other, audit("later"))
+        assert list_audit(tx) == []
+    assert audited_tools(store) == ["later"]
+
+
+def test_foreign_keys_are_enforced(store: Store) -> None:
+    with pytest.raises(IntegrityError), store.write() as tx:
+        insert_audit(tx, audit("ghost", UserId("nobody")))
+
+
+def test_a_violation_found_at_commit_rolls_back_and_releases_the_lock(store: Store) -> None:
+    orphan = replace(pending("T1", MAYA), status="cancelled", cancelled_by=TaskId("missing"))
+    with pytest.raises(IntegrityError), store.write() as tx:
+        insert_audit(tx, audit("lost"))
+        insert_instance(tx, publish(tx, purchase()), running("REQ-0001", orphan))
+    assert audited_tools(store) == []
+    with store.write() as tx:
+        insert_audit(tx, audit("next"))
+    assert audited_tools(store) == ["next"]
+
+
+# --- Process versions ---
+
+
+def test_a_new_process_is_a_draft_until_published(store: Store) -> None:
+    with store.write() as tx:
+        draft = insert_process(tx, purchase())
+        assert (draft.version_no, draft.status, draft.definition) == (1, "draft", purchase())
+        record = load_process(tx, "purchase_approval")
+        assert (record.name, record.current, record.draft) == ("Purchase Approval", None, draft)
+
+        published = publish_draft(tx, "purchase_approval")
+        assert published == replace(draft, status="published")
+    with store.read() as tx:
+        record = load_process(tx, "purchase_approval")
+        assert (record.current, record.draft) == (published, None)
+
+
+def test_the_next_draft_leaves_the_current_version_alone_until_published(store: Store) -> None:
+    with store.write() as tx:
+        insert_process(tx, purchase())
+        first = publish_draft(tx, "purchase_approval")
+        second = insert_draft(tx, purchase(7000, "Renamed"))
+        record = load_process(tx, "purchase_approval")
+        assert second.version_no == 2
+        assert (record.name, record.current, record.draft) == ("Purchase Approval", first, second)
+
+        replaced = replace_draft(tx, purchase(10000, "Renamed twice"))
+        assert replaced == replace(second, definition=purchase(10000, "Renamed twice"))
+        assert load_process(tx, "purchase_approval").current == first
+
+        published = publish_draft(tx, "purchase_approval")
+        record = load_process(tx, "purchase_approval")
+        assert (record.name, record.current, record.draft) == ("Renamed twice", published, None)
+        assert insert_draft(tx, purchase()).version_no == 3
+
+
+def test_definitions_keep_int_float_and_bool_apart(store: Store) -> None:
+    for number, threshold in enumerate([5000, 5000.0, True]):
+        definition = purchase(threshold).model_copy(update={"key": f"process_{number}"})
+        with store.write() as tx:
+            insert_process(tx, definition)
+            draft = load_process(tx, definition.key).draft
+        assert draft is not None
+        assert draft.definition.model_dump_json() == definition.model_dump_json()
+
+
+def test_draft_and_publish_rules(store: Store) -> None:
+    with store.write() as tx:
+        for missing in (
+            lambda: load_process(tx, "purchase_approval"),
+            lambda: insert_draft(tx, purchase()),
+            lambda: replace_draft(tx, purchase()),
+            lambda: publish_draft(tx, "purchase_approval"),
+        ):
+            with raises(ErrorCode.NOT_FOUND):
+                missing()
+
+        insert_process(tx, purchase())
+        with raises(ErrorCode.INVALID_STATE):
+            insert_process(tx, purchase())
+        with raises(ErrorCode.INVALID_STATE):
+            insert_draft(tx, purchase())
+
+        publish_draft(tx, "purchase_approval")
+        with raises(ErrorCode.INVALID_STATE):
+            insert_process(tx, purchase())
+        with raises(ErrorCode.INVALID_STATE):
+            replace_draft(tx, purchase(1))
+        with raises(ErrorCode.INVALID_STATE):
+            publish_draft(tx, "purchase_approval")
+
+
+def test_the_database_itself_refuses_a_second_draft_or_a_repeated_version(
+    store: Store, path: Path
+) -> None:
+    with store.write() as tx:
+        publish(tx, purchase())
+        insert_draft(tx, purchase())
+    row = "INSERT INTO process_versions (process_key, version_no, status, definition) VALUES "
+    with closing(sqlite3.connect(path)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(row + "('purchase_approval', 3, 'draft', '{}')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(row + "('purchase_approval', 1, 'published', '{}')")
+        conn.execute(row + "('purchase_approval', 3, 'published', '{}')")
+
+
+# --- Instances ---
+
+
+def test_an_instance_survives_a_round_trip_and_every_later_save(store: Store) -> None:
+    form = {"int": 8000, "float": 8000.0, "true": True, "one": 1, "text": "1", "café": "naïve ✓"}
+    # More than ten tokens and tasks, in an order that sorting by id would not give back.
+    many = [pending(f"T{n}", MAYA, FIONA, token=f"K{n}") for n in (12, 3, 10, 1, 2, 11, 4, 9, 5)]
+    first = running("REQ-0001", *many, form=form, next_seq=13)
+    approved = replace(many[0], status="approved", acted_by=MAYA, comment="Fine")
+    rejected = replace(many[1], status="rejected", acted_by=FIONA, candidates=frozenset({FIONA}))
+    cancelled = replace(many[2], status="cancelled", cancelled_by=rejected.id)
+    retried = replace(pending("T13", FRANK, token="K3"), round=2)
+    later = replace(
+        first,
+        applicant=UserId("evan"),
+        form={"int": 1.0},
+        status="returned",
+        round=2,
+        next_seq=20,
+        tokens=(Token(TokenId("K19"), "merge", None), *reversed(first.tokens[1:3])),
+        tasks=(approved, rejected, cancelled, *many[3:], retried),
+    )
+    completed = replace(later, status="completed", tokens=())
+
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        insert_instance(tx, version_id, first)
+    for state in (first, later, completed):
+        with store.write() as tx:
+            save_instance(tx, state)
+        with store.read() as tx:
+            record = load_instance(tx, state.id)
+        assert record.state == state
+        types = {name: type(value) for name, value in record.state.form.items()}
+        assert types == {name: type(value) for name, value in state.form.items()}
+        assert record.version.id == version_id
+        assert record.defn.definition == purchase()
+
+
+def test_two_instances_stay_on_the_version_they_started_with(store: Store) -> None:
+    with store.write() as tx:
+        old = publish(tx, purchase(5000))
+        insert_instance(tx, old, running("REQ-0001", pending("T1", MAYA)))
+    with store.write() as tx:
+        insert_draft(tx, purchase(10000))
+        new = publish_draft(tx, "purchase_approval").id
+        # Token ids are unique per instance only, so both instances use K1.
+        insert_instance(tx, new, running("REQ-0002", pending("T2", MAYA)))
+    with store.write() as tx:
+        save_instance(tx, running("REQ-0001", pending("T1", MAYA), tokens=()))
+    with store.read() as tx:
+        first = load_instance(tx, InstanceId("REQ-0001"))
+        second = load_instance(tx, InstanceId("REQ-0002"))
+    assert (first.version.version_no, first.defn.definition) == (1, purchase(5000))
+    assert (second.version.version_no, second.defn.definition) == (2, purchase(10000))
+    assert first.state.tokens == ()
+    assert second.state == running("REQ-0002", pending("T2", MAYA))
+
+
+def test_an_instance_needs_a_published_version(store: Store) -> None:
+    with store.write() as tx:
+        draft = insert_process(tx, purchase())
+        with raises(ErrorCode.INVALID_STATE):
+            insert_instance(tx, draft.id, running("REQ-0001"))
+        with raises(ErrorCode.NOT_FOUND):
+            insert_instance(tx, draft.id + 1, running("REQ-0001"))
+
+
+def test_unknown_instances_and_tasks_are_not_found(store: Store) -> None:
+    with store.write() as tx:
+        with raises(ErrorCode.NOT_FOUND):
+            load_instance(tx, InstanceId("REQ-0001"))
+        with raises(ErrorCode.NOT_FOUND):
+            save_instance(tx, running("REQ-0001"))
+        with raises(ErrorCode.NOT_FOUND):
+            instance_of_task(tx, TaskId("T1"))
+
+
+def test_a_state_that_lost_a_task_is_refused(store: Store) -> None:
+    state = running("REQ-0001", pending("T1", MAYA))
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), state)
+    with pytest.raises(ValueError, match="T1"), store.write() as tx:
+        save_instance(tx, replace(state, tasks=()))
+    with store.read() as tx:
+        assert load_instance(tx, state.id).state == state
+
+
+def test_instance_ids_count_up_past_four_digits(store: Store) -> None:
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        assert next_instance_id(tx) == "REQ-0001"
+        for taken, following in [
+            ("REQ-0001", "REQ-0002"),
+            ("REQ-9999", "REQ-10000"),
+            ("REQ-10000", "REQ-10001"),
+        ]:
+            insert_instance(tx, version_id, running(taken))
+            assert next_instance_id(tx) == following
+
+
+def test_instances_awaiting_a_user_are_listed_once_and_oldest_first(store: Store) -> None:
+    done = replace(pending("T4", MAYA), status="approved", acted_by=MAYA)
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        for state in (
+            running("REQ-10000", pending("T1", MAYA)),
+            running("REQ-9999", pending("T2", MAYA, FIONA), pending("T3", MAYA, token="K2")),
+            running("REQ-0001", done, pending("T5", FRANK, token="K2")),
+        ):
+            insert_instance(tx, version_id, state)
+    with store.read() as tx:
+        assert instances_awaiting(tx, MAYA) == ["REQ-9999", "REQ-10000"]
+        assert instances_awaiting(tx, FRANK) == ["REQ-0001"]
+        assert instances_awaiting(tx, DANA) == []
+        assert instance_of_task(tx, TaskId("T3")) == "REQ-9999"
+
+
+def test_notifications_store_one_row_per_recipient(store: Store, path: Path) -> None:
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), running("REQ-0001"))
+        events = [Notified("b", frozenset({MAYA, ALICE})), Notified("a", frozenset({MAYA}))]
+        insert_notifications(tx, InstanceId("REQ-0001"), events)
+        insert_notifications(tx, InstanceId("REQ-0001"), [])
+    # The store has no function that reads notifications yet.
+    with closing(sqlite3.connect(path)) as conn:
+        rows = conn.execute("SELECT instance_id, node_id, recipient_id FROM notifications")
+        assert rows.fetchall() == [
+            ("REQ-0001", "b", "alice"),
+            ("REQ-0001", "b", "maya"),
+            ("REQ-0001", "a", "maya"),
+        ]
+
+
+# --- Confirmation tokens ---
+
+
+def test_a_confirmation_token_round_trips_and_is_used_once(store: Store) -> None:
+    token = ConfirmationToken("hash", MAYA, "print", NOW + timedelta(minutes=5))
+    with store.write() as tx:
+        insert_confirmation(tx, token)
+        insert_confirmation(tx, replace(token, token_hash="untouched"))
+    with store.write() as tx:
+        assert find_confirmation(tx, "hash") == token
+        assert find_confirmation(tx, "other") is None
+        mark_confirmation_used(tx, "hash", NOW)
+    with store.write() as tx:
+        assert find_confirmation(tx, "hash") == replace(token, used_at=NOW)
+        assert find_confirmation(tx, "untouched") == replace(token, token_hash="untouched")
+        for spent in ("hash", "other"):
+            with raises(ErrorCode.CONFIRMATION_INVALID):
+                mark_confirmation_used(tx, spent, NOW + timedelta(minutes=1))
+        assert find_confirmation(tx, "hash") == replace(token, used_at=NOW)
+
+
+# --- Audit ---
+
+
+def test_audit_entries_come_back_whole_in_the_order_written(store: Store) -> None:
+    entries = [
+        AuditEntry(
+            NOW, DANA, "start", "instance", "REQ-0001", "ok", None, {"amount": 8000.0, "n": [1]}
+        ),
+        AuditEntry(NOW - timedelta(hours=1), MAYA, "approve", "task", "T1", "denied", "NOT_FOUND"),
+        AuditEntry(NOW, ALICE, "list", None, None, "failed", "INVALID_INPUT", {}),
+    ]
+    for entry in entries:
+        with store.write() as tx:
+            insert_audit(tx, entry)
+    with store.read() as tx:
+        assert list_audit(tx) == entries
+
+
+def test_datetimes_are_utc_on_the_way_out_and_never_naive_on_the_way_in(store: Store) -> None:
+    local = NOW.astimezone(timezone(timedelta(hours=8)))
+    with store.write() as tx:
+        insert_audit(tx, AuditEntry(local, DANA, "t", None, None, "ok"))
+        [entry] = list_audit(tx)
+    assert entry.at == NOW
+    assert entry.at.utcoffset() == timedelta(0)
+
+    with pytest.raises(StatementError, match="naive"), store.write() as tx:
+        insert_audit(tx, AuditEntry(NOW.replace(tzinfo=None), DANA, "t", None, None, "ok"))
