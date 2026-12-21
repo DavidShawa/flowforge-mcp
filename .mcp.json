@@ -1,0 +1,64 @@
+{
+  "mcpServers": {
+    "flowforge-admin": {
+      "command": "uv",
+      "args": [
+        "run",
+        "flowforge",
+        "serve"
+      ],
+      "env": {
+        "FLOWFORGE_USER": "alice",
+        "FLOWFORGE_DB": "flowforge.db"
+      }
+    },
+    "flowforge-employee": {
+      "command": "uv",
+      "args": [
+        "run",
+        "flowforge",
+        "serve"
+      ],
+      "env": {
+        "FLOWFORGE_USER": "dana",
+        "FLOWFORGE_DB": "flowforge.db"
+      }
+    },
+    "flowforge-manager": {
+      "command": "uv",
+      "args": [
+        "run",
+        "flowforge",
+        "serve"
+      ],
+      "env": {
+        "FLOWFORGE_USER": "maya",
+        "FLOWFORGE_DB": "flowforge.db"
+      }
+    },
+    "flowforge-finance": {
+      "command": "uv",
+      "args": [
+        "run",
+        "flowforge",
+        "serve"
+      ],
+      "env": {
+        "FLOWFORGE_USER": "frank",
+        "FLOWFORGE_DB": "flowforge.db"
+      }
+    },
+    "flowforge-it": {
+      "command": "uv",
+      "args": [
+        "run",
+        "flowforge",
+        "serve"
+      ],
+      "env": {
+        "FLOWFORGE_USER": "ines",
+        "FLOWFORGE_DB": "flowforge.db"
+      }
+    }
+  }
+}

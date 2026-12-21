@@ -65,7 +65,8 @@ src/flowforge/
 	examples/            两份示例定义（JSON）
 	usecases.py          每个工具一个函数
 	store.py             表、事务、状态读写、种子数据
-	confirm.py           预演、指纹、令牌
+	confirm.py           预演、指纹、令牌、摘要
+	policy.py            角色表
 	server.py            MCPServer、工具注册、身份、信封、审计
 	__main__.py          flowforge serve | reset
 tests/
@@ -324,6 +325,7 @@ class ToolResult(BaseModel, Generic[T]):
 | `CONFIRMATION_REQUIRED` | 需要确认。`details` 带摘要、令牌、过期时间、给 agent 的下一步建议 |
 | `CONFIRMATION_DECLINED` | 用户在客户端的确认请求里拒绝或取消 |
 | `CONFIRMATION_INVALID` | 令牌不存在、过期、已用、或与当前操作不匹配 |
+| `INTERNAL_ERROR` | server 意外出错，没有改动。细节只写进 stderr 日志。它只存在于 `server.py`，不是领域错误 |
 
 `create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第四个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
 
@@ -351,11 +353,11 @@ async def approve_request(
 ) -> ToolResult[ApprovalView]: ...
 ```
 
-`confirmation` resolver 按顺序做四件事：
+`confirmation` 由三层 resolver 组成：预演、提问、判定。预演必须单独一层，这样指纹才是提问之前算出的。如果和判定放在一起，旧协议下会在用户答复之后重算，接受一个过期的“同意”。三层合起来按顺序做四件事：
 
 1. 查角色表，再预演。预演是在一个事务里执行真正的用例，然后回滚。任何一步失败就返回 `Failed(error)`，不去问任何人。这里不能抛异常：resolver 里抛的异常会被 SDK 变成纯文本错误，绕过信封（实测）。
 2. 调用带了 `confirmation_token` 时，核对令牌，返回 `Confirmed` 或 `Failed(CONFIRMATION_INVALID)`。
-3. 客户端声明了 elicitation 能力时，用预演结果生成摘要，末尾附指纹短码，返回 `Elicit`。SDK 负责在新旧协议下把请求送到客户端。
+3. 客户端声明了 elicitation 的表单能力时，用预演结果生成摘要，末尾附指纹短码，返回 `Elicit`。SDK 负责在新旧协议下把请求送到客户端。
 4. 否则返回 `TokenRequired`。
 
 工具体按 `outcome` 分四种情况，并写唯一的一行审计：
@@ -380,7 +382,7 @@ async def approve_request(
 
 - **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
 - **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
-- **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。
+- **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。预演先于令牌核对，所以对已批准的任务重复使用令牌，得到的是 `INVALID_STATE`。
 
 令牌只存哈希，有过期时间，只能用一次。它在执行用例的同一个事务里标记为已用。用例失败时事务回滚，令牌仍可用。
 
@@ -405,7 +407,7 @@ README 要写明这两点。
 | `error_code` | 失败时的错误码 |
 | `detail` | 审批意见、引擎事件列表、表单改动前后的值 |
 
-成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。
+成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。没到达包装函数的调用没有审计行，例如参数类型不对被 SDK 直接拒绝。这类调用不会改动任何数据。
 
 ## 7. 存储
 

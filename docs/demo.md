@@ -1,0 +1,137 @@
+# Demo script
+
+This walks through phase 1 by hand in an MCP client. It takes about ten minutes and never edits the database. The prompts are written for Claude Code, but nothing in the server is specific to it.
+
+All people, companies and amounts are fictional.
+
+## Setup
+
+```sh
+uv sync
+uv run flowforge reset
+```
+
+`reset` creates `flowforge.db` in the working directory with the demo company and no processes. Run it again whenever you want to start over.
+
+Start the client in the repository root. `.mcp.json` registers five servers that share that one file:
+
+| Server | Signed in as | Role |
+| --- | --- | --- |
+| `flowforge-admin` | Alice Morgan | admin |
+| `flowforge-employee` | Dana Lee, Engineering | employee |
+| `flowforge-manager` | Maya Chen, Engineering manager | manager |
+| `flowforge-finance` | Frank Osei | finance |
+| `flowforge-it` | Ines Costa | it |
+
+In Claude Code, `/mcp` should list all five as connected, with eleven tools each.
+
+Identity belongs to the connection, and no tool argument can change it. Registering all five in one client is a shortcut for the demo, because it lets the model choose who to act as. A real deployment gives each person one connection.
+
+## 1. An employee cannot build a process
+
+> As the employee, create a process called "Lunch Orders".
+
+Expected: `create_process` returns `PERMISSION_DENIED`. The tool is visible to everyone, and the server refuses the call.
+
+## 2. Build a process from a description
+
+> As the admin, create a purchase approval process with the key `purchase_approval`. The form has an item, an amount in USD and an optional justification. The applicant's department manager approves first. Above 5,000 USD, someone in finance reviews it too. When it is approved, notify olivia in office administration.
+
+Expected: the agent reads `get_definition_schema`, then calls `create_process`. The draft is version 1. If the first attempt has mistakes, the validation report names the element and the agent corrects it with `update_process_draft`.
+
+## 3. Break it on purpose
+
+> As the admin, change the draft so that the finance condition tests a field called `total`, and validate it.
+
+Expected: the draft is saved, and the report has one issue, `UNKNOWN_FIELD`, on the flow into the finance step. Publishing now would return `VALIDATION_FAILED`.
+
+> Fix it so that it tests `amount` again.
+
+Expected: the draft is valid.
+
+## 4. Publish with confirmation
+
+> As the admin, publish it.
+
+Expected: nothing is published until you confirm. How the question reaches you depends on what your client declares:
+
+- A client with MCP elicitation shows a confirmation request with the version and the full outline.
+- Any other client gets `CONFIRMATION_REQUIRED` with a summary and a one-time token. The agent shows you the summary and calls again with the token after you agree.
+
+Decline once and check that nothing changed. Then publish and accept.
+
+## 5. A request for 8,000 USD
+
+> As the employee, request an oscilloscope for 8,000 USD.
+
+Expected: the request starts as `REQ-0001` and waits at the department manager.
+
+> As the manager, show what is waiting for me and approve it with the comment "Needed for the lab".
+
+Expected: the summary says that the next step is the finance review. After you confirm, the request is there.
+
+## 6. The wrong person cannot approve
+
+> As the IT user, approve the finance task on `REQ-0001`.
+
+Expected: `NOT_ASSIGNEE`, without a confirmation request.
+
+> As finance, approve it.
+
+Expected: after you confirm, the request is `completed` and olivia is notified.
+
+## 7. A request for 3,000 USD
+
+> As the employee, request a desk for 3,000 USD. Then approve it as the manager.
+
+Expected: `REQ-0002` is `completed` right after the manager. Finance never sees it.
+
+## 8. Two approvals in parallel
+
+> As the admin, create and publish an equipment request process with the key `equipment_request`. The form has the equipment (laptop, monitor or phone), an estimated cost and an optional date it is needed by. IT and finance review it at the same time, and it is done when both have approved.
+
+> As the employee, request a laptop for 1,800 USD.
+
+Expected: `REQ-0003` waits at both reviews at once.
+
+> As IT, approve it, and show me the request.
+
+Expected: the request is still `running`. It waits at the finance review and at the gateway that joins the two branches.
+
+> As finance, approve it.
+
+Expected: `completed`.
+
+## 9. Change a published process while a request is running
+
+> As the employee, request a spectrum analyzer for 8,000 USD.
+
+Expected: `REQ-0004` starts on version 1.
+
+> As the admin, raise the finance threshold of the purchase process from 5,000 to 10,000 USD and publish it.
+
+Expected: the agent uses `create_draft_from_published` and `update_process_draft`. The confirmation says that version 2 replaces version 1.
+
+> As the employee, request a second spectrum analyzer for 8,000 USD. Then approve both requests as the manager.
+
+Expected: `REQ-0004` still goes to finance, because it runs on the version it started with. `REQ-0005` is `completed`.
+
+## 10. The token path in a client that supports elicitation
+
+Add `"FLOWFORGE_CONFIRM": "token"` to the `env` of `flowforge-manager` in `.mcp.json` and reconnect the server. Start another request as the employee and approve it as the manager.
+
+Expected: `CONFIRMATION_REQUIRED` first, and the approval only on the second call. Ask the agent to repeat the call with the same token, and it gets `INVALID_STATE`, because the task is already approved.
+
+## What was recorded
+
+Every tool call above left one row, including the refused and declined ones. Phase 1 has no tool for reading them, so this looks at the file directly without changing it:
+
+```sh
+sqlite3 -readonly flowforge.db \
+  "SELECT at, actor_id, tool, target_id, outcome, error_code FROM audit_log ORDER BY id"
+```
+
+## What confirmation guarantees
+
+- The server never publishes or approves without a confirmation, and it only carries out what the confirmation described. If anything changed in between, it refuses and asks again.
+- The server cannot prove that a person confirmed. With elicitation, the client decides how to answer the request. With tokens, the agent is asked to show the summary first, and it could skip that.
