@@ -61,7 +61,8 @@ DEFINITION_RULES = (
     "several incoming and several outgoing flows is refused, and so is a parallelGateway that "
     "joins exclusive branches, because only one of them ever arrives. Let the branches meet at "
     "the next userTask or sendTask, or at an exclusiveGateway whose only outgoing flow is its "
-    "default_flow, and lead that node to the fork."
+    "default_flow, and lead that node to the fork. A condition may only read a required form "
+    "field, so that nobody can avoid a step by leaving the field out."
 )
 
 OPERATOR_SIGNS: Mapping[str, str] = {

@@ -1,6 +1,6 @@
 # flowforge-mcp 架构设计
 
-版本：v5（2026-12-21，契约落成代码后修订）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
+版本：v6（2026-12-21，第一阶段实现并经三份独立验证后修订）。范围是第一阶段的类型、函数签名和模块边界。这份文档不含实现。
 
 每个结论后面标了依据：**实测**是原型跑出来的，**推断**是读 SDK 源码或文档得出的，**未验证**是还没有证据的。
 
@@ -158,12 +158,15 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
 | 排他网关有默认分支，其余出线都带条件 | `MISSING_DEFAULT_FLOW`、`MISSING_CONDITION` |
 | 默认分支和非排他网关的出线不带条件 | `UNEXPECTED_CONDITION` |
 | 条件字段存在，类型与运算符匹配 | `UNKNOWN_FIELD`、`OPERATOR_TYPE_MISMATCH` |
+| 条件只读必填字段。否则申请人不填就能让条件为假，绕过审批 | `OPTIONAL_CONDITION_FIELD` |
 | 角色和用户存在 | `UNKNOWN_ROLE`、`UNKNOWN_USER` |
 | 并行网关形态合法。两条排他分支要先汇到一个节点，再进分叉 | `MIXED_PARALLEL_GATEWAY` |
 | 任何分支选择下都不会卡在汇合点，也不会有多余令牌 | `PARALLEL_JOIN_STARVED`、`PARALLEL_EXTRA_TOKEN` |
-| 分支组合数在穷举上限以内 | `TOO_MANY_PATHS` |
+| 穷举的总步数在上限以内 | `TOO_MANY_PATHS` |
 
-最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，跳过这一步。组合数随排他网关数量指数增长，超过上限时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。
+最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，跳过这一步。组合数随排他网关数量指数增长，令牌移动总步数超过 `MAX_MOVES` 时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。定义本身也有大小上限（节点 200、连线 400、字段 100、文本 100 字符），超限是 `INVALID_INPUT`。
+
+`hint` 会被 agent 逐字照做，所以它必须在当前这份定义上是对的。测试把提示应用到定义上再校验一遍。
 
 **已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并报错。`tests/test_validation.py` 里有一个构造出来的例子（实测）。演示用的两条流程不受影响。
 
@@ -231,6 +234,8 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 - 校验时，`decide` 由穷举器给出。
 
 `start()` 和 `apply()` 在 `advance()` 外面再做两件事：给停在审批节点上的令牌建任务，给抄送节点发通知事件。出错时抛 `DomainError`。
+
+`start()` 还会沿这份表单决定的路径走到底，检查每个审批节点都有人可批。有一个没有就抛 `NO_ASSIGNEE`，不发起。否则单据会停在中途，永远批不下去。
 
 | 节点 | 令牌到达时 |
 | --- | --- |
@@ -325,7 +330,10 @@ class ToolResult(BaseModel, Generic[T]):
 | `CONFIRMATION_REQUIRED` | 需要确认。`details` 带摘要、令牌、过期时间、给 agent 的下一步建议 |
 | `CONFIRMATION_DECLINED` | 用户在客户端的确认请求里拒绝或取消 |
 | `CONFIRMATION_INVALID` | 令牌不存在、过期、已用、或与当前操作不匹配 |
-| `INTERNAL_ERROR` | server 意外出错，没有改动。细节只写进 stderr 日志。它只存在于 `server.py`，不是领域错误 |
+| `BUSY` | 等数据库锁超时，没有改动，稍后重试 |
+| `INTERNAL_ERROR` | server 意外出错，没有改动。细节只写进 stderr 日志 |
+
+最后两个只存在于 `server.py`，不是领域错误。`NOT_FOUND` 查的是流程时，`details.known_processes` 列出调用者能看到的流程。
 
 `create_process` 和 `update_process_draft` 的 `definition` 参数类型是 `dict`，由 `parse_definition()` 解析。原因见第 1 节的第四个问题。代价是工具的输入 schema 里看不到定义的结构，所以加一个只读工具 `get_definition_schema`，返回 JSON schema 和一个完整示例。
 
@@ -378,9 +386,10 @@ async def approve_request(
 }
 ```
 
-这个设计有三个性质：
+这个设计有四个性质：
 
 - **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
+- **摘要足以让人做决定。** 发布摘要列出全部字段和步骤，以及相对上一版本的增减。作者或申请人写的文字都放在 JSON 引号里，节点类型写在引号外，所以名字冒充不了别的内容。
 - **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
 - **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。预演先于令牌核对，所以对已批准的任务重复使用令牌，得到的是 `INVALID_STATE`。
 
@@ -407,7 +416,9 @@ README 要写明这两点。
 | `error_code` | 失败时的错误码 |
 | `detail` | 审批意见、引擎事件列表、表单改动前后的值 |
 
-成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。没到达包装函数的调用没有审计行，例如参数类型不对被 SDK 直接拒绝。这类调用不会改动任何数据。
+成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。失败的那一行写不进去时，客户端仍拿到信封，缺的那一行记到 stderr。
+
+没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。
 
 ## 7. 存储
 
