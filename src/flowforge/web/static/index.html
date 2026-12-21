@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flowforge</title>
+    <meta name="description" content="Approval processes and requests, live as an agent works on them." />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#stage" data-text="skip"></a>
+
+    <header class="rail">
+      <p class="brand">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="ply-3" d="M9 9h11v11H9z" />
+          <path class="ply-2" d="M6.5 6.5h11v11h-11z" />
+          <path class="sheet" d="M4 4h11v11H4z" />
+          <path class="mark" d="m6.7 9.6 2 2 3.7-4.2" />
+        </svg>
+        Flowforge
+      </p>
+      <nav id="nav"></nav>
+      <label class="jump">
+        <span data-text="show"></span>
+        <select id="jump"></select>
+      </label>
+      <div class="foot">
+        <p id="connection" class="connection" data-state="connecting" role="status"></p>
+        <button id="language" type="button"></button>
+      </div>
+    </header>
+
+    <main id="stage" tabindex="-1">
+      <div class="title">
+        <div id="heading"></div>
+        <div class="aside">
+          <label class="switch">
+            <input id="follow" type="checkbox" role="switch" checked />
+            <span data-text="follow"></span>
+          </label>
+          <p id="notice" class="notice"></p>
+        </div>
+      </div>
+      <div id="canvas" class="canvas" aria-busy="true"></div>
+      <div class="deck">
+        <section id="details"></section>
+        <section class="activity" aria-labelledby="activity-title">
+          <div class="section-head">
+            <h2 id="activity-title" data-text="activity"></h2>
+            <label class="check"><input id="lookups" type="checkbox" /> <span data-text="lookups"></span></label>
+          </div>
+          <ol id="activity"></ol>
+        </section>
+      </div>
+      <p id="announce" class="unseen" role="status"></p>
+    </main>
+    <noscript>这个页面需要 JavaScript。This page needs JavaScript.</noscript>
+  </body>
+</html>

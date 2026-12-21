@@ -18,16 +18,28 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="serve MCP over stdio for the user named by FLOWFORGE_USER")
+    watch = commands.add_parser("watch", help="show every change live on a local web page")
+    watch.add_argument("--port", type=int, default=8321, help="the default is %(default)s")
     commands.add_parser("reset", help="delete all processes and requests, keep the seed users")
-    command = parser.parse_args(argv).command
+    arguments = parser.parse_args(argv)
 
     path = Path(os.environ.get("FLOWFORGE_DB") or "flowforge.db")
     store = Store(path)
-    if command == "reset":
-        store.reset()
-        print(f"Reset {path}.")
-    else:
-        serve(store)
+    match arguments.command:
+        case "reset":
+            store.reset()
+            print(f"Reset {path}.")
+        case "watch":
+            from flowforge import web  # the MCP servers start faster without it
+
+            store.initialize()
+            print(f"Watching {path}.")
+            try:
+                web.serve(store, arguments.port)
+            except OSError as error:
+                sys.exit(f"flowforge: port {arguments.port} cannot be used: {error.strerror}.")
+        case "serve":
+            serve(store)
 
 
 def serve(store: Store) -> None:

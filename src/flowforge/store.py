@@ -2,7 +2,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
@@ -303,6 +303,24 @@ class Store:
         with Session(self._engine) as tx:
             yield tx
 
+    @contextmanager
+    def watch(self) -> Iterator[Callable[[], bool]]:
+        """Yields a function that says whether anyone has committed since its last call.
+
+        The first call says yes.
+        """
+        # The counter is relative to one connection, so this one is kept and used for nothing else.
+        seen: int | None = None
+        with closing(sqlite3.connect(self._path, check_same_thread=False)) as conn:
+
+            def changed() -> bool:
+                nonlocal seen
+                now: int = conn.execute("PRAGMA data_version").fetchone()[0]
+                before, seen = seen, now
+                return now != before
+
+            yield changed
+
     def _prepare_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self._busy_timeout
@@ -400,6 +418,16 @@ def load_process(tx: Tx, key: str) -> ProcessRecord:
     )
 
 
+def versions_of(tx: Tx, key: str) -> list[VersionRecord]:
+    """Newest first, the draft included."""
+    rows = tx.execute(
+        select(process_versions)
+        .where(process_versions.c.process_key == key)
+        .order_by(process_versions.c.version_no.desc())
+    )
+    return [_version(row) for row in rows]
+
+
 def draft_of(process: ProcessRecord) -> VersionRecord:
     """Raises INVALID_STATE without a draft."""
     if process.draft is None:
@@ -491,12 +519,18 @@ def publish_draft(tx: Tx, key: str) -> VersionRecord:
     return _version(row)
 
 
-def next_instance_id(tx: Tx) -> InstanceId:
-    """`REQ-0001`, `REQ-0002`, ..."""
+def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
+    """Newest first, and how many there are in total."""
     # Length first, because REQ-10000 sorts before REQ-9999 as text.
     newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
-    newest = tx.scalar(select(instances.c.id).order_by(*newest_first).limit(1))
-    number = int(newest.removeprefix("REQ-")) + 1 if newest else 1
+    newest = tx.scalars(select(instances.c.id).order_by(*newest_first).limit(limit))
+    return list(newest), tx.scalars(select(func.count()).select_from(instances)).one()
+
+
+def next_instance_id(tx: Tx) -> InstanceId:
+    """`REQ-0001`, `REQ-0002`, ..."""
+    newest, _ = newest_instances(tx, 1)
+    number = int(newest[0].removeprefix("REQ-")) + 1 if newest else 1
     return InstanceId(f"REQ-{number:04d}")
 
 
@@ -699,8 +733,28 @@ def insert_audit(tx: Tx, entry: AuditEntry) -> None:
     tx.execute(insert(audit_log).values(asdict(entry)))
 
 
-def list_audit(tx: Tx) -> list[AuditEntry]:
+_audit_columns = [audit_log.c[field.name] for field in fields(AuditEntry)]
+
+
+def list_audit(tx: Tx, *where: ColumnElement[bool]) -> list[AuditEntry]:
     """Oldest first."""
-    columns = [audit_log.c[field.name] for field in fields(AuditEntry)]
-    rows = tx.execute(select(*columns).order_by(audit_log.c.id))
+    rows = tx.execute(select(*_audit_columns).where(*where).order_by(audit_log.c.id))
     return [AuditEntry(**row._asdict()) for row in rows]
+
+
+def successes_on_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[AuditEntry]:
+    """Oldest first."""
+    return list_audit(
+        tx,
+        audit_log.c.target_type == "instance",
+        audit_log.c.target_id.in_(ids),
+        audit_log.c.outcome == "ok",
+    )
+
+
+def newest_audit(tx: Tx, limit: int) -> list[tuple[int, AuditEntry]]:
+    """Ids and entries, newest first."""
+    rows = tx.execute(
+        select(audit_log.c.id, *_audit_columns).order_by(audit_log.c.id.desc()).limit(limit)
+    )
+    return [(row.id, AuditEntry(*row[1:])) for row in rows]
