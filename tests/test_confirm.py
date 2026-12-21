@@ -327,6 +327,36 @@ async def test_a_token_works_until_it_expires(store: Store) -> None:
     assert [outcome for outcome, _ in outcomes(store)] == ["confirmation_required", "failed", "ok"]
 
 
+async def test_a_token_that_expires_while_the_write_waits_is_refused(
+    store: Store, path: Path
+) -> None:
+    publish(store)
+    task = request(store)
+    arguments = {"task_id": task}
+    arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
+    locked_reads = 0
+
+    def clock() -> datetime:
+        """In time until the write has its lock. The first look at the time under a lock is the
+        preview's, which holds one too."""
+        nonlocal locked_reads
+        with closing(sqlite3.connect(path, timeout=0, isolation_level=None)) as other:
+            try:
+                other.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                locked_reads += 1
+        return NOON + timedelta(minutes=11 if locked_reads > 1 else 9)
+
+    server = build_server(App(store, find_principal(store, UserId("maya")), clock))
+    async with Client(server) as client:
+        envelope = (await client.call_tool("approve_request", arguments)).structured_content
+
+    assert envelope is not None and code(envelope) == "CONFIRMATION_INVALID"
+    assert "without confirmation_token" in envelope["error"]["message"]
+    assert locked_reads > 1
+    assert status(store, task) == "pending"
+
+
 async def test_a_token_works_once(store: Store, path: Path) -> None:
     do(store, "alice", usecases.create_process, load_example("purchase_approval"))
     arguments = {"process_key": "purchase_approval"}

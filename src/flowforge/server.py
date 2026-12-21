@@ -251,7 +251,7 @@ def _check_approval(
 def run_confirmed(
     ctx: Ctx, outcome: ConfirmOutcome, usecase: confirm.UseCase[confirm.View], **arguments: Any
 ) -> ToolResult[confirm.View]:
-    now = ctx.request_context.lifespan_context.now()
+    now = ctx.request_context.lifespan_context.now
     return run(ctx, confirm.confirmed(outcome, _tool_name(ctx), usecase, now), **arguments)
 
 

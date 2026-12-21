@@ -593,6 +593,15 @@ def test_a_confirmation_token_round_trips_and_is_used_once(store: Store) -> None
         assert find_confirmation(tx, "hash") == replace(token, used_at=NOW)
 
 
+def test_a_confirmation_token_cannot_be_used_once_it_has_expired(store: Store) -> None:
+    expiry = NOW + timedelta(minutes=5)
+    with store.write() as tx:
+        insert_confirmation(tx, ConfirmationToken("hash", MAYA, "print", expiry))
+        with raises(ErrorCode.CONFIRMATION_INVALID):
+            mark_confirmation_used(tx, "hash", expiry)
+        mark_confirmation_used(tx, "hash", expiry - timedelta(microseconds=1))
+
+
 # --- Audit ---
 
 

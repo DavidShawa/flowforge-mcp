@@ -96,7 +96,7 @@ def check(
 
 
 def confirmed(
-    outcome: ConfirmOutcome, tool: str, usecase: UseCase[View], now: datetime
+    outcome: ConfirmOutcome, tool: str, usecase: UseCase[View], now: Callable[[], datetime]
 ) -> Callable[..., Done[View] | DomainError]:
     """The use case, limited to the result that the user confirmed."""
 
@@ -111,7 +111,7 @@ def confirmed(
                     "Ask the user what to do instead of calling this again.",
                 )
             case TokenRequired():
-                return _issue_token(tx, principal, outcome, now)
+                return _issue_token(tx, principal, outcome, now())
             case Confirmed(fingerprint, token_hash):
                 done = usecase(tx, principal, **arguments)
                 if _fingerprint(tool, principal, arguments, done.data) != fingerprint:
@@ -120,7 +120,7 @@ def confirmed(
                         f"The situation changed after the user was asked. {START_OVER}",
                     )
                 if token_hash:
-                    mark_confirmation_used(tx, token_hash, now)
+                    mark_confirmation_used(tx, token_hash, now())
                 return done
 
     return run
