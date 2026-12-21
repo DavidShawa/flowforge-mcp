@@ -1,9 +1,23 @@
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
+
+from flowforge.core.errors import DomainError, ErrorCode
 
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr
 
@@ -16,13 +30,51 @@ class FormField(Model):
     name: str = Field(min_length=1)
     type: Literal["string", "number", "boolean", "date", "enum"]
     required: bool = True
-    options: list[str] | None = Field(None, description="Allowed values. Only for type enum.")
+    options: list[str] | None = Field(
+        None, validate_default=True, description="Allowed values. Only for type enum."
+    )
+
+    @field_validator("options")
+    @classmethod
+    def _options_only_for_enum(
+        cls, options: list[str] | None, info: ValidationInfo
+    ) -> list[str] | None:
+        match info.data.get("type"):
+            case None:  # the type itself is invalid and already reported
+                pass
+            case "enum":
+                if not options:
+                    raise ValueError("a field of type 'enum' needs at least one option")
+            case other:
+                if options is not None:
+                    raise ValueError(f"only type 'enum' takes options, this field is '{other}'")
+        return options
 
 
 class Condition(Model):
     field: str
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in"]
     value: Scalar | list[Scalar] = Field(description="A list only when op is 'in'.")
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _scalar_or_list_of_scalars(cls, value: Any) -> Any:
+        # Without this, Pydantic reports one error per member of the union.
+        items = value if isinstance(value, list) else [value]
+        if not all(isinstance(item, bool | int | float | str) for item in items):
+            raise ValueError("must be a string, number or boolean, or a list of those")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def _list_only_for_in(
+        cls, value: Scalar | list[Scalar], info: ValidationInfo
+    ) -> Scalar | list[Scalar]:
+        op = info.data.get("op")
+        if op is not None and (op == "in") != isinstance(value, list):
+            wanted = "a list" if op == "in" else "a single value"
+            raise ValueError(f"operator '{op}' needs {wanted}")
+        return value
 
 
 class ApplicantManager(Model):
@@ -103,6 +155,15 @@ class ProcessDefinition(Model):
     nodes: list[Node]
     flows: list[SequenceFlow]
 
+    @field_validator("form_fields")
+    @classmethod
+    def _unique_field_names(cls, fields: list[FormField]) -> list[FormField]:
+        counts = Counter(field.name for field in fields)
+        repeated = [name for name, count in counts.items() if count > 1]
+        if repeated:
+            raise ValueError(f"field names must be unique, repeated: {', '.join(repeated)}")
+        return fields
+
 
 @dataclass(frozen=True)
 class ValidatedDefinition:
@@ -132,4 +193,33 @@ class ValidatedDefinition:
 
 def parse_definition(raw: Mapping[str, Any]) -> ProcessDefinition:
     """Parse untrusted JSON. Raises INVALID_INPUT with `details.issues` of `{path, message}`."""
-    raise NotImplementedError
+    try:
+        return ProcessDefinition.model_validate(raw)
+    except ValidationError as error:
+        issues = [
+            {
+                "path": _input_path(e["loc"], e.get("ctx", {}).get("discriminator")),
+                "message": e["msg"].removeprefix("Value error, "),
+            }
+            for e in error.errors()
+        ]
+    raise DomainError(
+        ErrorCode.INVALID_INPUT,
+        f"The process definition is malformed in {len(issues)} place(s).",
+        {"issues": issues},
+    )
+
+
+def _input_path(loc: tuple[int | str, ...], discriminator: str | None) -> list[int | str]:
+    """Where in the input an error is. Pydantic adds the chosen union tag to `loc`, and stops one
+    level short when the tag itself is wrong."""
+    match loc:
+        case ("nodes", index, _, "assignee" | "recipients" as rule, _, *rest):
+            path = ["nodes", index, rule, *rest]
+        case ("nodes", index, _, *rest):
+            path = ["nodes", index, *rest]
+        case _:
+            path = [*loc]
+    if discriminator:
+        path.append(discriminator.strip("'"))
+    return path
