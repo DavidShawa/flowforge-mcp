@@ -285,7 +285,8 @@ def _proceed(
             raise DomainError(
                 ErrorCode.NO_ASSIGNEE,
                 f"Nobody other than the applicant can approve '{node.name}'. Nothing was changed. "
-                "An admin has to give this step another approver.",
+                "Tell the user. An admin can publish a version with another approver for this "
+                "step, but that changes it for every applicant.",
                 {"node_id": node.id},
             )
         task_id = TaskId(f"{state.id}-T{moved.next_seq + len(created)}")

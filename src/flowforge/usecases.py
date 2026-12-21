@@ -50,6 +50,7 @@ from flowforge.store import (
     load_instance,
     load_process,
     next_instance_id,
+    no_instance,
     process_names,
     publish_draft,
     replace_draft,
@@ -373,8 +374,7 @@ def get_instance(tx: Tx, principal: Principal, instance_id: str) -> Done[Instanc
     record = load_instance(tx, InstanceId(instance_id))
     involved = {record.state.applicant}.union(*(task.candidates for task in record.state.tasks))
     if principal.user_id not in involved and Role.ADMIN not in principal.roles:
-        # The same words as the store uses for an id that does not exist.
-        raise DomainError(ErrorCode.NOT_FOUND, f"No request with id '{instance_id}'.")
+        raise no_instance(instance_id)
     return Done(_instance_view(record, load_directory(tx)), "instance", instance_id)
 
 

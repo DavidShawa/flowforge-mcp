@@ -360,7 +360,10 @@ def test_a_request_id_in_place_of_a_task_id_gets_a_hint(store: Store) -> None:
     assert exists.message == missing.message.replace("REQ-0002", "REQ-0001")
     assert exists.details == missing.details
     other = refused(store, "evan", approve_request, "REQ-0001-T9")
-    assert "list_pending_approvals" not in other.message
+    assert "request id" not in other.message and "list_pending_approvals" in other.message
+
+    swapped = refused(store, "dana", get_instance, "REQ-0001-T2")
+    assert swapped.message.endswith("Its request id is REQ-0001.")
 
 
 def test_an_applicant_who_has_the_role_cannot_approve_their_own_request(store: Store) -> None:

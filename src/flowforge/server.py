@@ -357,7 +357,8 @@ def create_draft_from_published(ctx: Ctx, process_key: ProcessKey) -> ToolResult
     this is refused with INVALID_STATE while one exists.
 
     Next: read the draft with get_process, send the changed definition to update_process_draft,
-    then call publish_process.
+    then call publish_process. Names are only labels, so when you change a limit, also change every
+    name that mentions it.
     """
     return run(ctx, usecases.create_draft_from_published, process_key=process_key)
 
@@ -468,6 +469,8 @@ Build approval processes, then run them. An admin writes a definition, publishes
 start requests on it and approve them. Who you act for is fixed by the connection.
 Every tool answers with {ok, data, error}. When ok is false, error.code says why and error.message
 says what to do about it.
+To find a process, call get_process with your best guess of its key. If there is no such process,
+the error lists those you can see.
 """
 
 

@@ -268,10 +268,10 @@ def _mixed_parallel_gateways(graph: ValidatedDefinition) -> Iterator[Issue]:
                 )
             else:
                 hint = (
-                    f"Let '{node.id}' only fork. If the branches that enter it run in parallel, "
-                    "join them with a parallelGateway of their own first, and lead that to "
-                    f"'{node.id}'. If only one of them is ever taken, let them meet at "
-                    f"{MEETING_POINT}, and lead that to '{node.id}'."
+                    f"Let '{node.id}' only fork. If only one of the branches that enter it is ever "
+                    f"taken, let them meet at {MEETING_POINT}, and lead that to '{node.id}'. If "
+                    "they run in parallel, join them with a parallelGateway of their own first, "
+                    f"and lead that to '{node.id}'."
                 )
             yield Issue(
                 code=IssueCode.MIXED_PARALLEL_GATEWAY,
@@ -360,7 +360,8 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' reads '{condition.field}', which is not a "
                 "form field.",
-                hint=f"Use one of: {listed(fields)}. Or add the field to form_fields.",
+                hint=f"If the form should ask for it, add '{condition.field}' to form_fields. If "
+                f"another field is meant, use one of: {listed(fields)}.",
             )
             continue
         if not field.required:
@@ -374,14 +375,16 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
             )
         operators = OPERATORS[field.type]
         values = condition.value if isinstance(condition.value, list) else [condition.value]
-        other_type = _other_type(field, condition.op, values)
+        types = _fitting_types(field, condition.op, values)
         if condition.op not in operators:
             yield Issue(
                 code=IssueCode.OPERATOR_TYPE_MISMATCH,
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' uses '{condition.op}' on {field.type} "
                 f"field '{field.name}'.",
-                hint=f"Operators for {field.type}: {listed(sorted(operators))}.{other_type}",
+                hint=_operand_hint(
+                    field, condition.op, f"use one of: {listed(sorted(operators))}", types
+                ),
             )
         if wrong := [value for value in values if mismatch(field, value)]:
             yield Issue(
@@ -389,21 +392,41 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 element_id=flow.id,
                 message=f"The condition on '{flow.id}' compares {field.type} field "
                 f"'{field.name}' with {reprlib.repr(wrong if len(wrong) > 1 else wrong[0])}.",
-                hint=f"Use {mismatch(field, wrong[0])}.{other_type}",
+                hint=_operand_hint(field, condition.op, f"use {mismatch(field, wrong[0])}", types),
             )
 
 
-def _other_type(field: FormField, op: str, values: list[Scalar]) -> str:
-    """Offers the field types that fit the condition as it stands."""
+def _operand_hint(field: FormField, op: str, keep_type: str, types: list[str]) -> str:
+    """An agent takes the first advice. When the type cannot carry the operator, the type is wrong:
+    another operator would be valid, and mean something else."""
+    change = f"change the type of '{field.name}' to {' or '.join(types)}"
+    if not types:
+        return f"{_sentence(keep_type)}."
+    if op in OPERATORS[field.type]:
+        return f"{_sentence(keep_type)}. Or {change}."
+    return (
+        f"{_sentence(change)}, and keep the operator '{op}'. Only if the rule is not about size "
+        f"or order, keep the type and {keep_type}."
+    )
+
+
+def _sentence(text: str) -> str:
+    return text[0].upper() + text[1:]  # str.capitalize() would change the names in the text
+
+
+def _fitting_types(field: FormField, op: str, values: list[Scalar]) -> list[str]:
+    """Other field types that carry the condition as it stands."""
     supporting = [
         field.model_copy(update={"type": name})
         for name, operators in OPERATORS.items()
         if name not in (field.type, "enum") and op in operators
     ]
-    fitting = [f.type for f in supporting if not any(mismatch(f, value) for value in values)]
+    fitting: list[str] = [
+        f.type for f in supporting if not any(mismatch(f, value) for value in values)
+    ]
     if not fitting and op not in OPERATORS[field.type] | DISCRETE:
-        fitting = [f.type for f in supporting]
-    return f" Or change the type of '{field.name}' to {' or '.join(fitting)}." if fitting else ""
+        return ["number"]
+    return fitting
 
 
 def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
@@ -420,14 +443,17 @@ def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
                     code=IssueCode.UNKNOWN_ROLE,
                     element_id=node.id,
                     message=f"'{node.id}' names the role '{role}', which does not exist.",
-                    hint=f"Use one of: {listed(Role)}.",
+                    hint=f"The roles are: {listed(Role)}. Use one only if it means the same "
+                    'people. For one person, use {"kind": "user", "user_id": ...}. If neither '
+                    "fits, ask the user.",
                 )
             case UserRule(user_id=user_id) if user_id not in directory.users:
                 yield Issue(
                     code=IssueCode.UNKNOWN_USER,
                     element_id=node.id,
                     message=f"'{node.id}' names the user '{user_id}', who does not exist.",
-                    hint=f"Use one of: {listed(sorted(directory.users))}.",
+                    hint=f"The users are: {listed(sorted(directory.users))}. If the person is not "
+                    "among them, ask the user.",
                 )
 
 

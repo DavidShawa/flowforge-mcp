@@ -712,6 +712,16 @@ def test_a_field_of_the_wrong_type_can_change_its_type(purchase: Raw, op: str, v
     assert issues_of(purchase) == []
 
 
+def test_a_type_that_cannot_carry_the_operator_is_the_first_thing_to_change(purchase: Raw) -> None:
+    """Changing the operator instead is valid too, but then 8,000 USD would skip finance."""
+    purchase["form_fields"][1].update(name="amountUSD", type="string")
+    element(purchase, "to_finance")["condition"]["field"] = "amountUSD"
+    result = validate(parse_definition(purchase), DIRECTORY)
+    assert isinstance(result, list) and result
+    for issue in result:
+        assert (issue.hint or "").startswith("Change the type of 'amountUSD' to number")
+
+
 def exclusive_chain(length: int) -> Raw:
     """Exclusive gateways in a row, each with two branches, in front of the equipment example."""
     raw = load_example("equipment_request")

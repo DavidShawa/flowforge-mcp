@@ -53,6 +53,7 @@ Tx = Session
 
 BUSY_TIMEOUT_SECONDS = 5.0
 REQUEST_ID = re.compile(r"REQ-\d+")
+TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -530,12 +531,18 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
         .returning(instances.c.id)
     )
     if updated is None:
-        raise _no_instance(state.id)
+        raise no_instance(state.id)
     _save_tokens_and_tasks(tx, state)
 
 
-def _no_instance(instance_id: InstanceId) -> DomainError:
-    return DomainError(ErrorCode.NOT_FOUND, f"No request with id '{instance_id}'.")
+def no_instance(instance_id: str) -> DomainError:
+    """Also for a request that the caller may not see, so it must not depend on what is stored."""
+    message = f"No request with id '{instance_id}'. "
+    if task := TASK_ID.fullmatch(instance_id):
+        message += f"That is the form of a task id. Its request id is {task[1]}."
+    else:
+        message += "You can see requests that you submitted or have had a task on."
+    return DomainError(ErrorCode.NOT_FOUND, message)
 
 
 def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
@@ -564,7 +571,7 @@ def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
     """Raises NOT_FOUND."""
     row = tx.execute(select(instances).where(instances.c.id == instance_id)).one_or_none()
     if row is None:
-        raise _no_instance(instance_id)
+        raise no_instance(instance_id)
     version = _version(
         tx.execute(select(process_versions).where(process_versions.c.id == row.version_id)).one()
     )
@@ -611,9 +618,10 @@ def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
         select(tasks.c.instance_id).where(tasks.c.id == task_id)
     )
     if instance_id is None:
-        message = f"No task with id '{task_id}'."
+        message = f"No task with id '{task_id}'. "
         if REQUEST_ID.fullmatch(task_id):  # says nothing about whether that request exists
-            message += " That is the form of a request id. list_pending_approvals has the task ids."
+            message += "That is the form of a request id. "
+        message += "list_pending_approvals has the task ids."
         raise DomainError(ErrorCode.NOT_FOUND, message)
     return instance_id
 
