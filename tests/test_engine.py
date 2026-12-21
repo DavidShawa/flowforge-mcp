@@ -1,0 +1,329 @@
+import copy
+import re
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from flowforge.core.definition import ProcessDefinition, ValidatedDefinition
+from flowforge.core.directory import Department, DepartmentId, Directory, Role, User, UserId
+from flowforge.core.engine import (
+    Approve,
+    Event,
+    FlowTaken,
+    InstanceCompleted,
+    InstanceId,
+    InstanceState,
+    Notified,
+    Step,
+    TaskApproved,
+    TaskCreated,
+    TaskId,
+    TokensJoined,
+    apply,
+    start,
+)
+from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.examples import load_example
+
+ALICE, MARK, OLIVIA = UserId("alice"), UserId("mark"), UserId("olivia")
+FIONA, FELIX, IVAN = UserId("fiona"), UserId("felix"), UserId("ivan")
+
+
+def people(*finance: UserId) -> Directory:
+    """Mark manages everyone. Olivia only receives notifications."""
+    roles = {ALICE: Role.EMPLOYEE, MARK: Role.MANAGER, OLIVIA: Role.EMPLOYEE, IVAN: Role.IT}
+    roles |= {user: Role.FINANCE for user in finance}
+    ops = DepartmentId("ops")
+    return Directory(
+        users={u: User(u, u.title(), ops, frozenset({role})) for u, role in roles.items()},
+        departments={ops: Department(ops, "Operations", MARK)},
+    )
+
+
+DIRECTORY = people(FIONA, FELIX)
+
+
+def definition(raw: dict[str, Any]) -> ValidatedDefinition:
+    return ValidatedDefinition(ProcessDefinition.model_validate(raw))
+
+
+PURCHASE = definition(load_example("purchase_approval"))
+EQUIPMENT = definition(load_example("equipment_request"))
+
+
+def start_purchase(
+    amount: float, applicant: UserId = ALICE, directory: Directory = DIRECTORY
+) -> Step:
+    form = {"item": "desk", "amount": amount}
+    return start(PURCHASE, directory, InstanceId("P-1"), applicant, form)
+
+
+def start_equipment() -> Step:
+    form = {"equipment": "laptop", "estimated_cost": 1200}
+    return start(EQUIPMENT, DIRECTORY, InstanceId("E-1"), ALICE, form)
+
+
+def pending(state: InstanceState) -> dict[str, TaskId]:
+    return {task.node_id: task.id for task in state.tasks if task.status == "pending"}
+
+
+def approve(
+    defn: ValidatedDefinition,
+    state: InstanceState,
+    node_id: str,
+    actor: UserId,
+    directory: Directory = DIRECTORY,
+) -> Step:
+    return apply(defn, directory, state, Approve(pending(state)[node_id], actor))
+
+
+def flows(events: tuple[Event, ...]) -> list[str]:
+    return [event.flow_id for event in events if isinstance(event, FlowTaken)]
+
+
+def error(
+    defn: ValidatedDefinition, state: InstanceState, task_id: TaskId, actor: UserId
+) -> ErrorCode:
+    with pytest.raises(DomainError) as caught:
+        apply(defn, DIRECTORY, state, Approve(task_id, actor))
+    return caught.value.code
+
+
+def test_start_stops_at_the_applicants_manager() -> None:
+    state, events = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    assert events == (
+        FlowTaken("to_manager", "submitted", "manager_approval"),
+        TaskCreated(task_id, "manager_approval", frozenset({MARK})),
+    )
+    assert (state.status, state.round) == ("running", 1)
+
+
+@pytest.mark.parametrize("amount", [3000, 5000])
+def test_purchase_up_to_the_limit_skips_finance(amount: float) -> None:
+    state, _ = start_purchase(amount)
+    task_id = pending(state)["manager_approval"]
+    state, events = approve(PURCHASE, state, "manager_approval", MARK)
+    assert events == (
+        TaskApproved(task_id, "manager_approval", MARK),
+        FlowTaken("to_check", "manager_approval", "amount_check"),
+        FlowTaken("to_notify", "amount_check", "notify_office"),
+        Notified("notify_office", frozenset({OLIVIA})),
+        FlowTaken("to_done", "notify_office", "done"),
+        InstanceCompleted(),
+    )
+    assert (state.status, state.tokens) == ("completed", ())
+
+
+def test_purchase_above_the_limit_needs_any_one_finance_approval() -> None:
+    state, _ = start_purchase(8000)
+    first = pending(state)["manager_approval"]
+    state, events = approve(PURCHASE, state, "manager_approval", MARK)
+    second = pending(state)["finance_review"]
+    assert events == (
+        TaskApproved(first, "manager_approval", MARK),
+        FlowTaken("to_check", "manager_approval", "amount_check"),
+        FlowTaken("to_finance", "amount_check", "finance_review"),
+        TaskCreated(second, "finance_review", frozenset({FIONA, FELIX})),
+    )
+    assert state.status == "running"
+
+    state, events = approve(PURCHASE, state, "finance_review", FELIX)
+    assert events == (
+        TaskApproved(second, "finance_review", FELIX),
+        FlowTaken("finance_to_notify", "finance_review", "notify_office"),
+        Notified("notify_office", frozenset({OLIVIA})),
+        FlowTaken("to_done", "notify_office", "done"),
+        InstanceCompleted(),
+    )
+    assert state.status == "completed"
+
+
+def test_the_first_matching_flow_wins_over_later_matches_and_an_earlier_default() -> None:
+    raw = load_example("purchase_approval")
+    by_id = {flow["id"]: flow for flow in raw["flows"]}
+    broader = {"field": "amount", "op": "gt", "value": 100}
+    shortcut = {"id": "to_end", "source": "amount_check", "target": "done", "condition": broader}
+    others = [f for f in raw["flows"] if f["source"] != "amount_check"]
+    default, finance = by_id["to_notify"], by_id["to_finance"]
+
+    def branch_taken(*ordered: dict[str, Any]) -> str:
+        defn = definition(raw | {"flows": [*others, *ordered]})
+        form = {"item": "desk", "amount": 8000}
+        state, _ = start(defn, DIRECTORY, InstanceId("P-1"), ALICE, form)
+        return flows(approve(defn, state, "manager_approval", MARK)[1])[1]
+
+    assert branch_taken(default, finance, shortcut) == "to_finance"
+    assert branch_taken(default, shortcut, finance) == "to_end"
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        [("it_review", IVAN, "it_done"), ("finance_review", FIONA, "finance_done")],
+        [("finance_review", FIONA, "finance_done"), ("it_review", IVAN, "it_done")],
+    ],
+)
+def test_equipment_waits_at_the_join_for_both_reviews(order: list[tuple[str, UserId, str]]) -> None:
+    (first, first_actor, first_flow), (second, second_actor, second_flow) = order
+    state, events = start_equipment()
+    assert flows(events) == ["to_split", "to_it", "to_finance"]
+    assert pending(state).keys() == {"it_review", "finance_review"}
+
+    task_id, other_id = pending(state)[first], pending(state)[second]
+    state, events = approve(EQUIPMENT, state, first, first_actor)
+    assert events == (
+        TaskApproved(task_id, first, first_actor),
+        FlowTaken(first_flow, first, "merge"),
+    )
+    assert state.status == "running"
+    assert pending(state) == {second: other_id}
+
+    state, events = approve(EQUIPMENT, state, second, second_actor)
+    assert events == (
+        TaskApproved(other_id, second, second_actor),
+        FlowTaken(second_flow, second, "merge"),
+        TokensJoined("merge"),
+        FlowTaken("to_done", "merge", "done"),
+        InstanceCompleted(),
+    )
+    assert state.status == "completed"
+
+
+def test_ids_share_one_counter() -> None:
+    state, _ = start_equipment()
+    tokens = [re.fullmatch(r"K(\d+)", token.id) for token in state.tokens]
+    tasks = [re.fullmatch(r"E-1-T(\d+)", task.id) for task in state.tasks]
+    numbers = [int(match[1]) for match in [*tokens, *tasks] if match]
+    assert len(numbers) == len(set(numbers)) == 4
+    assert max(numbers) < state.next_seq
+
+
+def test_approval_records_who_acted_and_their_comment() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    state, _ = apply(PURCHASE, DIRECTORY, state, Approve(task_id, MARK, "Within budget"))
+    task = next(task for task in state.tasks if task.id == task_id)
+    assert (task.status, task.acted_by, task.comment) == ("approved", MARK, "Within budget")
+
+
+def test_a_task_cannot_be_approved_twice() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    running, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    assert running.status == "running"
+    assert error(PURCHASE, running, task_id, MARK) is ErrorCode.INVALID_STATE
+
+    completed, _ = approve(PURCHASE, running, "finance_review", FIONA)
+    assert error(PURCHASE, completed, task_id, MARK) is ErrorCode.INVALID_STATE
+
+
+def test_a_token_leaves_only_when_all_its_tasks_in_the_current_round_are_approved() -> None:
+    state, _ = start_purchase(3000)
+    task = state.tasks[0]
+    earlier = replace(task, id=TaskId("P-1-T90"), status="cancelled")
+    mine = replace(task, id=TaskId("P-1-T91"), round=2)
+    other = replace(task, id=TaskId("P-1-T92"), round=2, candidates=frozenset({FIONA}))
+    state = replace(state, round=2, next_seq=93, tasks=(earlier, mine, other))
+
+    state, events = apply(PURCHASE, DIRECTORY, state, Approve(mine.id, MARK))
+    assert events == (TaskApproved(mine.id, "manager_approval", MARK),)
+    assert state.status == "running"
+
+    state, _ = apply(PURCHASE, DIRECTORY, state, Approve(other.id, FIONA))
+    assert state.status == "completed"
+
+
+def test_a_pending_task_cannot_be_approved_when_its_instance_is_not_running() -> None:
+    state, _ = start_purchase(8000)
+    returned = replace(state, status="returned")
+    task_id = pending(state)["manager_approval"]
+    assert error(PURCHASE, returned, task_id, MARK) is ErrorCode.INVALID_STATE
+    assert error(PURCHASE, returned, task_id, FIONA) is ErrorCode.NOT_ASSIGNEE
+
+
+def test_only_a_candidate_may_approve() -> None:
+    state, _ = start_purchase(8000)
+    task_id = pending(state)["manager_approval"]
+    assert error(PURCHASE, state, task_id, FIONA) is ErrorCode.NOT_ASSIGNEE
+    assert error(PURCHASE, state, task_id, ALICE) is ErrorCode.NOT_ASSIGNEE
+
+    state, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    assert error(PURCHASE, state, task_id, FIONA) is ErrorCode.NOT_ASSIGNEE
+
+
+def test_an_unknown_task_is_not_found() -> None:
+    state, _ = start_purchase(8000)
+    assert error(PURCHASE, state, TaskId("P-1-T999"), MARK) is ErrorCode.NOT_FOUND
+
+
+def test_the_applicant_is_left_out_of_the_candidates() -> None:
+    state, _ = start_purchase(8000, applicant=FIONA)
+    state, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    task = next(task for task in state.tasks if task.node_id == "finance_review")
+    assert task.candidates == {FELIX}
+
+
+def test_start_fails_when_the_applicant_is_the_only_candidate() -> None:
+    with pytest.raises(DomainError) as caught:
+        start_purchase(3000, applicant=MARK)
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "manager_approval"}
+
+
+def test_approval_fails_when_the_next_step_cannot_be_staffed() -> None:
+    directory = people(FIONA)
+    state, _ = start_purchase(8000, applicant=FIONA, directory=directory)
+    with pytest.raises(DomainError) as caught:
+        approve(PURCHASE, state, "manager_approval", MARK, directory)
+    assert caught.value.code is ErrorCode.NO_ASSIGNEE
+    assert caught.value.details == {"node_id": "finance_review"}
+    assert pending(state).keys() == {"manager_approval"}
+
+
+@pytest.mark.parametrize(
+    ("recipients", "expected"),
+    [
+        ({"kind": "user", "user_id": "alice"}, {ALICE}),
+        ({"kind": "applicant_manager"}, {MARK}),
+        ({"kind": "role", "role": "finance"}, {FIONA, FELIX}),
+        ({"kind": "role", "role": "admin"}, set()),
+    ],
+)
+def test_notification_reaches_everyone_the_rule_names(
+    recipients: dict[str, str], expected: set[UserId]
+) -> None:
+    defn = definition(
+        {
+            "key": "notice",
+            "name": "Notice",
+            "form_fields": [],
+            "nodes": [
+                {"type": "startEvent", "id": "begin", "name": "Begin"},
+                {"type": "sendTask", "id": "tell", "name": "Tell", "recipients": recipients},
+                {"type": "endEvent", "id": "end", "name": "End"},
+            ],
+            "flows": [
+                {"id": "f1", "source": "begin", "target": "tell"},
+                {"id": "f2", "source": "tell", "target": "end"},
+            ],
+        }
+    )
+    state, events = start(defn, DIRECTORY, InstanceId("N-1"), ALICE, {})
+    assert events == (
+        FlowTaken("f1", "begin", "tell"),
+        Notified("tell", frozenset(expected)),
+        FlowTaken("f2", "tell", "end"),
+        InstanceCompleted(),
+    )
+    assert state.status == "completed"
+
+
+def test_apply_leaves_the_given_state_alone_and_is_repeatable() -> None:
+    state, _ = start_equipment()
+    before = copy.deepcopy(state)
+    first = approve(EQUIPMENT, state, "it_review", IVAN)
+    assert state == before
+    assert first[0] != before
+    assert approve(EQUIPMENT, state, "it_review", IVAN) == first
