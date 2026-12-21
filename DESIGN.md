@@ -124,6 +124,11 @@ components:
     textColor: "{colors.ink}"
     rounded: "{rounded.slip}"
     padding: "0 6px 1px"
+  transfer-tag:
+    backgroundColor: "{colors.sheet}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.slip}"
+    padding: "0 6px 1px"
   refusal-tag:
     backgroundColor: "{colors.refusal}"
     textColor: "{colors.sheet}"
@@ -206,7 +211,7 @@ The four plies follow the order of the list of departments.
 - **Body** (400, 0.875rem, 1.45): Sentences, tables, activity and links. Weight 500 marks field values, row headings and rail links, and 700 marks people in the activity list. The text of the empty state stays within 68ch.
 - **Control** (500, 0.8125rem, 1.45): Status chips and the language button. Task names use the same size at 700, with a line height of 1.25.
 - **Small** (400, 0.75rem, 1.45): Table heads, times, the legend, diagram labels and secondary rail text. Rail group headings use weight 500.
-- **Slip** (700, 0.6875rem, 1.35): Slips and refusal tags. Badge initials share the size and weight. Form field labels and countersign tags share the size at 400.
+- **Slip** (700, 0.6875rem, 1.35): Slips and refusal tags. Badge initials share the size and weight. Form field labels, countersign tags and transfer tags share the size at 400.
 - **Code** (400, 0.75rem, 1.4): Tool names and error codes.
 
 ### Named Rules
@@ -238,11 +243,11 @@ The system is flat. Regions are separated by tone (carbon, desk, sheet) and by 1
 
 ## Shapes
 
-Corners are small, like cut paper. Slips, refusal tags, countersign tags and swatches use 2px. Chips, form fields, notices, badges and version links use 3px. Buttons, rail links, the select box and tasks use 4px. Only the switch is a pill (10px), and only dots, the switch knob and events are circles.
+Corners are small, like cut paper. Slips, refusal tags, countersign tags, transfer tags and swatches use 2px. Chips, form fields, notices, badges and version links use 3px. Buttons, rail links, the select box and tasks use 4px. Only the switch is a pill (10px), and only dots, the switch knob and events are circles.
 
 Printed borders are thin: 1px for form fields, chips and notices, and 1.5px for diagram steps. In the diagram, tasks are rectangles, gateways are squares turned by 45 degrees, and events are circles. An end event has a 4px ring. Lines bend with an 8px radius.
 
-Icons are 14px line drawings on a 16-unit grid, with a 1.5 stroke, round caps and the current text colour. They are 16px in gateways and 11px in refusal tags.
+Icons are 14px line drawings on a 16-unit grid, with a 1.5 stroke, round caps and the current text colour. They are 16px in gateways and 11px in refusal and transfer tags.
 
 ## Components
 
@@ -286,8 +291,10 @@ The request's data as a row of printed boxes.
 - **Decision:** An icon and a word. A check is approved, a person is waiting, a cross is rejected and a dash is cancelled. The cancelled one is Soft Ink.
 - **Rounds:** From the second round on, a small Soft Ink heading separates the rounds of the approvals table.
 - **Countersign line:** A sentence above the approvals table for each countersign step that is open: who has approved, and who is still awaited.
+- **Reminder line:** A sentence above the approvals table: how many reminders the applicant sent, and to whom and when the last one went. It gives the day as well unless that is today.
+- **Transfer row:** A sentence across the table, below the task and without a rule between them: who transferred it to whom, with the note in quotes. The receiver is at 700. A later round does not repeat the transfers of an earlier one.
 - **Swatch:** A 12px square with a thin translucent Ink border, before a person or department.
-- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700.
+- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700. A repeated start and a dry run have a second line that says nothing was created, and they leave no changed dot in the rail.
 
 ### Notice
 The newest call, shown at the top right for as long as it is a refused one. White, with a 1px red border, red text and the refusal icon.
@@ -303,7 +310,9 @@ The signature component. The request's route lies over the process.
 - **Countersign:** A white tag on the lower edge says that everyone must approve. Once somebody has approved, the step has one line with a check for those who have and one line for the rest. Each line is a name, or a count for several people, and the step name is then cut to one line.
 - **Draft:** Dashed task borders and dashed lines.
 - **Problem:** The step or line turns red. A label on it turns bold.
-- **Refused:** A red tag on the lower edge of the step names the person. It sits below the countersign tag when there is one.
+- **Transferred:** A white tag on the lower edge with who handed the step over, an arrow and who received it. The note is on a second line, cut with an ellipsis at 128px. When several tasks of the step were transferred, the tag only counts them. It stays after the approval.
+- **Refused:** A red tag on the lower edge of the step names the person.
+- **Tags:** They stack below the step with 2px between them, in the order countersign, transfer, refusal. The diagram moves its steps apart when a stack would reach the next one.
 - **Legend:** Every diagram has one below it, with all departments and their plies.
 
 ### Slip

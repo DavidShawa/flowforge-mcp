@@ -11,6 +11,7 @@ from flowforge.core.engine import (
     Approve,
     Event,
     FlowTaken,
+    Handover,
     InstanceCompleted,
     InstanceId,
     InstanceResubmitted,
@@ -25,7 +26,9 @@ from flowforge.core.engine import (
     TaskCreated,
     TaskId,
     TaskRejected,
+    TaskTransferred,
     TokensJoined,
+    Transfer,
     apply,
     start,
 )
@@ -623,3 +626,38 @@ def test_only_the_applicant_can_resubmit_and_only_a_returned_request() -> None:
     for state, advice in ((running, "get_instance"), (completed, "start_process_instance")):
         early = refusal(state, Resubmit(ALICE, state.form))
         assert early.code is ErrorCode.INVALID_STATE and advice in early.message
+
+
+# --- Transfer ---
+
+
+def test_a_transfer_swaps_one_candidate_and_moves_no_token() -> None:
+    state, _ = start_purchase(8000)
+    state, _ = approve(PURCHASE, state, "manager_approval", MARK)
+    task_id = pending(state)["finance_review"]
+
+    after, events = apply(PURCHASE, DIRECTORY, state, Transfer(task_id, FIONA, IVAN, "Holiday"))
+
+    assert events == (TaskTransferred(task_id, "finance_review", FIONA, IVAN),)
+    assert after.tokens == state.tokens and after.next_seq == state.next_seq
+    first, task = after.tasks
+    assert first == state.tasks[0]
+    assert (task.candidates, task.status) == ({FELIX, IVAN}, "pending")
+    assert task.handovers == (Handover(FIONA, IVAN, "Holiday"),)
+    assert error(PURCHASE, after, task_id, FIONA) == ErrorCode.NOT_ASSIGNEE
+    done, _ = approve(PURCHASE, after, "finance_review", IVAN)
+    assert done.status == "completed"
+
+
+def test_a_company_with_nobody_left_to_take_a_task_says_so() -> None:
+    small = Directory(
+        users={user: DIRECTORY.users[user] for user in (ALICE, MARK)},
+        departments=DIRECTORY.departments,
+    )
+    state, _ = start_purchase(100)
+    task_id = pending(state)["manager_approval"]
+    with pytest.raises(DomainError) as caught:
+        apply(PURCHASE, small, state, Transfer(task_id, MARK, ALICE))
+    assert caught.value.code == ErrorCode.INVALID_INPUT
+    assert caught.value.details and caught.value.details["can_receive"] == []
+    assert "nobody else can take this task" in caught.value.message

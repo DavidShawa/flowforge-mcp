@@ -17,7 +17,7 @@ Delegated: plain HTML, CSS and JavaScript modules with no build step, served by 
 
 ## Product Purpose
 
-An agent builds approval processes from plain language and then runs requests through them. The web view shows that work as it happens: the process being drawn, the request moving through it, who it waits for, who sent it back and why, and which calls were refused. It succeeds when someone who sees no tool output can still say what just happened.
+An agent builds approval processes from plain language and then runs requests through them. The web view shows that work as it happens: the process being drawn, the request moving through it, who it waits for, who handed it to whom, who sent it back and why, and which calls were refused. It succeeds when someone who sees no tool output can still say what just happened.
 
 ## Positioning
 
@@ -25,17 +25,19 @@ The workflow system itself is built by the agent. Everything on screen was creat
 
 ## Operating Context
 
-- Five MCP servers, one per demo user, share one SQLite file. The web view is one more reader of it.
-- `docs/demo.md` is the 14-step script that drives the demo.
+- Five MCP servers, one per demo user, share one SQLite file. The web view is one more reader of it. `flowforge serve-http` has every user and the same view in one process.
+- `docs/demo.md` is the 21-step script that drives the demo.
 - Definitions use BPMN names. Published versions never change, and a request finishes on the version it started with.
 
 ## Capabilities and Constraints
 
-- The web view is read-only. Publishing, approving, rejecting and resubmitting stay in the MCP tools, where the confirmation rules are.
-- It shows everything in the database, whoever is asking, so it only listens on this machine.
+- The web view is read-only. Everything that changes a request or a process stays in the MCP tools, where the rules for confirmation are.
+- It shows everything in the database, whoever is asking, so it only listens on this machine unless someone chooses another address for `serve-http`.
 - A rejection returns the whole request to its applicant, and a resubmission starts a new round. The view shows who rejected it, at which step and why, and what the applicant then changed on the form.
 - In a countersign step everyone has to approve. The view shows who has approved and who is still awaited.
-- There is no transfer, reminder or search, so the view must not suggest them.
+- An approver can transfer a task. The view shows who handed it to whom, and the note, on the step and in the approvals table.
+- An applicant can remind the approvers. The view shows how often, when last and whom.
+- A repeated start and a dry run create nothing, and the activity list says so.
 - The interface is in Chinese and English, and starts in Chinese. Names, form fields and comments are data and are shown as they were written. Amounts are in USD.
 
 ## Brand Commitments

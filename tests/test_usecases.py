@@ -146,6 +146,9 @@ def test_a_purchase_of_8000_goes_through_the_manager_and_finance(store: Store, p
         "process_name": "Purchase Approval",
         "applicant_name": "Dana Lee",
         "form": {"item": "Oscilloscope", "amount": 8000},
+        "transferred_to_you_by": None,
+        "times_reminded": 0,
+        "last_reminded_at": None,
     }
     assert inbox(store, "fiona") == inbox(store, "dana") == []
 

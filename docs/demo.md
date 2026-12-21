@@ -1,6 +1,6 @@
 # Demo script
 
-This walks through the whole server by hand in an MCP client. It takes about fifteen minutes and never edits the database. The prompts are written for Claude Code, but nothing in the server is specific to it.
+This walks through the whole server by hand in an MCP client. It takes about twenty minutes and never edits the database. The prompts are written for Claude Code, but nothing in the server is specific to it.
 
 All people, companies and amounts are fictional.
 
@@ -31,7 +31,7 @@ Start the client in the repository root. `.mcp.json` registers five servers that
 | `flowforge-finance` | Frank Osei | finance |
 | `flowforge-it` | Ines Costa | it |
 
-In Claude Code, `/mcp` should list all five as connected, with 13 tools each.
+In Claude Code, `/mcp` should list all five as connected, with 19 tools each.
 
 Identity belongs to the connection, and no tool argument can change it. Registering all five in one client is a shortcut for the demo, because it lets the model choose who to act as. A real deployment gives each person one connection.
 
@@ -184,9 +184,104 @@ Add `"FLOWFORGE_CONFIRM": "token"` to the `env` of `flowforge-manager` in `.mcp.
 
 Expected: `CONFIRMATION_REQUIRED` first, and the approval only on the second call. Ask the agent to repeat the call with the same token, and it gets `INVALID_STATE`, because the task is already approved.
 
+Take the variable out again and reconnect, or keep answering with tokens. The next steps work either way.
+
+## 15. Ask who would approve, before starting
+
+> As the employee, who would have to approve a laser cutter for 12,000 USD? Do not start the request.
+
+Expected: `simulate_request` returns the path. Maya Chen approves first, then Fiona Walsh or Frank Osei because `amount` is above 10,000, and then Olivia Reed is notified. Nothing was created. In the activity list, the live page calls it a dry run.
+
+## 16. Retry a start without a second request
+
+> As the employee, request the laser cutter for 12,000 USD with the idempotency key `laser-1`. Then send exactly the same call again, as if the first answer had been lost.
+
+Expected: both calls return `REQ-0009`. The second one has `is_replay` set to true and created nothing.
+
+> Send it once more with the same key, but for 13,000 USD.
+
+Expected: `INVALID_INPUT`. The error names `REQ-0009` and says that this call has a different form.
+
+## 17. Find a request without its id
+
+> As the employee, which of my requests are still running?
+
+Expected: `search_requests` finds two. `REQ-0009` waits for `maya`. `REQ-0004` from step 9 still waits for finance.
+
+> As finance, find the request for the laser cutter.
+
+Expected: an empty list. The request has not reached finance yet, so Frank Osei may not see it.
+
+## 18. Remind the approvers
+
+> As the manager, approve `REQ-0009`. Then, as the employee, remind whoever has to approve it now.
+
+Expected: after you confirm the approval, `remind_approvers` reminds Fiona Walsh and Frank Osei. No message leaves the server. The reminder shows when they next list their approvals, and on the live page.
+
+## 19. Hand a task to someone else
+
+> As finance, show me what is waiting for me. Then transfer `REQ-0009` to ines with the note "You know this supplier".
+
+Expected: the list has `REQ-0004` and `REQ-0009`, and says that Frank Osei was reminded once about `REQ-0009`. `transfer_task` asks for no confirmation, because it decides nothing. The live page shows who handed the task to whom, with the note, on the step and in the approvals table.
+
+> As finance, approve it anyway.
+
+Expected: `NOT_ASSIGNEE`. The task belongs to Ines Costa now, or still to Fiona Walsh, who did not give hers away.
+
+## 20. Get help with a comment
+
+> As the IT user, help me word a comment for approving `REQ-0009`.
+
+Expected: `get_comment_context` returns the form, the step and the note from Frank Osei. The server writes no text. The agent drafts a comment and shows it to you.
+
+> Use that wording and approve it.
+
+Expected: the confirmation shows the comment. After you confirm, the request is `completed`.
+
+## 21. Read the audit log
+
+> As the employee, who did what on `REQ-0009`?
+
+Expected: `get_audit_log` lists every call on that request, look-ups and the refused approval included.
+
+> As the employee, show me the audit log of everything.
+
+Expected: `PERMISSION_DENIED`. Only an admin can read it without naming a request.
+
+> As the admin, show me every call that was denied.
+
+Expected: the refused calls of the whole demo, starting with the newest.
+
+## Connect over HTTP instead
+
+One process can serve every user on one port. The bearer token of a request says who it acts for. Stop the live page first if you like, because this process has it too.
+
+```sh
+cp .env.example .env
+uv run --env-file .env flowforge serve-http
+```
+
+It uses the same `flowforge.db`. MCP is at `http://127.0.0.1:8322/mcp`, and the live page is at `http://127.0.0.1:8322`. Register one entry for each user that you want to act as:
+
+```json
+{
+  "mcpServers": {
+    "flowforge-dana": {
+      "type": "http",
+      "url": "http://127.0.0.1:8322/mcp",
+      "headers": { "Authorization": "Bearer fake-demo-token-dana" }
+    }
+  }
+}
+```
+
+This is the shape in the Claude Code documentation. A Claude Code session used all five users this way in a manual test. The automated tests connect with the client of the MCP Python SDK.
+
+A call without a known token gets the HTTP status 401. The tokens in `.env.example` are public, so replace them before anyone else can reach the port.
+
 ## What was recorded
 
-Every tool call above left one row, including the refused and declined ones. The row of a resubmission also has the old and new value of every field that changed. The live page lists the newest 200 rows under Activity, look-ups included when you tick the box. No tool reads them yet, so this reads the table directly. It works while the servers run and after they have stopped:
+Every tool call above left one row, including the refused and declined ones. The row of a resubmission also has the old and new value of every field that changed. The live page lists the newest 200 rows under Activity, look-ups included when you tick the box. `get_audit_log` reads them through the server. This reads the table directly, and it works while the servers run and after they have stopped:
 
 ```sh
 sqlite3 flowforge.db \
@@ -198,6 +293,7 @@ sqlite3 flowforge.db \
 - The server never publishes, approves or rejects without a confirmation, and it only carries out what the confirmation described. If anything changed in between, it refuses and asks again.
 - The server cannot prove that a person confirmed. With elicitation, the client decides how to answer the request. With tokens, the agent is asked to show the summary first, and it could skip that.
 - A resubmission needs no confirmation. It approves nothing, and everyone who is asked again sees the new values before they decide.
+- A transfer and a reminder need no confirmation either. Neither of them decides anything.
 
 ## Known limit
 

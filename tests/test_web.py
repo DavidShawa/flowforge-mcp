@@ -6,6 +6,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -223,6 +224,104 @@ def test_a_resubmission_starts_a_round_and_shows_what_changed(store: Store) -> N
     call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
     assert board(store).requests[0].round == 3
     assert board(store).activity[0].changes == {}
+
+
+def test_a_transferred_task_shows_its_new_holder_and_the_note(store: Store) -> None:
+    countersigned(store)
+    decide(store, "frank", "transfer_task", to_user_id="ines", comment="You know them")
+    assert at_finance(store)[1] == (1, "pending", ["ines"], None)
+    newest = board(store).activity[0]
+    assert (newest.tool, newest.request_id, newest.comment, newest.route, newest.lookup) == (
+        "transfer_task",
+        "REQ-0001",
+        "You know them",
+        [],
+        False,
+    )
+    assert newest.to == ["ines"]
+
+
+def transfers(store: Store, round_: int) -> list[tuple[str, str, str | None]]:
+    """From whom, to whom and the note, for every task of this round."""
+    [request] = board(store).requests
+    return [
+        (transfer.from_user_id, transfer.to_user_id, transfer.comment)
+        for task in request.tasks
+        if task.round == round_
+        for transfer in task.transfers
+    ]
+
+
+def test_a_task_lists_its_transfers_also_after_a_resubmission(store: Store) -> None:
+    request_id = countersigned(store)
+    assert transfers(store, 1) == []
+    decide(store, "frank", "transfer_task", to_user_id="ines", comment="You know them")
+    decide(store, "ines", "transfer_task", to_user_id="ivan")
+    passed_on = [("frank", "ines", "You know them"), ("ines", "ivan", None)]
+    assert transfers(store, 1) == passed_on
+
+    decide(store, "ivan", "reject_request", comment="Rent one instead")
+    form = {"item": "Oscilloscope", "amount": 6000}
+    call(store, "dana", "resubmit_request", instance_id=request_id, form=form)
+    assert transfers(store, 2) == passed_on
+
+
+def test_a_request_shows_when_its_approvers_were_reminded(store: Store) -> None:
+    request_id = countersigned(store)
+    assert board(store).requests[0].reminders == []
+    times = [datetime(2026, 12, 21, hour, tzinfo=UTC) for hour in (9, 15)]
+    for time in times:
+        call(store, "dana", "remind_approvers", instance_id=request_id, now=lambda at=time: at)
+
+    [request] = board(store).requests
+    assert [(r.reminded_at, r.recipients) for r in request.reminders] == [
+        (times[0], ["frank"]),
+        (times[1], ["frank"]),
+    ]
+    newest = board(store).activity[0]
+    assert (newest.tool, newest.request_id, newest.to, newest.lookup) == (
+        "remind_approvers",
+        request_id,
+        ["frank"],
+        False,
+    )
+
+
+def test_a_repeated_start_is_told_from_the_first_one(store: Store) -> None:
+    publish(store, "purchase_approval")
+    form = {"item": "Oscilloscope", "amount": 8000}
+    for _ in range(2):
+        call(
+            store,
+            "dana",
+            "start_process_instance",
+            process_key="purchase_approval",
+            form=form,
+            idempotency_key="osc-1",
+        )
+    now = board(store)
+    assert [request.id for request in now.requests] == ["REQ-0001"]
+    again, first = now.activity[:2]
+    assert [(e.tool, e.request_id, e.outcome) for e in (again, first)] == [
+        ("start_process_instance", "REQ-0001", "ok")
+    ] * 2
+    assert (first.is_replay, first.route) == (False, ["to_manager"])
+    assert (again.is_replay, again.route) == (True, [])
+
+
+def test_a_dry_run_belongs_to_its_process_and_moves_no_request(store: Store) -> None:
+    countersigned(store)
+    before = board(store).requests
+    form = {"item": "Oscilloscope", "amount": 8000}
+    call(store, "dana", "simulate_request", process_key="purchase_approval", form=form)
+    assert board(store).requests == before
+    newest = board(store).activity[0]
+    assert (newest.process_key, newest.version_no, newest.request_id, newest.route) == (
+        "purchase_approval",
+        1,
+        None,
+        [],
+    )
 
 
 def test_a_form_field_shows_its_smallest_value(store: Store) -> None:

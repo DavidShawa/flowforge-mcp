@@ -33,6 +33,12 @@ OPEN_TOOLS = {
     "reject_request",
     "resubmit_request",
     "get_instance",
+    "search_requests",
+    "transfer_task",
+    "remind_approvers",
+    "get_audit_log",
+    "get_comment_context",
+    "simulate_request",
 }
 ARGUMENTS: dict[str, dict[str, Any]] = {
     "get_definition_schema": {},
@@ -51,6 +57,20 @@ ARGUMENTS: dict[str, dict[str, Any]] = {
     "reject_request": {"task_id": "REQ-0001-T2", "comment": "Too expensive"},
     "resubmit_request": {"instance_id": "REQ-0001", "form": {}},
     "get_instance": {"instance_id": "REQ-0001"},
+    "search_requests": {"process_key": "purchase_approval"},
+    "transfer_task": {"task_id": "REQ-0001-T2", "to_user_id": "evan"},
+    "remind_approvers": {"instance_id": "REQ-0001"},
+    "get_audit_log": {"instance_id": "REQ-0001"},
+    "get_comment_context": {"task_id": "REQ-0001-T2"},
+    "simulate_request": {"process_key": "purchase_approval", "form": {}},
+}
+OPTIONAL = {
+    "start_process_instance": {"idempotency_key"},
+    "approve_request": {"comment"},
+    "search_requests": {"status", "involvement", "text", "limit"},
+    "transfer_task": {"comment"},
+    "get_audit_log": {"actor", "tool", "outcome", "limit"},
+    "simulate_request": {"version"},
 }
 TARGETS = {
     "process_key": "process",
@@ -108,12 +128,18 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "publish_process": "PublishView",
         "create_draft_from_published": "DraftView",
         "get_process": "ProcessView",
-        "start_process_instance": "InstanceView",
+        "start_process_instance": "StartedView",
         "list_pending_approvals": "PendingApprovals",
         "approve_request": "ApprovalView",
         "reject_request": "RejectionView",
         "resubmit_request": "InstanceView",
         "get_instance": "InstanceView",
+        "search_requests": "FoundRequests",
+        "transfer_task": "TaskTransferView",
+        "remind_approvers": "ReminderSentView",
+        "get_audit_log": "AuditRows",
+        "get_comment_context": "CommentContextView",
+        "simulate_request": "SimulationView",
     }
     for name, tool in tools.items():
         assert tool.output_schema is not None
@@ -122,7 +148,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
             "anyOf"
         ]
         confirmable = name in ("publish_process", "approve_request", "reject_request")
-        optional = {"comment"} if name == "approve_request" else set()
+        optional = OPTIONAL.get(name, set())
         assert set(tool.input_schema["properties"]) == set(ARGUMENTS[name]) | optional | (
             {"confirmation_token"} if confirmable else set()
         )
@@ -141,6 +167,10 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "get_process",
         "list_pending_approvals",
         "get_instance",
+        "search_requests",
+        "get_audit_log",
+        "get_comment_context",
+        "simulate_request",
     }
     assert {name for name, hint in hints.items() if hint.destructive_hint} == {
         "update_process_draft",
@@ -148,6 +178,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "approve_request",
         "reject_request",
         "resubmit_request",
+        "transfer_task",
     }
 
 

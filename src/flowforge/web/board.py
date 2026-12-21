@@ -20,12 +20,11 @@ from flowforge.core.definition import (
     UserTask,
 )
 from flowforge.core.directory import Directory
-from flowforge.core.engine import rejected_task
+from flowforge.core.engine import InstanceId, rejected_task
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
     AuditEntry,
-    InstanceRecord,
     Tx,
     VersionRecord,
     load_directory,
@@ -37,12 +36,27 @@ from flowforge.store import (
     successes_on_instances,
     versions_of,
 )
-from flowforge.usecases import OPERATOR_SIGNS, literal
+from flowforge.usecases import (
+    OPERATOR_SIGNS,
+    ReminderView,
+    TransferView,
+    literal,
+    reminders_of,
+    transfers_of,
+)
 from flowforge.web.layout import Place, layout
 
 MAX_REQUESTS = 100
 MAX_ACTIVITY = 200
-LOOKUPS = ("get_definition_schema", "get_process", "get_instance", "list_pending_approvals")
+LOOKUPS = (
+    "get_definition_schema",
+    "get_process",
+    "get_instance",
+    "list_pending_approvals",
+    "search_requests",
+    "get_audit_log",
+    "get_comment_context",
+)
 
 
 class Person(BaseModel):
@@ -93,6 +107,7 @@ class TaskBoard(BaseModel):
     acted_by: str | None
     comment: str | None
     cancelled_by: str | None  # the task whose rejection cancelled this one
+    transfers: list[TransferView]  # oldest first, with those of the task it replaces
 
 
 class RequestBoard(BaseModel):
@@ -108,6 +123,7 @@ class RequestBoard(BaseModel):
     tasks: list[TaskBoard]
     taken: list[str]  # ids of the flows it went through
     notified: dict[str, list[str]]  # user ids by node
+    reminders: list[ReminderView]  # sent by the applicant, oldest first
 
 
 class Change(BaseModel):
@@ -130,6 +146,8 @@ class Activity(BaseModel):
     comment: str | None
     changes: dict[str, Change] | None  # to the form, by field. Only for a resubmission
     route: list[str]  # ids of the flows that this call moved the request through
+    to: list[str]  # who received the task, or who was reminded
+    is_replay: bool  # a repeated start, which created nothing
 
 
 class Board(BaseModel):
@@ -143,21 +161,38 @@ class Board(BaseModel):
 
 def read_board(tx: Tx) -> Board:
     directory = load_directory(tx)
-    newest, total = newest_instances(tx, MAX_REQUESTS)
-    history: defaultdict[str, list[AuditEntry]] = defaultdict(list)
-    for entry in successes_on_instances(tx, newest):
-        history[str(entry.target_id)].append(entry)
+    requests, older_requests = read_requests(tx)
     return Board(
         departments={d.id: d.name for d in directory.departments.values()},
         people={
             u.id: Person(name=u.name, department_id=u.department_id)
             for u in directory.users.values()
         },
-        processes=[_process(tx, key, directory) for key in process_names(tx, unpublished=True)],
-        requests=[_request(load_instance(tx, id_), history[id_]) for id_ in newest],
-        older_requests=total - len(newest),
+        processes=read_processes(tx, directory),
+        requests=requests,
+        older_requests=older_requests,
         activity=[_activity(id_, entry) for id_, entry in newest_audit(tx, MAX_ACTIVITY)],
     )
+
+
+def read_processes(tx: Tx, directory: Directory) -> list[ProcessBoard]:
+    """In the order of their keys, those that only have a draft included."""
+    return [_process(tx, key, directory) for key in process_names(tx, unpublished=True)]
+
+
+def read_requests(tx: Tx) -> tuple[list[RequestBoard], int]:
+    """The newest MAX_REQUESTS, newest first, and how many older ones there are."""
+    newest, total = newest_instances(tx, MAX_REQUESTS)
+    history: defaultdict[str, list[AuditEntry]] = defaultdict(list)
+    for entry in successes_on_instances(tx, newest):
+        history[str(entry.target_id)].append(entry)
+    requests = [_request(tx, id_, history[id_]) for id_ in newest]
+    return requests, total - len(newest)
+
+
+def read_request(tx: Tx, instance_id: InstanceId) -> RequestBoard:
+    """Raises NOT_FOUND."""
+    return _request(tx, instance_id, successes_on_instances(tx, [instance_id]))
 
 
 def _process(tx: Tx, key: str, directory: Directory) -> ProcessBoard:
@@ -253,7 +288,8 @@ def _route(entry: AuditEntry) -> list[str]:
     return [event["flow_id"] for event in _events(entry, "FlowTaken")]
 
 
-def _request(record: InstanceRecord, history: Sequence[AuditEntry]) -> RequestBoard:
+def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> RequestBoard:
+    record = load_instance(tx, instance_id)
     state = record.state
     return RequestBoard(
         id=state.id,
@@ -275,6 +311,7 @@ def _request(record: InstanceRecord, history: Sequence[AuditEntry]) -> RequestBo
                 acted_by=task.acted_by,
                 comment=task.comment,
                 cancelled_by=task.cancelled_by,
+                transfers=transfers_of(task),
             )
             for task in state.tasks
         ],
@@ -284,6 +321,7 @@ def _request(record: InstanceRecord, history: Sequence[AuditEntry]) -> RequestBo
             for entry in history
             for event in _events(entry, "Notified")
         },
+        reminders=reminders_of(tx, state.id),
     )
 
 
@@ -311,4 +349,7 @@ def _activity(id_: int, entry: AuditEntry) -> Activity:
         comment=detail.get("comment"),
         changes=detail.get("changes"),
         route=_route(entry),
+        to=[event["receiver"] for event in _events(entry, "TaskTransferred")]
+        or detail.get("recipients", []),
+        is_replay=detail.get("is_replay", False),
     )

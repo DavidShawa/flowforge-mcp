@@ -1,0 +1,213 @@
+# flowforge-mcp
+
+Flowforge is an MCP server for approval processes. An agent such as Claude Code uses it to build a process from a description, publish it, and run requests through it for the people involved. The server calls no language model: it validates every definition, checks who may do what, asks for confirmation before anything final, and records every call.
+
+![The live page while a purchase request is tried out, started, approved, transferred and completed](docs/live-page.gif)
+
+The recording is the real live page, following real tool calls. Everything in it is fictional: the company "Brightwater Instruments", its ten people, the suppliers and the amounts.
+
+## What it does
+
+- An admin describes a process, and the agent writes it as JSON with BPMN names. The server checks it and names each element that has to be fixed. A published version never changes, and a request finishes on the version it started with.
+- Steps can depend on conditions, run in parallel, or need everyone's approval. A rejection sends the request back to its applicant, who corrects the form and resubmits it.
+- Every call is checked against the role of the user and their place in the request. Refused calls are recorded too.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    agent["MCP client<br/>(the agent)"]
+    browser["Browser or REST client"]
+
+    subgraph process["src/flowforge"]
+        http["http.py<br/>one port for everything"]
+        identity["identity.py<br/>bearer token to user"]
+        server["server.py<br/>tools, result envelope, audit row"]
+        policy["policy.py<br/>role of each tool"]
+        confirm["confirm.py<br/>preview, fingerprint, token"]
+        usecases["usecases.py<br/>one function per tool"]
+        core["core/<br/>validation and engine, pure functions"]
+        web["web/<br/>live page and REST, read-only"]
+        store["store.py<br/>tables and transactions"]
+    end
+
+    db[("SQLite file")]
+
+    agent -->|stdio| server
+    agent -->|Streamable HTTP| http
+    browser --> http
+    browser -->|flowforge watch| web
+    http --> server
+    http --> web
+    server --> identity
+    server --> policy
+    server --> confirm
+    server --> usecases
+    confirm --> usecases
+    usecases --> core
+    usecases --> store
+    web --> core
+    web --> store
+    store --> db
+```
+
+`core/` imports neither the database nor MCP, and a test enforces that. The engine that runs a request also drives the validator and the dry run, so all three agree on what a process does. [ARCHITECTURE.md](ARCHITECTURE.md) and [PRD.md](PRD.md) explain the design. Both are in Chinese.
+
+## Quick start with stdio
+
+You need [uv](https://docs.astral.sh/uv/) and an MCP client. uv installs Python 3.11 or later if it is missing.
+
+```sh
+uv sync
+uv run flowforge reset
+```
+
+`reset` creates `flowforge.db` in the current directory with the demo company and no processes. If the file exists, `reset` deletes every process and request in it.
+
+[.mcp.json](.mcp.json) registers five servers, one for each demo user. They share that file. Start Claude Code in the repository root and allow the servers:
+
+| Server | Acts as | Role |
+| --- | --- | --- |
+| `flowforge-admin` | Alice Morgan | admin |
+| `flowforge-employee` | Dana Lee | employee |
+| `flowforge-manager` | Maya Chen | manager |
+| `flowforge-finance` | Frank Osei | finance |
+| `flowforge-it` | Ines Costa | it |
+
+Then ask for something:
+
+> As the admin, create a purchase approval process with the key `purchase_approval`. The form has an item, an amount in USD that has to be above zero, and an optional justification. The applicant's department manager approves first. Above 5,000 USD, someone in finance reviews it too. When it is approved, notify olivia in office administration.
+
+[docs/demo.md](docs/demo.md) continues from there in 21 steps, each with a prompt and the expected result. A test runs the same steps against the servers from `.mcp.json`.
+
+The user belongs to the connection, and no tool argument can change it. Five servers in one client are a shortcut for the demo, because they let the model choose who to act as. In real use, each person has one connection.
+
+## Live page
+
+```sh
+uv run flowforge watch
+```
+
+Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest call: the process as it is drawn, the request as it moves, who holds it, who handed it to whom, who was reminded, and which calls were refused. It is read-only. It starts in Chinese, and the button at the bottom left switches to English.
+
+## HTTP
+
+`serve-http` serves every user from one process on one port: MCP at `/mcp`, the live page at `/` and REST under `/api`. A bearer token says which user a call acts for.
+
+```sh
+cp .env.example .env
+uv run --env-file .env flowforge serve-http
+```
+
+The tokens in `.env.example` are public. Replace them in `.env` before anyone else can reach the port. An MCP call without a known token gets the status 401.
+
+For Claude Code, an entry in `.mcp.json` has this shape:
+
+```json
+{
+  "mcpServers": {
+    "flowforge-dana": {
+      "type": "http",
+      "url": "http://127.0.0.1:8322/mcp",
+      "headers": { "Authorization": "Bearer fake-demo-token-dana" }
+    }
+  }
+}
+```
+
+The shape follows the [Claude Code documentation](https://code.claude.com/docs/en/mcp). A Claude Code session used all five users this way in a manual test. The automated HTTP tests connect with the client of the MCP Python SDK.
+
+## Docker
+
+```sh
+cp .env.example .env
+docker compose up --build
+```
+
+This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the database in a volume. The port is published to this machine only.
+
+Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. No automated test builds the image.
+
+## REST
+
+The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /health` | `{"status": "ok"}` when the database can be read |
+| `GET /api/processes` | Every process with all its versions, drafts included |
+| `GET /api/requests` | The newest 100 requests, and how many older ones there are |
+| `GET /api/requests/{id}` | One request, for example `REQ-0001` |
+| `GET /api/audit?limit=50` | The newest audit rows, up to 200, and how many there are in total |
+
+```sh
+curl http://127.0.0.1:8322/health
+curl http://127.0.0.1:8322/api/requests
+```
+
+## Tools
+
+There are 19. Every one answers with `{ok, data, error}`, and `error.message` says what to do next. Everyone can see every tool. The server refuses a call that the user may not make.
+
+Build a process. The tools marked "admin" are only for admins.
+
+| Tool | What it does |
+| --- | --- |
+| `get_definition_schema` | Returns the JSON schema of a definition and a complete example |
+| `create_process` (admin) | Saves a new process as a draft and reports its problems |
+| `update_process_draft` (admin) | Replaces the draft |
+| `validate_process` (admin) | Checks the draft again |
+| `publish_process` (admin) | Publishes the draft for new requests, after confirmation |
+| `create_draft_from_published` (admin) | Copies the published version into a new draft |
+| `get_process` | Shows a process and a readable outline of its steps |
+
+Run requests.
+
+| Tool | What it does |
+| --- | --- |
+| `start_process_instance` | Starts a request. With an `idempotency_key`, a repeated call returns the first request and creates nothing |
+| `list_pending_approvals` | Lists the tasks that wait for the user |
+| `approve_request` | Approves a task, after confirmation |
+| `reject_request` | Sends the request back to its applicant with a reason, after confirmation |
+| `resubmit_request` | Sends a returned request back to its approvers with a corrected form |
+| `get_instance` | Shows one request: form, tasks, transfers, reminders and who was notified |
+| `search_requests` | Finds requests by status, process, involvement or text |
+| `transfer_task` | Hands a pending task to another user |
+| `remind_approvers` | Lets the applicant remind everyone who holds a pending task |
+| `get_audit_log` | Reads the calls on one request, or all calls for an admin |
+| `get_comment_context` | Collects what an agent needs to help word a comment |
+| `simulate_request` | Shows the path and the approvers of a form without creating anything |
+
+## Confirmation
+
+Publishing, approving and rejecting need a confirmation. The server first runs the action in a transaction that it rolls back, and writes a summary of the result.
+
+- If the client supports MCP elicitation, the server asks through the client.
+- Otherwise the tool answers `CONFIRMATION_REQUIRED` with the summary and a token. The token works once, for the same user and the same call, for ten minutes. `FLOWFORGE_CONFIRM=token` forces this path.
+
+The server guarantees that none of the three happens without a confirmation, and that it carries out what the summary described. If the result would differ by then, it changes nothing and refuses.
+
+The server cannot guarantee that a person confirmed. A client can answer an elicitation by itself, and an agent can send the token back without showing the summary.
+
+## Run the checks
+
+```sh
+uv run pytest -q
+uv run mypy
+uv run ruff check
+uv run ruff format --check
+```
+
+The tests use temporary databases and free ports, and never your `flowforge.db`.
+
+## Known limits
+
+- **A resubmission does not repeat earlier decisions.** Gateways that the request has already passed are not decided again. After a rejection, an applicant can raise the amount above a threshold without the extra step. The approvers who are asked again see the new amount, and the audit log keeps the old and the new value.
+- **The page and REST have no login.** They show everything to whoever can reach the port, so they listen on 127.0.0.1 by default. Do not use `--host` with an address that others can reach.
+- **Bearer tokens are static demo secrets.** They do not expire, changing them needs a restart, and the server has no TLS.
+- **One SQLite file on one machine.** Writes happen one at a time. Every tool call writes an audit row, and a call that waits more than five seconds gets `BUSY`.
+- **No migrations.** A new version of the code can add tables to an existing file, but it cannot change a table. After such a change, run `reset`.
+- **People are seed data.** No tool adds or changes users, roles or departments.
+- **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
+- **A request cannot be withdrawn.** It ends only when it is completed.
+- **The validator is strict about parallel branches.** When two gateways test the same field, it can refuse a process whose bad path no real form would take.

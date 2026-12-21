@@ -706,10 +706,19 @@ h1 {
   margin-inline-start: 5px;
   font-weight: 400;
 }
-.everyone {
+.tags {
   position: absolute;
   top: calc(100% - 7px);
   left: 50%;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  width: max-content;
+  translate: -50% 0;
+}
+.everyone,
+.transfer {
   padding: 0 6px 1px;
   border: 1px solid var(--print);
   border-radius: 2px;
@@ -718,24 +727,31 @@ h1 {
   font-size: 0.6875rem;
   line-height: 1.35;
   white-space: nowrap;
-  translate: -50% 0;
 }
-.pending .everyone,
-.passed .everyone,
-.rejected .everyone {
-  border-color: var(--ink);
+.transfer {
+  display: grid;
+  justify-items: center;
 }
-.cancelled .everyone {
-  border-color: var(--rule-strong);
+.transfer .icon {
+  width: 11px;
+  height: 11px;
+  margin-inline: 4px;
+  vertical-align: -1.5px;
 }
-.everyone ~ .refusal {
-  top: calc(100% + 12px);
+.transfer .note {
+  overflow: hidden;
+  max-width: 128px;
+  text-overflow: ellipsis;
+}
+.pending .tags,
+.passed .tags,
+.rejected .tags {
+  --print: var(--ink);
+}
+.cancelled .tags {
+  --print: var(--rule-strong);
 }
 .refusal {
-  position: absolute;
-  top: calc(100% - 7px);
-  left: 50%;
-  z-index: 1;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -747,7 +763,6 @@ h1 {
   font-weight: 700;
   line-height: 1.35;
   white-space: nowrap;
-  translate: -50% 0;
 }
 .refusal .icon {
   width: 11px;
@@ -897,8 +912,20 @@ tbody th {
 .decision.cancelled {
   color: var(--ink-soft);
 }
-.countersign {
+.standing {
   padding-bottom: 12px;
+}
+.standing time {
+  color: inherit;
+  font-size: inherit;
+}
+tr:has(+ .transferred) > * {
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+.transferred td {
+  padding-top: 0;
+  white-space: normal;
 }
 .problems {
   color: var(--refusal);
@@ -941,6 +968,10 @@ tbody th {
   background: var(--ply);
   font-size: 0.6875rem;
   font-weight: 700;
+}
+#activity a[href^="#request"],
+.notice a[href^="#request"] {
+  white-space: nowrap;
 }
 .comment {
   overflow-wrap: anywhere;

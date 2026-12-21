@@ -1,0 +1,19 @@
+# First: cp .env.example .env
+services:
+  flowforge:
+    build: .
+    env_file: .env
+    ports:
+      # Only this machine. The page and REST need no token and show everything.
+      - "127.0.0.1:8322:8322"
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8322/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  data:

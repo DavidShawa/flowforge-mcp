@@ -173,7 +173,9 @@ def _fingerprint(
     arguments: Mapping[str, str | None],
     view: BaseModel,
 ) -> str:
-    confirmed = [tool, principal.user_id, arguments, view.model_dump(mode="json")]
+    # A reminder changes nothing that the user agrees to, so it must not undo a confirmation.
+    seen = view.model_dump(mode="json", exclude={"instance": {"reminders"}})
+    confirmed = [tool, principal.user_id, arguments, seen]
     canonical = json.dumps(confirmed, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 

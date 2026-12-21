@@ -65,6 +65,8 @@ const en = {
   told: (people) => `Told ${people}`,
   rejectedBy: (who) => `${who} rejected`,
   everyone: "Everyone must approve",
+  to: "to",
+  transferredTasks: (count) => `${count} tasks transferred`,
   states: {
     idle: "not reached",
     pending: "waiting for approval",
@@ -79,6 +81,11 @@ const en = {
   approvalColumns: ["Step", "Person", "Decision", "Comment"],
   countersign: "Everyone has to approve {step}. Approved: {approved}. Still waiting for {awaited}.",
   nobodyYet: "nobody yet",
+  transferred: "{from} transferred this task to {to}",
+  reminded: (count) =>
+    count === 1
+      ? "{applicant} sent one reminder, to {people} at {time}."
+      : `{applicant} sent ${count} reminders, the last one to {people} at {time}.`,
   decisions: { pending: "Waiting", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" },
   form: "Request form",
   formColumns: ["Field", "Type", "Required"],
@@ -102,6 +109,10 @@ const en = {
   empty: "empty",
   unchanged: "The form was not changed.",
   unnamed: "a process without a key",
+  nothingCreated: {
+    repeated_start: "The idempotency key was the same, so no second request was created.",
+    simulate_request: "No request was created, and nobody was asked.",
+  },
   outcomes: {
     denied: "{who} was not allowed to {act}",
     failed: "{who} could not {act}",
@@ -115,12 +126,20 @@ const en = {
     create_draft_from_published: ["{who} opened a new draft of {what}", "open a new draft of {what}"],
     publish_process: ["{who} published {what}, version {version}", "publish {what}"],
     start_process_instance: ["{who} started {what}", "start a request on {what}"],
+    repeated_start: ["{who} repeated the start of {what}", "repeat the start of {what}"],
     approve_request: ["{who} approved {what}", "approve {what}"],
     reject_request: ["{who} rejected {what}", "reject {what}"],
     resubmit_request: ["{who} resubmitted {what}", "resubmit {what}"],
     get_process: ["{who} looked up {what}", "look up {what}"],
     get_instance: ["{who} looked up {what}", "look up {what}"],
     list_pending_approvals: ["{who} looked for waiting approvals", "look for waiting approvals"],
+    search_requests: ["{who} searched for requests", "search for requests"],
+    transfer_task: ["{who} transferred a task on {what} to {to}", "transfer a task on {what}"],
+    remind_approvers: ["{who} reminded {to} about {what}", "remind the approvers of {what}"],
+    get_audit_log: ["{who} read the audit log", "read the audit log"],
+    get_request_audit_log: ["{who} read the audit log of {what}", "read the audit log of {what}"],
+    get_comment_context: ["{who} asked for help with a comment on {what}", "get help with a comment on {what}"],
+    simulate_request: ["{who} did a dry run of {what}", "do a dry run of {what}"],
     get_definition_schema: ["{who} read how definitions are written", "read how definitions are written"],
   },
 };
@@ -206,6 +225,8 @@ const zh = {
   told: (people) => `已通知 ${people}`,
   rejectedBy: (who) => `${who} 已驳回`,
   everyone: "需每人都批准",
+  to: "转交给",
+  transferredTasks: (count) => `已转交 ${count} 个任务`,
   states: {
     idle: "未到达",
     pending: "等待审批",
@@ -220,6 +241,11 @@ const zh = {
   approvalColumns: ["步骤", "处理人", "结果", "意见"],
   countersign: "{step} 需要每个人都批准。已批准：{approved}。还在等：{awaited}。",
   nobodyYet: "还没有人",
+  transferred: "{from} 把这个任务转交给了 {to}",
+  reminded: (count) =>
+    count === 1
+      ? "{applicant} 在 {time} 催办过 {people}。"
+      : `{applicant} 催办过 ${count} 次，最近一次在 {time}，催的是 {people}。`,
   decisions: { pending: "等待中", approved: "已批准", rejected: "已驳回", cancelled: "已取消" },
   form: "申请表单",
   formColumns: ["字段", "类型", "必填"],
@@ -245,6 +271,10 @@ const zh = {
   empty: "未填",
   unchanged: "表单没有改动。",
   unnamed: "一个没有 key 的流程",
+  nothingCreated: {
+    repeated_start: "幂等键相同，没有再创建单据。",
+    simulate_request: "只是试跑，没有创建单据，也没有找任何人审批。",
+  },
   outcomes: {
     denied: "{who} 无权{act}",
     failed: "{who} 未能{act}",
@@ -258,12 +288,20 @@ const zh = {
     create_draft_from_published: ["{who} 为 {what} 开了新草稿", "为 {what} 开新草稿"],
     publish_process: ["{who} 发布了 {what} 第 {version} 版", "发布 {what}"],
     start_process_instance: ["{who} 发起了 {what}", "发起 {what}"],
+    repeated_start: ["{who} 重发了 {what} 的发起调用", "重发 {what} 的发起调用"],
     approve_request: ["{who} 批准了 {what}", "批准 {what}"],
     reject_request: ["{who} 驳回了 {what}", "驳回 {what}"],
     resubmit_request: ["{who} 重新提交了 {what}", "重新提交 {what}"],
     get_process: ["{who} 查看了 {what}", "查看 {what}"],
     get_instance: ["{who} 查看了 {what}", "查看 {what}"],
     list_pending_approvals: ["{who} 查看了待办", "查看待办"],
+    search_requests: ["{who} 查找了单据", "查找单据"],
+    transfer_task: ["{who} 把 {what} 的审批任务转交给了 {to}", "转交 {what} 的审批任务"],
+    remind_approvers: ["{who} 就 {what} 催办了 {to}", "催办 {what}"],
+    get_audit_log: ["{who} 查看了审计记录", "查看审计记录"],
+    get_request_audit_log: ["{who} 查看了 {what} 的审计记录", "查看 {what} 的审计记录"],
+    get_comment_context: ["{who} 查了资料，准备为 {what} 写审批意见", "为撰写 {what} 的审批意见查资料"],
+    simulate_request: ["{who} 试跑了 {what}", "试跑 {what}"],
     get_definition_schema: ["{who} 查看了流程定义的写法", "查看流程定义的写法"],
   },
 };

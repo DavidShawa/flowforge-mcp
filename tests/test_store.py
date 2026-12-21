@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 from flowforge.core.definition import ProcessDefinition, Scalar, ValidatedDefinition
 from flowforge.core.directory import Role, UserId
 from flowforge.core.engine import (
+    Handover,
     InstanceId,
     InstanceState,
     Notified,
@@ -24,6 +25,7 @@ from flowforge.core.engine import (
     TaskId,
     Token,
     TokenId,
+    Transfer,
     apply,
     start,
 )
@@ -35,19 +37,24 @@ from flowforge.store import (
     Store,
     StoreBusy,
     Tx,
+    UsedKey,
     find_confirmation,
+    find_key,
     insert_audit,
     insert_confirmation,
     insert_draft,
     insert_instance,
+    insert_key,
     insert_notifications,
     insert_process,
+    insert_reminder,
     instance_of_task,
     instances_awaiting,
     list_audit,
     load_directory,
     load_instance,
     load_process,
+    load_reminders,
     mark_confirmation_used,
     next_instance_id,
     publish_draft,
@@ -218,6 +225,12 @@ def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, 
             tx, InstanceId("REQ-0001"), [Notified("notify_office", frozenset({ALICE}))]
         )
         insert_confirmation(tx, ConfirmationToken("hash", DANA, "print", NOW))
+        handed = replace(
+            pending("T3", INES), handovers=(Handover(MAYA, FRANK), Handover(FRANK, INES))
+        )
+        insert_instance(tx, version_id, running("REQ-0002", handed))
+        insert_reminder(tx, InstanceId("REQ-0002"), NOW, [handed])
+        insert_key(tx, DANA, "k1", UsedKey("purchase_approval", {}, InstanceId("REQ-0002")))
         insert_audit(tx, audit("old"))
 
     other = Store(path)
@@ -232,6 +245,18 @@ def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, 
     with other.write() as tx:
         insert_audit(tx, audit("new"))
     assert audited_tools(store) == ["new"]
+
+
+def test_a_file_from_before_transfers_reminders_and_keys_gets_their_tables(
+    store: Store, path: Path
+) -> None:
+    complete = sorted(dump(path))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for table in ("reminder_recipients", "reminders", "task_handovers", "idempotency_keys"):
+            conn.execute(f"DROP TABLE {table}")
+    assert sorted(dump(path)) != complete
+    store.initialize()
+    assert sorted(dump(path)) == complete
 
 
 def test_reset_works_on_a_missing_file(path: Path) -> None:
@@ -602,6 +627,58 @@ def test_a_returned_instance_can_be_continued_after_a_round_trip(store: Store) -
         assert waiting == ([] if state.status == "returned" else ["REQ-0001"])
     assert (state.status, state.round, state.form["estimated_cost"]) == ("running", 2, 900)
     assert [task.status for task in state.tasks] == ["rejected", "cancelled", "pending", "pending"]
+
+
+def test_a_transferred_task_survives_a_round_trip_and_the_next_round(store: Store) -> None:
+    defn = ValidatedDefinition(purchase())
+    form: dict[str, Scalar] = {"item": "Oscilloscope", "amount": 8000}
+    with store.write() as tx:
+        directory = load_directory(tx)
+        state, _ = start(defn, directory, InstanceId("REQ-0001"), DANA, form)
+        insert_instance(tx, publish(tx, defn.definition), state)
+    task_id = state.tasks[0].id
+    for command in (
+        Transfer(task_id, MAYA, FRANK, "Yours"),
+        Transfer(task_id, FRANK, INES),
+        Reject(task_id, INES, "Too expensive"),
+        Resubmit(DANA, form),
+    ):
+        state, _ = apply(defn, directory, state, command)
+        with store.write() as tx:
+            save_instance(tx, state)
+        with store.read() as tx:
+            assert load_instance(tx, state.id).state == state
+    path_of_the_task = (Handover(MAYA, FRANK, "Yours"), Handover(FRANK, INES))
+    assert [task.handovers for task in state.tasks] == [path_of_the_task] * 2
+    assert state.tasks[1].candidates == {INES}
+
+
+def test_reminders_come_back_with_their_tasks_and_people(store: Store) -> None:
+    both = [pending("T1", MAYA), pending("T2", FIONA, FRANK, token="K2")]
+    first, second = InstanceId("REQ-0001"), InstanceId("REQ-0002")
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        insert_instance(tx, version_id, running(first, *both))
+        insert_instance(tx, version_id, running(second, pending("T3", INES)))
+        # Two at the same moment are still two.
+        sent = [insert_reminder(tx, first, NOW, both), insert_reminder(tx, first, NOW, both[:1])]
+    with store.read() as tx:
+        assert load_reminders(tx, first) == sent
+        assert load_reminders(tx, second) == []
+    assert [(one.at, one.task_ids, one.recipients) for one in sent] == [
+        (NOW, {"T1", "T2"}, {MAYA, FIONA, FRANK}),
+        (NOW, {"T1"}, {MAYA}),
+    ]
+
+
+def test_an_idempotency_key_belongs_to_one_user(store: Store) -> None:
+    used = UsedKey("purchase_approval", {"amount": 8000.0, "rush": True}, InstanceId("REQ-0001"))
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), running("REQ-0001"))
+        insert_key(tx, DANA, "k1", used)
+    with store.read() as tx:
+        assert find_key(tx, DANA, "k1") == used
+        assert find_key(tx, MAYA, "k1") is find_key(tx, DANA, "k2") is None
 
 
 # --- Confirmation tokens ---

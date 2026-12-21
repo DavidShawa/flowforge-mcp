@@ -377,6 +377,14 @@
       "css": ".ds-countersign { font: 0.75rem/1.2 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; position: relative; display: flex; box-sizing: border-box; flex-direction: column; justify-content: center; gap: 2px; width: 160px; height: 76px; padding: 7px 11px; border: 2px solid oklch(0.27 0.075 264); border-radius: 4px; background: oklch(0.93 0.135 100); color: oklch(0.27 0.075 264); box-shadow: 0 6px 14px -6px oklch(0.27 0.075 264 / 0.45); } .ds-countersign strong { font-size: 0.8125rem; line-height: 1.25; } .ds-countersign span { display: flex; gap: 5px; } .ds-countersign em { position: absolute; top: calc(100% - 7px); left: 50%; padding: 0 6px 1px; border: 1px solid; border-radius: 2px; background: oklch(1 0 0); font-size: 0.6875rem; font-style: normal; line-height: 1.35; white-space: nowrap; translate: -50% 0; }"
     },
     {
+      "name": "Transfer Tag",
+      "kind": "custom",
+      "refersTo": "transfer-tag",
+      "description": "Hangs from the lower edge of a step: who handed it to whom, and the note.",
+      "html": "<div class=\"ds-transfer\"><span>Frank Osei<svg width=\"11\" height=\"11\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 8h10\"/><path d=\"m9.5 4.5 3.5 3.5-3.5 3.5\"/></svg>Ines Costa</span><span>“You know this supplier”</span></div>",
+      "css": ".ds-transfer { font: 0.6875rem/1.35 \"Helvetica Neue\", Helvetica, Arial, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif; display: inline-grid; justify-items: center; padding: 0 6px 1px; border: 1px solid oklch(0.27 0.075 264); border-radius: 2px; background: oklch(1 0 0); color: oklch(0.27 0.075 264); white-space: nowrap; } .ds-transfer svg { margin-inline: 4px; vertical-align: -1.5px; } .ds-transfer span + span { overflow: hidden; max-width: 128px; text-overflow: ellipsis; }"
+    },
+    {
       "name": "Refusal Notice",
       "kind": "custom",
       "refersTo": "notice",

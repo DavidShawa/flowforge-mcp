@@ -69,8 +69,8 @@ async function receive(next) {
     select(shown.at(-1)[1], { quietly: true });
   }
   if (!selected || !exists(selected)) selected = fromAddress() ?? latest();
-  for (const [, subject] of shown) {
-    if (address(subject) !== address(selected)) unseen.add(address(subject));
+  for (const [entry, subject] of shown) {
+    if (!t.nothingCreated[deedOf(entry)] && address(subject) !== address(selected)) unseen.add(address(subject));
   }
   const route = shown
     .filter(([entry]) => selected?.kind === "request" && entry.request_id === selected.id)
@@ -445,9 +445,15 @@ function drawRequest(request, process, version) {
     ),
   );
 
+  /** The transfers of a task, without those that an earlier round already lists. */
+  const handovers = (task) =>
+    task.transfers.filter((transfer, index) => {
+      const same = (other) => JSON.stringify(other.transfers[index]) === JSON.stringify(transfer);
+      return !request.tasks.some((other) => other.round < task.round && other.node_id === task.node_id && same(other));
+    });
   const row = (task) => {
     const { text: names, ply } = people(task.acted_by ? [task.acted_by] : task.candidates);
-    return h(
+    const decision = h(
       "tr",
       {},
       h("th", { scope: "row" }, stepName(task.node_id)),
@@ -455,12 +461,31 @@ function drawRequest(request, process, version) {
       h("td", {}, h("span", { class: `decision ${task.status}` }, decisionMark(task.status), t.decisions[task.status])),
       h("td", {}, task.comment ?? ""),
     );
+    return [decision, ...handovers(task).map(transferRow)];
   };
   const rounds = [...Map.groupBy(request.tasks, (task) => task.round)].map(([no, tasks]) => [
     request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, t.round(no))) : null,
-    ...tasks.map(row),
+    ...tasks.flatMap(row),
   ]);
-  render($("details"), h("h2", {}, t.approvals), countersigns(request, version), table(t.approvalColumns, ...rounds));
+  render($("details"), h("h2", {}, t.approvals), countersigns(request, version), reminded(request), table(t.approvalColumns, ...rounds));
+}
+
+function transferRow({ from_user_id, to_user_id, comment }) {
+  const names = { from: nameOf(from_user_id), to: h("strong", {}, nameOf(to_user_id)) };
+  const note = comment ? [t.colon, t.quote(comment)] : [];
+  return h("tr", { class: "transferred" }, h("td", { colspan: 4 }, sentence(t.transferred, names), note));
+}
+
+/** How often the applicant has reminded the approvers, when last, and whom. */
+function reminded({ applicant_id, reminders }) {
+  if (!reminders.length) return null;
+  const { reminded_at, recipients } = reminders.at(-1);
+  const places = {
+    applicant: nameOf(applicant_id),
+    people: people(recipients, true).text,
+    time: h("time", { datetime: reminded_at }, moment(new Date(reminded_at))),
+  };
+  return h("p", { class: "standing" }, sentence(t.reminded(reminders.length), places));
 }
 
 /** Who has approved each countersigned step that is open now, and who still has to. */
@@ -472,7 +497,7 @@ function countersigns(request, version) {
     .map(({ name, approved, pending }) =>
       h(
         "p",
-        { class: "countersign" },
+        { class: "standing" },
         sentence(t.countersign, {
           step: h("strong", {}, name),
           approved: approved.length ? allOf(approved.map(nameOf)) : t.nobodyYet,
@@ -587,6 +612,13 @@ function refusalOn(request) {
   return { nodeId, text: t.refusedHere(nameOf(entry.actor_id)) };
 }
 
+/** Which words tell what a call did. Two tools do something different in one case. */
+function deedOf(entry) {
+  if (entry.is_replay) return "repeated_start";
+  if (entry.tool === "get_audit_log" && entry.request_id) return "get_request_audit_log";
+  return entry.tool;
+}
+
 function describe(entry) {
   const subject = subjectOf(entry);
   const name =
@@ -595,8 +627,9 @@ function describe(entry) {
     who: h("strong", {}, nameOf(entry.actor_id)),
     what: subject ? h("a", { href: address(subject) }, name) : name,
     version: String(entry.version_no),
+    to: h("strong", {}, people(entry.to, true).text),
   };
-  const [did, act] = t.deeds[entry.tool];
+  const [did, act] = t.deeds[deedOf(entry)];
   return sentence(entry.outcome === "ok" ? did : t.outcomes[entry.outcome].replace("{act}", act), places);
 }
 
@@ -637,6 +670,7 @@ function formChanges(changes) {
 
 function activityRow(entry) {
   const wasRefused = refused(entry);
+  const nothing = entry.outcome === "ok" && t.nothingCreated[deedOf(entry)];
   const initials = nameOf(entry.actor_id).split(" ").map((word) => word[0]).join("");
   const ply = plyOf(board.people[entry.actor_id]?.department_id);
   return h(
@@ -649,6 +683,7 @@ function activityRow(entry) {
       h("p", {}, describe(entry)),
       entry.comment ? h("p", { class: "comment" }, t.quote(entry.comment)) : null,
       entry.changes ? formChanges(entry.changes) : null,
+      nothing ? h("p", {}, nothing) : null,
       h("p", { class: "call" }, wasRefused ? icon("refused") : null, h("code", {}, entry.error_code ? `${entry.tool} ${entry.error_code}` : entry.tool)),
     ),
     h("time", { datetime: entry.at }, clock.format(new Date(entry.at))),
@@ -657,6 +692,11 @@ function activityRow(entry) {
 
 // --- Words ---
 
+/** The time, and the day as well unless it is today. */
+const moment = (at) => {
+  const day = new Intl.DateTimeFormat(t.language, { dateStyle: "medium" }).format(at);
+  return at.toDateString() === new Date().toDateString() ? clock.format(at) : `${day} ${clock.format(at)}`;
+};
 const number = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
 const words = (name) => name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " ");
 

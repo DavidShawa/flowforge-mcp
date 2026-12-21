@@ -21,7 +21,7 @@ from flowforge.core.definition import (
 )
 from flowforge.core.directory import Directory, Role, UserId
 from flowforge.core.errors import DomainError, ErrorCode
-from flowforge.core.form import holds
+from flowforge.core.form import holds, listed
 
 InstanceId = NewType("InstanceId", str)
 TokenId = NewType("TokenId", str)
@@ -38,6 +38,15 @@ class Token:
 
 
 @dataclass(frozen=True)
+class Handover:
+    """One transfer of a task. The comment is a note to the person who received it."""
+
+    from_user: UserId
+    to_user: UserId
+    comment: str | None = None
+
+
+@dataclass(frozen=True)
 class Task:
     id: TaskId  # unique across instances
     token_id: TokenId
@@ -48,6 +57,7 @@ class Task:
     acted_by: UserId | None = None
     comment: str | None = None
     cancelled_by: TaskId | None = None
+    handovers: tuple[Handover, ...] = ()  # oldest first, with those of the task it replaces
 
 
 @dataclass(frozen=True)
@@ -82,7 +92,15 @@ class Resubmit:
     form: Mapping[str, Scalar]
 
 
-Command = Approve | Reject | Resubmit
+@dataclass(frozen=True)
+class Transfer:
+    task_id: TaskId
+    actor: UserId
+    receiver: UserId
+    comment: str | None = None
+
+
+Command = Approve | Reject | Resubmit | Transfer
 
 
 @dataclass(frozen=True)
@@ -126,6 +144,14 @@ class TaskCancelled:
 
 
 @dataclass(frozen=True)
+class TaskTransferred:
+    task_id: TaskId
+    node_id: str
+    actor: UserId
+    receiver: UserId
+
+
+@dataclass(frozen=True)
 class Notified:
     node_id: str
     recipients: frozenset[UserId]
@@ -155,6 +181,7 @@ Event = (
     | TaskApproved
     | TaskRejected
     | TaskCancelled
+    | TaskTransferred
     | Notified
     | InstanceReturned
     | InstanceResubmitted
@@ -249,21 +276,25 @@ def start(
         tasks=(),
     )
     first = _proceed(defn, directory, state)
-    _check_every_later_step(defn, directory, first[0])
+    rest_of_path(defn, directory, first[0])
     return first
 
 
-def _check_every_later_step(
+def rest_of_path(
     defn: ValidatedDefinition, directory: Directory, ahead: InstanceState
-) -> None:
-    """Raises NO_ASSIGNEE when the request will reach a step that nobody can approve.
+) -> tuple[Event, ...]:
+    """What happens from here to the end when every approver approves.
 
-    The form fixes the path, so this approves every task in turn.
+    The form fixes the path, so this approves every task in turn. Raises NO_ASSIGNEE when the
+    request will reach a step that nobody can approve.
     """
+    events: list[Event] = []
     while at_tasks := frozenset(
         token.id for token in ahead.tokens if isinstance(defn.nodes[token.node_id], UserTask)
     ):
-        ahead, _ = _proceed(defn, directory, ahead, at_tasks)
+        ahead, more = _proceed(defn, directory, ahead, at_tasks)
+        events += more
+    return tuple(events)
 
 
 def apply(
@@ -276,14 +307,16 @@ def apply(
             return _reject(state, command)
         case Resubmit():
             after, events = _resubmit(state, command)
-            _check_every_later_step(defn, directory, after)
+            rest_of_path(defn, directory, after)
             return after, events
+        case Transfer():
+            return _transfer(directory, state, command)
 
 
 def _approve(
     defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Approve
 ) -> Step:
-    task = _open_task(state, command.task_id, command.actor, "approve")
+    task = open_task(state, command.task_id, command.actor, "approve")
     approved = replace(task, status="approved", acted_by=command.actor, comment=command.comment)
     tasks = tuple(approved if t.id == task.id else t for t in state.tasks)
     # Resubmitting replaces every rejected and cancelled task with a pending one. So in a running
@@ -297,7 +330,7 @@ def _approve(
 
 def _reject(state: InstanceState, command: Reject) -> Step:
     """The tokens stay where they are, so that the tasks can come back in the next round."""
-    rejected = _open_task(state, command.task_id, command.actor, "reject")
+    rejected = open_task(state, command.task_id, command.actor, "reject")
     if not command.comment.strip():
         message = (
             "A rejection needs a comment that tells the applicant what to fix. Nothing was "
@@ -337,6 +370,7 @@ def _resubmit(state: InstanceState, command: Resubmit) -> Step:
             round_,
             task.candidates,
             "pending",
+            handovers=task.handovers,
         )
         for number, task in enumerate(stopped, state.next_seq)
     ]
@@ -351,6 +385,64 @@ def _resubmit(state: InstanceState, command: Resubmit) -> Step:
     return after, (
         InstanceResubmitted(round_, state.form, command.form),
         *(TaskCreated(task.id, task.node_id, task.candidates) for task in created),
+    )
+
+
+def _transfer(directory: Directory, state: InstanceState, command: Transfer) -> Step:
+    """The receiver takes the place of the person who transfers. No token moves."""
+    task = open_task(state, command.task_id, command.actor, "transfer")
+    _check_receiver(directory, state, task, command.receiver)
+    transferred = replace(
+        task,
+        candidates=task.candidates - {command.actor} | {command.receiver},
+        handovers=(*task.handovers, Handover(command.actor, command.receiver, command.comment)),
+    )
+    tasks = tuple(transferred if t.id == task.id else t for t in state.tasks)
+    return replace(state, tasks=tasks), (
+        TaskTransferred(task.id, task.node_id, command.actor, command.receiver),
+    )
+
+
+def _check_receiver(
+    directory: Directory, state: InstanceState, task: Task, receiver: UserId
+) -> None:
+    """Raises unless this person can take the task. The error lists everyone who can."""
+    at_this_step = [t for t in state.tasks if t.node_id == task.node_id and t.id != task.id]
+    # Everyone else who has approved this step or still can. A second task would count them twice.
+    taken = [t.candidates for t in at_this_step if t.status in ("pending", "approved")]
+    holders = frozenset[UserId]().union(*taken)
+    able = directory.users.keys() - task.candidates - holders - {state.applicant}
+    if receiver in able:
+        return
+
+    people = [directory.users[user_id] for user_id in sorted(able)]
+    can_receive = [{"user_id": user.id, "name": user.name} for user in people]
+    choice = (
+        "Nothing was changed. Ask the user who should take the task instead. These people can: "
+        f"{listed(f'{user.id} ({user.name})' for user in people)}."
+        if people
+        else "Nothing was changed, and nobody else can take this task."
+    )
+    if receiver not in directory.users:
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"There is no user with the id '{receiver}'. {choice}",
+            {"to_user_id": receiver, "can_receive": can_receive},
+        )
+    if receiver == state.applicant:
+        reason = "is the applicant, and nobody can decide on their own request"
+    elif receiver in task.candidates:
+        reason = "is already an assignee of this task"
+    else:
+        reason = (
+            "already has a task at the same step of this request, and nobody can approve one step "
+            "twice"
+        )
+    message = f"{directory.users[receiver].name} {reason}. {choice}"
+    raise DomainError(
+        ErrorCode.INVALID_INPUT,
+        message,
+        {"issues": [{"path": "to_user_id", "message": message}], "can_receive": can_receive},
     )
 
 
@@ -388,8 +480,11 @@ def check_resubmission(state: InstanceState, actor: UserId) -> None:
     )
 
 
-def _open_task(
-    state: InstanceState, task_id: TaskId, actor: UserId, action: Literal["approve", "reject"]
+def open_task(
+    state: InstanceState,
+    task_id: TaskId,
+    actor: UserId,
+    action: Literal["approve", "reject", "transfer", "comment on"],
 ) -> Task:
     """The task, if this person can act on it now."""
     task = next((task for task in state.tasks if task.id == task_id), None)

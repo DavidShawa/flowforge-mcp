@@ -2,7 +2,8 @@
 
 import asyncio
 import socket
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
+from functools import partial
 from pathlib import Path
 
 import uvicorn
@@ -10,20 +11,26 @@ from fastapi import FastAPI
 from fastapi.concurrency import run_in_threadpool
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
+from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from flowforge.store import Store
+from flowforge.web.api import create_api
 from flowforge.web.board import read_board
 
 HOST = "127.0.0.1"  # the page shows everything to whoever opens it, so nobody else may reach it
+LOCAL_NAMES = (HOST, "localhost")
 POLL_SECONDS = 0.25
+SECONDS_TO_FINISH = 2
 
 
-def create_app(store: Store, stopping: Callable[[], bool]) -> FastAPI:
+def create_app(
+    store: Store, stopping: Callable[[], bool], names: Sequence[str] = LOCAL_NAMES
+) -> FastAPI:
     """Open streams end once `stopping` says so. The server waits for them before it exits."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # Keeps a website from reading the page by pointing its own name at this machine.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=names)
 
     def board() -> str:
         with store.read() as tx:
@@ -39,6 +46,7 @@ def create_app(store: Store, stopping: Callable[[], bool]) -> FastAPI:
                     yield ServerSentEvent(raw_data=await run_in_threadpool(board))
                 await asyncio.sleep(POLL_SECONDS)
 
+    app.include_router(create_api(store))
     app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))
     return app
 
@@ -47,6 +55,14 @@ def serve(store: Store, port: int) -> None:
     """Raises OSError when the port is taken."""
     with socket.create_server((HOST, port)) as listener:
         print(f"Open http://{HOST}:{listener.getsockname()[1]}", flush=True)
-        app = create_app(store, stopping=lambda: server.should_exit)
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-        server.run([listener])
+        run(partial(create_app, store), listener)
+
+
+def run(build: Callable[[Callable[[], bool]], Starlette], listener: socket.socket) -> None:
+    """Serve until a signal stops it. `build` gets a function that says whether one has."""
+    app = build(lambda: server.should_exit)
+    server = uvicorn.Server(
+        # Without a limit, an MCP client that listens for changes would keep the server alive.
+        uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=SECONDS_TO_FINISH)
+    )
+    server.run([listener])

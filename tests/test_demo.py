@@ -124,7 +124,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             for role in ROLES:
                 client = Client(parameters(role, database), elicitation_callback=demo.elicit)
                 demo.clients[role] = await stack.enter_async_context(client)
-                assert len((await client.list_tools()).tools) == 13
+                assert len((await client.list_tools()).tools) == 19
 
             # 1. An employee cannot build a process
             definition = load_example(key)
@@ -286,6 +286,81 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             await demo.ok("manager", "approve_request", **arguments)
             assert await demo.refused("manager", "approve_request", **arguments) == "INVALID_STATE"
             assert len(demo.questions) == asked
+            manager = Client(parameters("manager", database), elicitation_callback=demo.elicit)
+            demo.clients["manager"] = await stack.enter_async_context(manager)
+            ines = Client(parameters("it", database), elicitation_callback=demo.elicit)
+            demo.clients["it"] = await stack.enter_async_context(ines)
+
+            # 15. Ask who would approve, before starting
+            form = {"item": "Laser cutter", "amount": 12_000}
+            laser = {"process_key": key, "form": form}
+            path = (await demo.ok("employee", "simulate_request", **laser))["path"]
+            asks = [node["approvers"] for node in path if node["kind"] == "approval"]
+            assert asks == [["maya"], ["fiona", "frank"]]
+            tells = [node["recipients"] for node in path if node["kind"] == "notification"]
+            assert tells == [["olivia"]]
+
+            # 16. Retry a start without a second request
+            laser["idempotency_key"] = "laser-1"
+            starts = [await demo.ok("employee", "start_process_instance", **laser) for _ in "12"]
+            assert [(s["instance_id"], s["is_replay"]) for s in starts] == [
+                ("REQ-0009", False),
+                ("REQ-0009", True),
+            ]
+            other = laser | {"form": form | {"amount": 13_000}}
+            error = (await demo.call("employee", "start_process_instance", **other))["error"]
+            assert error["code"] == "INVALID_INPUT"
+            assert "REQ-0009" in error["message"] and "a different form" in error["message"]
+
+            # 17. Find a request without its id
+            mine = {"involvement": "started_by_me", "status": "running"}
+            found = (await demo.ok("employee", "search_requests", **mine))["requests"]
+            assert [(request["instance_id"], request["waits_for"]) for request in found] == [
+                ("REQ-0009", ["maya"]),
+                ("REQ-0004", ["fiona", "frank"]),
+            ]
+            assert (await demo.ok("finance", "search_requests", text="laser"))["requests"] == []
+
+            # 18. Remind the approvers
+            await demo.approve("manager", "REQ-0009")
+            sent = await demo.ok("employee", "remind_approvers", instance_id="REQ-0009")
+            assert sent["recipients"] == ["fiona", "frank"]
+
+            # 19. Hand a task to someone else
+            items = (await demo.ok("finance", "list_pending_approvals"))["items"]
+            assert [(item["instance_id"], item["times_reminded"]) for item in items] == [
+                ("REQ-0004", 0),
+                ("REQ-0009", 1),
+            ]
+            task = {"task_id": items[1]["task_id"]}
+            asked = len(demo.questions)
+            note = "You know this supplier"
+            await demo.ok("finance", "transfer_task", **task, to_user_id="ines", comment=note)
+            assert await demo.refused("finance", "approve_request", **task) == "NOT_ASSIGNEE"
+            assert len(demo.questions) == asked
+
+            # 20. Get help with a comment
+            context = await demo.ok("it", "get_comment_context", **task)
+            assert context["form"] == form
+            assert [c["comment"] for c in context["earlier_comments"]] == [note]
+            comment = "The price is in line with what this supplier charges."
+            instance = await demo.approve("it", "REQ-0009", comment=comment)
+            assert comment in demo.questions[-1]
+            assert instance["status"] == "completed"
+
+            # 21. Read the audit log
+            rows = (await demo.ok("employee", "get_audit_log", instance_id="REQ-0009"))["rows"]
+            told = {(row["actor_id"], row["tool"], row["outcome"]) for row in rows}
+            assert ("ines", "get_comment_context", "ok") in told
+            assert ("frank", "approve_request", "denied") in told
+            assert await demo.refused("employee", "get_audit_log") == "PERMISSION_DENIED"
+            denied = (await demo.ok("admin", "get_audit_log", outcome="denied"))["rows"]
+            assert [(row["actor_id"], row["tool"]) for row in denied] == [
+                ("dana", "get_audit_log"),
+                ("frank", "approve_request"),
+                ("ines", "approve_request"),
+                ("dana", "create_process"),
+            ]
 
 
 @pytest.mark.skipif(not shutil.which("sqlite3"), reason="needs the sqlite3 command")

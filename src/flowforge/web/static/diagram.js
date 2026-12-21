@@ -10,6 +10,8 @@ const LANE_ACROSS = 116; // between lanes when the process runs across
 const LANE_DOWN = 188; // and when it runs down
 const GAP = { least: 30, most: 76, down: 46 };
 const LABEL_LINE = 16;
+const TAG = { line: 18, overlap: 7 }; // tags hang from the lower edge of a step, and overlap it a little
+const SLIP_HEIGHT = 20;
 const BEND = 14;
 const RADIUS = 8;
 const MARGIN = 28;
@@ -34,7 +36,7 @@ const labelOf = (flow) => flow.condition ?? (flow.is_default ? t.otherwise : nul
  * Steps that are not among the `known` signatures are marked as new.
  */
 export async function drawDiagram(canvas, { version, request, people, assignee, refusal, route = [], known, legend, stopped }) {
-  const map = place(version, canvas.clientWidth - 2 * MARGIN);
+  const map = place(version, canvas.clientWidth - 2 * MARGIN, tagRoom(version, request, refusal));
   const flows = new Map(version.flows.map((flow) => [flow.id, flow]));
   const played = calm.matches || document.hidden ? [] : route.map((id) => flows.get(id)).filter(Boolean);
   const ahead = new Set(played.map((flow) => flow.target));
@@ -112,12 +114,11 @@ export async function drawDiagram(canvas, { version, request, people, assignee, 
   }
   const rejected = request.tasks.find((task) => task.id === request.returned_by);
   const current = rejected?.node_id ?? resting[0];
-  reveal(canvas, nodes.get(played[0]?.source ?? current));
-
   if (refusal) {
-    const id = refusal.nodeId ?? current;
-    nodes.get(id)?.append(h("span", { class: "refusal" }, icon("refused"), refusal.text));
+    const tags = nodes.get(refusal.nodeId ?? current)?.querySelector(".tags");
+    tags?.append(h("span", { class: "refusal" }, icon("refused"), refusal.text));
   }
+  reveal(canvas, nodes.get(played[0]?.source ?? current));
 
   for (const wave of waves(played)) {
     const leaving = new Set(wave.map((flow) => flow.source));
@@ -141,23 +142,37 @@ export async function drawDiagram(canvas, { version, request, people, assignee, 
   }
 }
 
+/** How far the tags of each step reach below it. */
+function tagRoom(version, request, refusal) {
+  const lines = (node) => {
+    const transfers = request ? standings(request, node.id).transfers : [];
+    const note = transfers.length === 1 && transfers[0].comment;
+    return [node.completion === "all", transfers.length, note, refusal?.nodeId === node.id].filter(Boolean).length;
+  };
+  return new Map(version.nodes.map((node) => [node.id, Math.max(0, lines(node) * TAG.line - TAG.overlap)]));
+}
+
 /** What identifies a drawn step, so that a changed one can be told from an old one. */
 export const signature = (node) =>
   JSON.stringify([node.id, node.type, node.name, node.assignee, node.completion]);
 
 /**
- * The people at a step, by how their tasks stand. A rejected or cancelled task counts only until
- * the request is resubmitted, because then there is a new task in its place.
+ * The people at a step, by how their tasks stand, and the last transfer of each task. A rejected or
+ * cancelled task counts only until the request is resubmitted, because then there is a new task in
+ * its place.
  */
 export function standings(request, nodeId) {
   const back = request.returned_by;
-  const tasks = request.tasks.filter((task) => task.node_id === nodeId);
+  const over = (task) => task.status === "rejected" || task.status === "cancelled";
+  const stopped = (task) => back && (task.id === back || task.cancelled_by === back);
+  const tasks = request.tasks.filter((task) => task.node_id === nodeId && (!over(task) || stopped(task)));
   const asked = (some) => [...new Set(some.flatMap((task) => task.candidates))];
   return {
     approved: tasks.filter((task) => task.status === "approved").map((task) => task.acted_by),
     pending: asked(tasks.filter((task) => task.status === "pending")),
-    rejected: tasks.filter((task) => back && task.id === back).map((task) => task.acted_by),
-    cancelled: asked(tasks.filter((task) => back && task.cancelled_by === back)),
+    rejected: tasks.filter((task) => task.status === "rejected").map((task) => task.acted_by),
+    cancelled: asked(tasks.filter((task) => task.status === "cancelled")),
+    transfers: tasks.flatMap((task) => task.transfers.slice(-1)),
   };
 }
 
@@ -182,6 +197,19 @@ function arrow(id) {
 
 const MARKS = { approved: "check", pending: "person", rejected: "choice", cancelled: "cancelled" };
 export const decisionMark = (status) => icon(MARKS[status]);
+
+/** Who handed the step to whom, below it. There is room for the names of one transfer. */
+function transferTag(transfers, people) {
+  if (transfers.length > 1) return h("span", { class: "transfer" }, t.transferredTasks(transfers.length));
+  const [{ from_user_id, to_user_id, comment }] = transfers;
+  const name = (id) => people([id]).text;
+  return h(
+    "span",
+    { class: "transfer", title: comment },
+    h("span", {}, name(from_user_id), icon("arrow"), h("span", { class: "unseen" }, ` ${t.to} `), name(to_user_id)),
+    comment ? h("span", { class: "note" }, t.quote(comment)) : null,
+  );
+}
 
 function paint(element, node, request, people, assignee) {
   const passed = request?.passed.has(node.id);
@@ -216,6 +244,12 @@ function paint(element, node, request, people, assignee) {
     }
   }
   const spoken = request ? h("span", { class: "unseen" }, `, ${t.states[state]}`) : null;
+  const tags = h(
+    "span",
+    { class: "tags" },
+    everyone ? h("span", { class: "everyone" }, t.everyone) : null,
+    at.transfers?.length ? transferTag(at.transfers, people) : null,
+  );
   if (kindOf(node) === "task") {
     element.replaceChildren(
       h("span", { class: "name", title: node.name }, node.name),
@@ -228,7 +262,7 @@ function paint(element, node, request, people, assignee) {
           h("span", { class: "text" }, text),
         ),
       ),
-      ...(everyone ? [h("span", { class: "everyone" }, t.everyone)] : []),
+      tags,
       ...(spoken ? [spoken] : []),
     );
     return;
@@ -240,13 +274,14 @@ function paint(element, node, request, people, assignee) {
   element.replaceChildren(
     glyph,
     h("span", { class: "name", title: node.name }, node.name),
+    tags,
     ...(spoken ? [spoken] : []),
   );
 }
 
 // --- Geometry. `main` runs along the process and `cross` runs across it. ---
 
-function place(version, room) {
+function place(version, room, tags) {
   const nodes = new Map(version.nodes.map((node) => [node.id, node]));
   const size = (id) => SIZES[kindOf(nodes.get(id))];
   const ranks = 1 + Math.max(0, ...version.nodes.map((node) => node.place.rank));
@@ -273,7 +308,14 @@ function place(version, room) {
   const least = labelRoom.slice(0, -1).map((w) => (w ? w + BEND + 22 : GAP.least));
   const sum = (numbers) => numbers.reduce((a, b) => a + b, 0);
   const needed = sum(columns) + sum(least);
-  const tallest = (innerHeight * 0.56 - 90) / (48 + (lanes - 1) * LANE_ACROSS + 62);
+  // Lanes move apart when the tags of a step would reach the slip of the one below it.
+  const apart = version.nodes.flatMap((above) =>
+    version.nodes
+      .filter(({ place }) => place.rank === above.place.rank && place.lane > above.place.lane)
+      .map(({ place }) => (SIZES.task.height + tags.get(above.id) + SLIP_HEIGHT / 2 + 4) / (place.lane - above.place.lane)),
+  );
+  const laneAcross = Math.max(LANE_ACROSS, ...apart);
+  const tallest = (innerHeight * 0.56 - 90) / (48 + (lanes - 1) * laneAcross + 62);
   const scale = Math.max(1, Math.min(LARGEST, room / needed, tallest));
   const slack = room / scale - needed;
   const downWidth = (lanes - 1) * LANE_DOWN + SIZES.task.width;
@@ -290,6 +332,10 @@ function place(version, room) {
       extents[node.place.rank] = Math.max(extents[node.place.rank], size(node.id).height);
     }
     gaps = Array(Math.max(0, ranks - 1)).fill(GAP.down);
+    for (const node of version.nodes) {
+      const { rank } = node.place;
+      if (rank < gaps.length) gaps[rank] = Math.max(gaps[rank], tags.get(node.id) + SLIP_HEIGHT);
+    }
     for (const [flow, ...others] of together.values()) {
       const rank = nodes.get(flow.source).place.rank;
       if (rank < gaps.length) gaps[rank] = Math.max(gaps[rank], GAP.down + others.length * LABEL_LINE);
@@ -303,7 +349,7 @@ function place(version, room) {
     edge += extent + (gaps[rank] ?? 0);
   });
 
-  const pitch = across ? LANE_ACROSS : LANE_DOWN;
+  const pitch = across ? laneAcross : LANE_DOWN;
   const leadsBack = version.flows.some((f) => nodes.get(f.target).place.rank <= nodes.get(f.source).place.rank);
   // Half of the first lane, with room for a slip, and for a flow round the outside.
   const lead = (across ? 48 : SIZES.task.width / 2) + (leadsBack ? 40 : 0);
@@ -340,7 +386,7 @@ function place(version, room) {
   }
 
   // Labels of events and gateways hang below them.
-  const hangs = version.nodes.map((n) => spot(n.place)[1] + half(n.id, true) + (kindOf(n) === "task" ? 0 : 38));
+  const hangs = version.nodes.map((n) => spot(n.place)[1] + half(n.id, true) + (kindOf(n) === "task" ? tags.get(n.id) : 38));
   const breadth = across ? Math.max(0, ...hangs) : lead + (lanes - 1) * pitch + SIZES.task.width / 2;
 
   const paths = new Map();
@@ -453,14 +499,15 @@ async function travel(slips, text, { path, lead }, line) {
   slip.remove();
 }
 
-/** Scrolls the diagram, and never the page. */
+/** Scrolls the diagram, and never the page, until the step and its tags are in view. */
 function reveal(canvas, element) {
   if (!element) return;
   const box = element.getBoundingClientRect();
+  const { bottom } = element.querySelector(".tags").getBoundingClientRect();
   const view = canvas.getBoundingClientRect();
   canvas.scrollBy({
     left: box.left < view.left || box.right > view.right ? box.left - view.left - view.width / 3 : 0,
-    top: box.top < view.top || box.bottom > view.bottom ? box.top - view.top - view.height / 3 : 0,
+    top: box.top < view.top || Math.max(box.bottom, bottom) > view.bottom ? box.top - view.top - view.height / 3 : 0,
     behavior: calm.matches ? "auto" : "smooth",
   });
 }

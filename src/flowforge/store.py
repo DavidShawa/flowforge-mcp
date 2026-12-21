@@ -2,7 +2,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, fields
 from datetime import UTC, datetime
@@ -27,19 +27,23 @@ from sqlalchemy import (
     Table,
     TypeDecorator,
     UniqueConstraint,
+    and_,
     create_engine,
     delete,
     event,
     func,
     insert,
+    or_,
     select,
+    true,
     update,
 )
 from sqlalchemy.orm import Session
 
-from flowforge.core.definition import ProcessDefinition, ValidatedDefinition
+from flowforge.core.definition import ProcessDefinition, Scalar, ValidatedDefinition
 from flowforge.core.directory import Department, Directory, Role, User, UserId
 from flowforge.core.engine import (
+    Handover,
     InstanceId,
     InstanceState,
     Notified,
@@ -55,6 +59,9 @@ Tx = Session
 BUSY_TIMEOUT_SECONDS = 5.0
 REQUEST_ID = re.compile(r"REQ-\d+")
 TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
+
+Outcome = Literal["ok", "denied", "failed", "confirmation_required", "declined"]
+Involvement = Literal["started_by_me", "waiting_for_me", "acted_on_by_me"]
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -172,6 +179,16 @@ task_candidates = Table(
     Column("user_id", ForeignKey("users.id"), primary_key=True),
 )
 
+task_handovers = Table(
+    "task_handovers",
+    metadata,
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True),
+    Column("position", Integer, primary_key=True),
+    Column("from_user", ForeignKey("users.id"), nullable=False),
+    Column("to_user", ForeignKey("users.id"), nullable=False),
+    Column("comment", String),
+)
+
 notifications = Table(
     "notifications",
     metadata,
@@ -179,6 +196,33 @@ notifications = Table(
     Column("instance_id", ForeignKey("instances.id"), nullable=False),
     Column("node_id", String, nullable=False),
     Column("recipient_id", ForeignKey("users.id"), nullable=False),
+)
+
+reminders = Table(
+    "reminders",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
+    Column("at", UtcDateTime, nullable=False),
+)
+
+reminder_recipients = Table(
+    "reminder_recipients",
+    metadata,
+    Column("reminder_id", ForeignKey("reminders.id"), primary_key=True),
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True),
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+)
+
+idempotency_keys = Table(
+    "idempotency_keys",
+    metadata,
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+    Column("key", String, primary_key=True),
+    Column("process_key", ForeignKey("processes.key"), nullable=False),
+    # As first submitted. The form of the request changes when it is resubmitted.
+    Column("form", JSON, nullable=False),
+    Column("instance_id", ForeignKey("instances.id"), nullable=False),
 )
 
 confirmation_tokens = Table(
@@ -240,13 +284,40 @@ class ConfirmationToken:
 
 
 @dataclass(frozen=True)
+class Reminder:
+    """One nudge by the applicant, for every task that was pending then."""
+
+    at: datetime
+    task_ids: frozenset[TaskId]
+    recipients: frozenset[UserId]
+
+
+@dataclass(frozen=True)
+class Decision:
+    instance_id: InstanceId
+    status: Literal["approved", "rejected"]
+    acted_by: UserId
+    comment: str | None
+    at: datetime
+
+
+@dataclass(frozen=True)
+class UsedKey:
+    """What an idempotency key was first used for."""
+
+    process_key: str
+    form: Mapping[str, Scalar]
+    instance_id: InstanceId
+
+
+@dataclass(frozen=True)
 class AuditEntry:
     at: datetime
     actor_id: UserId
     tool: str
     target_type: Literal["process", "instance", "task"] | None
     target_id: str | None
-    outcome: Literal["ok", "denied", "failed", "confirmation_required", "declined"]
+    outcome: Outcome
     error_code: str | None = None
     detail: dict[str, Any] | None = None
 
@@ -519,11 +590,13 @@ def publish_draft(tx: Tx, key: str) -> VersionRecord:
     return _version(row)
 
 
+# Length first, because REQ-10000 sorts before REQ-9999 as text.
+_newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
+
+
 def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
     """Newest first, and how many there are in total."""
-    # Length first, because REQ-10000 sorts before REQ-9999 as text.
-    newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
-    newest = tx.scalars(select(instances.c.id).order_by(*newest_first).limit(limit))
+    newest = tx.scalars(select(instances.c.id).order_by(*_newest_first).limit(limit))
     return list(newest), tx.scalars(select(func.count()).select_from(instances)).one()
 
 
@@ -576,7 +649,10 @@ def no_instance(instance_id: str) -> DomainError:
     if task := TASK_ID.fullmatch(instance_id):
         message += f"That is the form of a task id. Its request id is {task[1]}."
     else:
-        message += "You can see requests that you submitted or have had a task on."
+        message += (
+            "You can see requests that you submitted or have had a task on. search_requests finds "
+            "them."
+        )
     return DomainError(ErrorCode.NOT_FOUND, message)
 
 
@@ -591,15 +667,19 @@ def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
     if dropped := stored - {task.id for task in state.tasks}:
         raise ValueError(f"tasks are never deleted, but the state lacks {sorted(dropped)}")
     tx.execute(delete(task_candidates).where(task_candidates.c.task_id.in_(stored)))
+    tx.execute(delete(task_handovers).where(task_handovers.c.task_id.in_(stored)))
     for position, task in enumerate(state.tasks):
         values = asdict(task) | {"instance_id": state.id, "position": position}
-        del values["candidates"]
+        del values["candidates"], values["handovers"]
         if task.id in stored:
             tx.execute(update(tasks).where(tasks.c.id == task.id).values(values))
         else:
             tx.execute(insert(tasks).values(values))
         for user_id in task.candidates:
             tx.execute(insert(task_candidates).values(task_id=task.id, user_id=user_id))
+        for number, handover in enumerate(task.handovers):
+            row = asdict(handover) | {"task_id": task.id, "position": number}
+            tx.execute(insert(task_handovers).values(row))
 
 
 def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
@@ -621,6 +701,15 @@ def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
         select(task_candidates).where(task_candidates.c.task_id.in_(candidates))
     ):
         candidates[candidate.task_id].add(candidate.user_id)
+    handovers: dict[TaskId, list[Handover]] = {task.id: [] for task in task_rows}
+    for handover in tx.execute(
+        select(task_handovers)
+        .where(task_handovers.c.task_id.in_(handovers))
+        .order_by(task_handovers.c.position)
+    ):
+        handovers[handover.task_id].append(
+            Handover(handover.from_user, handover.to_user, handover.comment)
+        )
     state = InstanceState(
         id=row.id,
         applicant=row.applicant_id,
@@ -640,6 +729,7 @@ def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
                 acted_by=task.acted_by,
                 comment=task.comment,
                 cancelled_by=task.cancelled_by,
+                handovers=tuple(handovers[task.id]),
             )
             for task in task_rows
         ),
@@ -661,17 +751,81 @@ def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
     return instance_id
 
 
+def _has_task(*where: ColumnElement[bool]) -> ColumnElement[bool]:
+    """Instances with a task that has a candidate for which this holds."""
+    return instances.c.id.in_(select(tasks.c.instance_id).join(task_candidates).where(*where))
+
+
+def _transferred_by(user_id: UserId) -> ColumnElement[bool]:
+    given_away = select(tasks.c.instance_id).join(task_handovers)
+    return instances.c.id.in_(given_away.where(task_handovers.c.from_user == user_id))
+
+
+def _awaits(user_id: UserId) -> ColumnElement[bool]:
+    return _has_task(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
+
+
+def _visible_to(viewer: UserId | None) -> ColumnElement[bool]:
+    """The one rule for who may see a request: its applicant and anyone who has or had a task on it.
+
+    The viewer is None for an admin, who sees every request.
+    """
+    if viewer is None:
+        return true()
+    return or_(
+        instances.c.applicant_id == viewer,
+        _has_task(task_candidates.c.user_id == viewer),
+        _transferred_by(viewer),
+    )
+
+
+def _involves(user_id: UserId, involvement: Involvement) -> ColumnElement[bool]:
+    match involvement:
+        case "started_by_me":
+            return instances.c.applicant_id == user_id
+        case "waiting_for_me":
+            return _awaits(user_id)
+        case "acted_on_by_me":
+            decided = select(tasks.c.instance_id).where(tasks.c.acted_by == user_id)
+            return or_(instances.c.id.in_(decided), _transferred_by(user_id))
+
+
+def is_visible(tx: Tx, instance_id: InstanceId, viewer: UserId | None) -> bool:
+    found = select(instances.c.id).where(instances.c.id == instance_id, _visible_to(viewer))
+    return tx.scalar(found) is not None
+
+
+def find_instances(
+    tx: Tx,
+    user_id: UserId,
+    viewer: UserId | None,
+    *,
+    status: str | None,
+    process_key: str | None,
+    involvement: Involvement | None,
+) -> list[tuple[InstanceId, Mapping[str, Scalar]]]:
+    """Ids and forms of the requests that the viewer may see, newest first."""
+    query = (
+        select(instances.c.id, instances.c.form)
+        .join(process_versions)
+        .where(_visible_to(viewer))
+        .order_by(*_newest_first)
+    )
+    if status is not None:
+        query = query.where(instances.c.status == status)
+    if process_key is not None:
+        query = query.where(process_versions.c.process_key == process_key)
+    if involvement is not None:
+        query = query.where(_involves(user_id, involvement))
+    return [(row.id, row.form) for row in tx.execute(query)]
+
+
 def instances_awaiting(tx: Tx, user_id: UserId) -> list[InstanceId]:
     """Instances with a pending task that lists the user as a candidate, oldest first."""
-    awaiting = (
-        select(tasks.c.instance_id)
-        .join(task_candidates)
-        .where(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
-    )
     return list(
         tx.scalars(
             select(instances.c.id)
-            .where(instances.c.id.in_(awaiting))
+            .where(_awaits(user_id))
             .order_by(func.length(instances.c.id), instances.c.id)
         )
     )
@@ -693,6 +847,54 @@ def load_notifications(tx: Tx, instance_id: InstanceId) -> list[Notified]:
     for row in tx.execute(sent.order_by(notifications.c.id)):
         recipients[row.node_id].add(UserId(row.recipient_id))
     return [Notified(node_id, frozenset(people)) for node_id, people in recipients.items()]
+
+
+def insert_reminder(
+    tx: Tx, instance_id: InstanceId, at: datetime, pending: Iterable[Task]
+) -> Reminder:
+    """One reminder for everyone who holds one of these tasks."""
+    reminder_id = tx.scalar(
+        insert(reminders).values(instance_id=instance_id, at=at).returning(reminders.c.id)
+    )
+    held = [(task.id, user_id) for task in pending for user_id in sorted(task.candidates)]
+    for task_id, user_id in held:
+        tx.execute(
+            insert(reminder_recipients).values(
+                reminder_id=reminder_id, task_id=task_id, user_id=user_id
+            )
+        )
+    return Reminder(at, frozenset(t for t, _ in held), frozenset(u for _, u in held))
+
+
+def load_reminders(tx: Tx, instance_id: InstanceId) -> list[Reminder]:
+    """Oldest first."""
+    sent: dict[int, datetime] = {}
+    held: defaultdict[int, list[tuple[TaskId, UserId]]] = defaultdict(list)
+    for row in tx.execute(
+        select(reminders.c.id, reminders.c.at, reminder_recipients)
+        .join(reminder_recipients)
+        .where(reminders.c.instance_id == instance_id)
+        .order_by(reminders.c.id)
+    ):
+        sent[row.id] = row.at
+        held[row.id].append((row.task_id, row.user_id))
+    return [
+        Reminder(at, frozenset(t for t, _ in held[id_]), frozenset(u for _, u in held[id_]))
+        for id_, at in sent.items()
+    ]
+
+
+def find_key(tx: Tx, user_id: UserId, key: str) -> UsedKey | None:
+    row = tx.execute(
+        select(idempotency_keys).where(
+            idempotency_keys.c.user_id == user_id, idempotency_keys.c.key == key
+        )
+    ).one_or_none()
+    return UsedKey(row.process_key, row.form, row.instance_id) if row else None
+
+
+def insert_key(tx: Tx, user_id: UserId, key: str, used: UsedKey) -> None:
+    tx.execute(insert(idempotency_keys).values(asdict(used) | {"user_id": user_id, "key": key}))
 
 
 def insert_confirmation(tx: Tx, token: ConfirmationToken) -> None:
@@ -750,6 +952,67 @@ def successes_on_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[AuditEntry
         audit_log.c.target_id.in_(ids),
         audit_log.c.outcome == "ok",
     )
+
+
+def search_audit(
+    tx: Tx,
+    limit: int,
+    *,
+    instance_id: InstanceId | None,
+    actor: str | None,
+    tool: str | None,
+    outcome: str | None,
+) -> tuple[list[AuditEntry], int]:
+    """Newest first, and how many rows match in total."""
+    where: list[ColumnElement[bool]] = []
+    if instance_id is not None:
+        target, kind = audit_log.c.target_id, audit_log.c.target_type
+        # A refused call on a task has the task as its target.
+        on_a_task = target.startswith(f"{instance_id}-T", autoescape=True)
+        where.append(
+            or_(and_(kind == "instance", target == instance_id), and_(kind == "task", on_a_task))
+        )
+    wanted = {"actor_id": actor, "tool": tool, "outcome": outcome}
+    where += [audit_log.c[name] == value for name, value in wanted.items() if value is not None]
+    rows = tx.execute(
+        select(*_audit_columns).where(*where).order_by(audit_log.c.id.desc()).limit(limit)
+    )
+    total = tx.scalars(select(func.count()).select_from(audit_log).where(*where)).one()
+    return [AuditEntry(**row._asdict()) for row in rows], total
+
+
+def recent_decisions(
+    tx: Tx,
+    viewer: UserId | None,
+    process_key: str,
+    node_id: str,
+    *,
+    besides: InstanceId,
+    limit: int,
+) -> list[Decision]:
+    """Newest first, from the other requests that the viewer may see, whatever their version.
+
+    Only the audit log knows when a task was decided.
+    """
+    rows = tx.execute(
+        select(
+            tasks.c.instance_id, tasks.c.status, tasks.c.acted_by, tasks.c.comment, audit_log.c.at
+        )
+        .join_from(tasks, audit_log, audit_log.c.detail["task_id"].as_string() == tasks.c.id)
+        .join(instances, instances.c.id == tasks.c.instance_id)
+        .join(process_versions)
+        .where(
+            audit_log.c.tool.in_(("approve_request", "reject_request")),
+            audit_log.c.outcome == "ok",
+            process_versions.c.process_key == process_key,
+            tasks.c.node_id == node_id,
+            instances.c.id != besides,
+            _visible_to(viewer),
+        )
+        .order_by(audit_log.c.id.desc())
+        .limit(limit)
+    )
+    return [Decision(**row._asdict()) for row in rows]
 
 
 def newest_audit(tx: Tx, limit: int) -> list[tuple[int, AuditEntry]]:

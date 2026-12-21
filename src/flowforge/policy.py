@@ -20,6 +20,12 @@ POLICY: Mapping[str, frozenset[Role]] = {
     "reject_request": EVERYONE,
     "resubmit_request": EVERYONE,
     "get_instance": EVERYONE,
+    "search_requests": EVERYONE,
+    "transfer_task": EVERYONE,
+    "remind_approvers": EVERYONE,
+    "get_audit_log": EVERYONE,  # without an instance_id, the use case asks for an admin
+    "get_comment_context": EVERYONE,
+    "simulate_request": EVERYONE,  # for a draft, the use case asks for an admin
 }
 
 
