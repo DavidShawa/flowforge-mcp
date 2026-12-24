@@ -1,0 +1,2132 @@
+{
+  "began": "2026-12-24T15:20:29Z",
+  "minutes": 8.5,
+  "command": "uv run python -m bench.baseline --out docs/bench/after-1.3.json",
+  "commands_of_the_parts": {
+    "seed": "uv run python -m bench.seed --dir DIR --keep",
+    "single, direct": "uv run python -m bench.load --mode direct --workload single --runs 5 --rounds 20 --dataset DIR --keep",
+    "single, http": "uv run python -m bench.load --mode http --workload single --runs 5 --rounds 20 --dataset DIR --keep",
+    "mixed, direct": "uv run python -m bench.load --mode direct --workload mixed --clients 16 --reads 0.8 --seconds 20 --runs 5 --dataset DIR --keep",
+    "mixed, http": "uv run python -m bench.load --mode http --workload mixed --clients 16 --reads 0.8 --seconds 20 --runs 5 --dataset DIR --keep",
+    "races, direct": "uv run python -m bench.race --mode direct --runs 5 --dataset DIR --keep",
+    "races, http": "uv run python -m bench.race --mode http --runs 5 --dataset DIR --keep",
+    "limits": "uv run python -m bench.limits --dataset DIR --keep"
+  },
+  "how_to_read": [
+    "Times are what one caller waited, refused calls included. p99 of fewer than 100 calls is the slowest one.",
+    "direct calls the functions of the tools from threads that share one Store, with transaction, role check and audit row, but without MCP. It resolves the caller once. serve-http reads the user from the database again for every call.",
+    "http is mcp.Client over Streamable HTTP against one flowforge serve-http process on the same machine. Its times include the client, which checks every answer against the schema.",
+    "An approval counts as one call and includes its confirmation: a preview, then the approval.",
+    "answer_bytes is the envelope as JSON. result_bytes is the whole MCP result, which carries the envelope as text and as structured content.",
+    "successful_calls_per_second leaves out refused calls. It is given over the runs.",
+    "limits comes from a separate run with a profiler, so its times are not results.",
+    "Caches are warm: with one client, every look-up runs once before the clock starts. The file fits into memory."
+  ],
+  "machine": {
+    "cpu": "Apple M6",
+    "cores": 12,
+    "memory_gb": 16,
+    "system": "Darwin 27.3.0 arm64",
+    "python": "3.11.17",
+    "sqlite": "3.53.1",
+    "packages": {
+      "mcp": "2.4.0",
+      "pydantic": "2.14.4",
+      "sqlalchemy": "2.1.10",
+      "uvicorn": "0.58.0",
+      "anyio": "4.16.0"
+    },
+    "commit": "0da399c7502f1990fce71b953a7f2a96f2c9be5e",
+    "last_commit_that_changed_the_product": "0da399c7502f1990fce71b953a7f2a96f2c9be5e",
+    "product_has_uncommitted_changes": false,
+    "load_average_before": 4.701171875
+  },
+  "dataset": {
+    "seed": 20261224,
+    "scale": 1.0,
+    "employees": 1000,
+    "requests": 100000,
+    "audit_rows": 1000000,
+    "statuses": {
+      "completed": 93947,
+      "running": 4030,
+      "returned": 2023
+    },
+    "bytes_on_disk": 495849472,
+    "projected_bytes": 495864280,
+    "seconds_to_seed": 90.4,
+    "bytes_on_disk_after_the_runs": 517299152
+  },
+  "single": {
+    "direct": {
+      "load_average": 3.1328125,
+      "operations": {
+        "get_audit_log of one request, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 2.86,
+          "p99_ms": 3.72,
+          "max_ms": 3.75,
+          "median_ms_of_each_run": [
+            3.01,
+            2.92,
+            2.8,
+            2.85,
+            2.85
+          ],
+          "p99_ms_of_each_run": [
+            3.72,
+            3.33,
+            3.12,
+            3.75,
+            3.35
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 3135
+        },
+        "get_instance, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 2.54,
+          "p99_ms": 15.34,
+          "max_ms": 15.83,
+          "median_ms_of_each_run": [
+            2.75,
+            2.65,
+            2.49,
+            2.48,
+            2.48
+          ],
+          "p99_ms_of_each_run": [
+            3.32,
+            15.34,
+            2.77,
+            4.21,
+            15.83
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 935
+        },
+        "list_pending_approvals, department manager": {
+          "runs": 5,
+          "calls": 25,
+          "median_ms": 53.13,
+          "p99_ms": 76.41,
+          "max_ms": 76.41,
+          "median_ms_of_each_run": [
+            57.74,
+            54.04,
+            52.06,
+            53.4,
+            52.09
+          ],
+          "p99_ms_of_each_run": [
+            60.2,
+            58.57,
+            53.71,
+            76.41,
+            53.13
+          ],
+          "by_code": {
+            "ok": 25
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            }
+          ],
+          "median_answer_bytes": 59849,
+          "pending_tasks": 167
+        },
+        "list_pending_approvals, finance approver": {
+          "runs": 5,
+          "calls": 5,
+          "median_ms": 414.88,
+          "p99_ms": 436.41,
+          "max_ms": 436.41,
+          "median_ms_of_each_run": [
+            416.33,
+            436.41,
+            407.41,
+            398.51,
+            414.88
+          ],
+          "p99_ms_of_each_run": [
+            416.33,
+            436.41,
+            407.41,
+            398.51,
+            414.88
+          ],
+          "by_code": {
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 437035,
+          "pending_tasks": 1405
+        },
+        "search_requests with text, admin": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 183.92,
+          "p99_ms": 226.58,
+          "max_ms": 227.0,
+          "median_ms_of_each_run": [
+            194.2,
+            194.9,
+            178.77,
+            181.9,
+            182.25
+          ],
+          "p99_ms_of_each_run": [
+            227.0,
+            226.58,
+            199.15,
+            205.31,
+            196.35
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 4922
+        },
+        "search_requests with text, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 3.45,
+          "p99_ms": 4.75,
+          "max_ms": 16.74,
+          "median_ms_of_each_run": [
+            3.61,
+            3.62,
+            3.3,
+            3.45,
+            3.35
+          ],
+          "p99_ms_of_each_run": [
+            4.34,
+            16.74,
+            3.74,
+            4.1,
+            3.69
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 955
+        }
+      }
+    },
+    "http": {
+      "load_average": 2.421875,
+      "operations": {
+        "get_audit_log of one request, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 6.35,
+          "p99_ms": 21.73,
+          "max_ms": 21.83,
+          "median_ms_of_each_run": [
+            6.2,
+            6.27,
+            6.35,
+            6.4,
+            6.51
+          ],
+          "p99_ms_of_each_run": [
+            6.69,
+            21.57,
+            7.06,
+            21.73,
+            21.83
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 4982,
+          "median_result_bytes": 10953
+        },
+        "get_instance, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 5.32,
+          "p99_ms": 6.35,
+          "max_ms": 19.91,
+          "median_ms_of_each_run": [
+            5.41,
+            5.35,
+            5.31,
+            5.31,
+            5.35
+          ],
+          "p99_ms_of_each_run": [
+            6.02,
+            19.91,
+            6.32,
+            6.35,
+            5.97
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 935,
+          "median_result_bytes": 2195
+        },
+        "list_pending_approvals, department manager": {
+          "runs": 5,
+          "calls": 25,
+          "median_ms": 65.28,
+          "p99_ms": 70.5,
+          "max_ms": 70.5,
+          "median_ms_of_each_run": [
+            65.5,
+            66.36,
+            65.22,
+            64.82,
+            65.28
+          ],
+          "p99_ms_of_each_run": [
+            67.43,
+            70.5,
+            66.95,
+            66.78,
+            66.18
+          ],
+          "by_code": {
+            "ok": 25
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            },
+            {
+              "ok": 5
+            }
+          ],
+          "median_answer_bytes": 59849,
+          "median_result_bytes": 126770,
+          "pending_tasks": 167
+        },
+        "list_pending_approvals, finance approver": {
+          "runs": 5,
+          "calls": 5,
+          "median_ms": 485.21,
+          "p99_ms": 504.69,
+          "max_ms": 504.69,
+          "median_ms_of_each_run": [
+            504.69,
+            483.14,
+            482.45,
+            485.21,
+            499.14
+          ],
+          "p99_ms_of_each_run": [
+            504.69,
+            483.14,
+            482.45,
+            485.21,
+            499.14
+          ],
+          "by_code": {
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            },
+            {
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 437035,
+          "median_result_bytes": 926602,
+          "pending_tasks": 1405
+        },
+        "search_requests with text, admin": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 187.89,
+          "p99_ms": 201.13,
+          "max_ms": 217.02,
+          "median_ms_of_each_run": [
+            188.17,
+            187.47,
+            189.94,
+            186.59,
+            186.37
+          ],
+          "p99_ms_of_each_run": [
+            200.8,
+            199.55,
+            201.13,
+            217.02,
+            199.56
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 4922,
+          "median_result_bytes": 10686
+        },
+        "search_requests with text, applicant": {
+          "runs": 5,
+          "calls": 100,
+          "median_ms": 6.43,
+          "p99_ms": 21.62,
+          "max_ms": 22.44,
+          "median_ms_of_each_run": [
+            6.51,
+            6.39,
+            6.35,
+            6.42,
+            6.5
+          ],
+          "p99_ms_of_each_run": [
+            22.44,
+            7.18,
+            6.91,
+            6.73,
+            20.67
+          ],
+          "by_code": {
+            "ok": 100
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            },
+            {
+              "ok": 20
+            }
+          ],
+          "median_answer_bytes": 955,
+          "median_result_bytes": 2228
+        }
+      }
+    }
+  },
+  "mixed": {
+    "direct": {
+      "clients": 16,
+      "reads": 0.8,
+      "seconds_of_each_run": 20.0,
+      "load_average": 3.57373046875,
+      "successful_calls_per_second": {
+        "median": 16.39,
+        "min": 13.86,
+        "max": 18.21
+      },
+      "all": {
+        "runs": 5,
+        "calls": 1707,
+        "median_ms": 508.58,
+        "p99_ms": 6682.15,
+        "max_ms": 9551.76,
+        "median_ms_of_each_run": [
+          495.56,
+          492.03,
+          626.09,
+          456.54,
+          516.2
+        ],
+        "p99_ms_of_each_run": [
+          7121.86,
+          6825.98,
+          5447.14,
+          7209.18,
+          7263.51
+        ],
+        "by_code": {
+          "ok": 1707
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 384
+          },
+          {
+            "ok": 356
+          },
+          {
+            "ok": 285
+          },
+          {
+            "ok": 350
+          },
+          {
+            "ok": 332
+          }
+        ],
+        "median_answer_bytes": 975
+      },
+      "operations": {
+        "approve_request": {
+          "runs": 5,
+          "calls": 79,
+          "median_ms": 441.9,
+          "p99_ms": 3483.22,
+          "max_ms": 3483.22,
+          "median_ms_of_each_run": [
+            455.79,
+            421.41,
+            582.33,
+            359.71,
+            441.23
+          ],
+          "p99_ms_of_each_run": [
+            1409.44,
+            3483.22,
+            1035.28,
+            695.32,
+            686.77
+          ],
+          "by_code": {
+            "ok": 79
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 10
+            },
+            {
+              "ok": 16
+            },
+            {
+              "ok": 17
+            },
+            {
+              "ok": 17
+            },
+            {
+              "ok": 19
+            }
+          ],
+          "median_answer_bytes": 1169
+        },
+        "get_audit_log": {
+          "runs": 5,
+          "calls": 225,
+          "median_ms": 482.22,
+          "p99_ms": 2841.63,
+          "max_ms": 3725.01,
+          "median_ms_of_each_run": [
+            508.61,
+            466.52,
+            628.05,
+            433.45,
+            454.47
+          ],
+          "p99_ms_of_each_run": [
+            3019.83,
+            1952.05,
+            3725.01,
+            2841.63,
+            2525.78
+          ],
+          "by_code": {
+            "ok": 225
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 48
+            },
+            {
+              "ok": 56
+            },
+            {
+              "ok": 27
+            },
+            {
+              "ok": 47
+            },
+            {
+              "ok": 47
+            }
+          ],
+          "median_answer_bytes": 2721
+        },
+        "get_instance": {
+          "runs": 5,
+          "calls": 497,
+          "median_ms": 519.54,
+          "p99_ms": 3458.2,
+          "max_ms": 4431.02,
+          "median_ms_of_each_run": [
+            507.29,
+            492.39,
+            618.67,
+            500.73,
+            526.98
+          ],
+          "p99_ms_of_each_run": [
+            3202.42,
+            1976.57,
+            4431.02,
+            3655.45,
+            2612.35
+          ],
+          "by_code": {
+            "ok": 497
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 115
+            },
+            {
+              "ok": 107
+            },
+            {
+              "ok": 89
+            },
+            {
+              "ok": 90
+            },
+            {
+              "ok": 96
+            }
+          ],
+          "median_answer_bytes": 1053
+        },
+        "list_pending_approvals": {
+          "runs": 5,
+          "calls": 461,
+          "median_ms": 699.53,
+          "p99_ms": 6169.12,
+          "max_ms": 6833.0,
+          "median_ms_of_each_run": [
+            570.15,
+            659.11,
+            977.2,
+            807.89,
+            699.69
+          ],
+          "p99_ms_of_each_run": [
+            4989.09,
+            6825.98,
+            5710.39,
+            6238.72,
+            5971.04
+          ],
+          "by_code": {
+            "ok": 461
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 100
+            },
+            {
+              "ok": 108
+            },
+            {
+              "ok": 81
+            },
+            {
+              "ok": 87
+            },
+            {
+              "ok": 85
+            }
+          ],
+          "median_answer_bytes": 44
+        },
+        "search_requests": {
+          "runs": 5,
+          "calls": 208,
+          "median_ms": 885.89,
+          "p99_ms": 9183.37,
+          "max_ms": 9551.76,
+          "median_ms_of_each_run": [
+            626.35,
+            1136.56,
+            1196.87,
+            676.18,
+            1133.12
+          ],
+          "p99_ms_of_each_run": [
+            9551.76,
+            9183.37,
+            4148.91,
+            8401.58,
+            9470.32
+          ],
+          "by_code": {
+            "ok": 208
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 51
+            },
+            {
+              "ok": 28
+            },
+            {
+              "ok": 33
+            },
+            {
+              "ok": 49
+            },
+            {
+              "ok": 47
+            }
+          ],
+          "median_answer_bytes": 1264
+        },
+        "start_process_instance": {
+          "runs": 5,
+          "calls": 237,
+          "median_ms": 250.8,
+          "p99_ms": 2123.56,
+          "max_ms": 2407.83,
+          "median_ms_of_each_run": [
+            241.18,
+            244.8,
+            275.78,
+            247.61,
+            245.0
+          ],
+          "p99_ms_of_each_run": [
+            1174.31,
+            2407.83,
+            1987.61,
+            2123.56,
+            791.97
+          ],
+          "by_code": {
+            "ok": 237
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 60
+            },
+            {
+              "ok": 41
+            },
+            {
+              "ok": 38
+            },
+            {
+              "ok": 60
+            },
+            {
+              "ok": 38
+            }
+          ],
+          "median_answer_bytes": 831
+        }
+      },
+      "generator_cpu_of_each_run": [
+        2.26,
+        2.15,
+        2.0,
+        2.12,
+        2.15
+      ],
+      "server_cpu_of_each_run": null,
+      "calls_without_an_audit_row_of_each_run": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "approvals_missed": 0,
+      "logged": {
+        "calls_without_an_audit_row": 0,
+        "exceptions": {}
+      }
+    },
+    "http": {
+      "clients": 16,
+      "reads": 0.8,
+      "seconds_of_each_run": 20.0,
+      "load_average": 4.30517578125,
+      "successful_calls_per_second": {
+        "median": 11.68,
+        "min": 10.84,
+        "max": 12.45
+      },
+      "all": {
+        "runs": 5,
+        "calls": 1271,
+        "median_ms": 779.42,
+        "p99_ms": 7350.56,
+        "max_ms": 12990.48,
+        "median_ms_of_each_run": [
+          858.17,
+          828.26,
+          736.37,
+          755.97,
+          680.74
+        ],
+        "p99_ms_of_each_run": [
+          8776.38,
+          7070.38,
+          8253.7,
+          5683.45,
+          6330.69
+        ],
+        "by_code": {
+          "ok": 1269,
+          "BUSY": 2
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 245
+          },
+          {
+            "ok": 254
+          },
+          {
+            "ok": 256,
+            "BUSY": 1
+          },
+          {
+            "ok": 235,
+            "BUSY": 1
+          },
+          {
+            "ok": 279
+          }
+        ],
+        "median_answer_bytes": 817,
+        "median_result_bytes": 1926
+      },
+      "operations": {
+        "approve_request": {
+          "runs": 5,
+          "calls": 57,
+          "median_ms": 2778.56,
+          "p99_ms": 6754.05,
+          "max_ms": 6754.05,
+          "median_ms_of_each_run": [
+            1749.17,
+            2643.19,
+            2871.6,
+            3240.93,
+            2456.12
+          ],
+          "p99_ms_of_each_run": [
+            5288.52,
+            3928.35,
+            3541.07,
+            6754.05,
+            5010.31
+          ],
+          "by_code": {
+            "ok": 56,
+            "BUSY": 1
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 9
+            },
+            {
+              "ok": 9
+            },
+            {
+              "ok": 9
+            },
+            {
+              "ok": 12,
+              "BUSY": 1
+            },
+            {
+              "ok": 17
+            }
+          ],
+          "median_answer_bytes": 1051,
+          "median_result_bytes": 2444
+        },
+        "get_audit_log": {
+          "runs": 5,
+          "calls": 166,
+          "median_ms": 730.67,
+          "p99_ms": 3002.93,
+          "max_ms": 3330.25,
+          "median_ms_of_each_run": [
+            762.76,
+            774.63,
+            623.21,
+            661.91,
+            675.93
+          ],
+          "p99_ms_of_each_run": [
+            3002.93,
+            1840.1,
+            1483.24,
+            2481.63,
+            3330.25
+          ],
+          "by_code": {
+            "ok": 166
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 35
+            },
+            {
+              "ok": 28
+            },
+            {
+              "ok": 39
+            },
+            {
+              "ok": 31
+            },
+            {
+              "ok": 33
+            }
+          ],
+          "median_answer_bytes": 1085,
+          "median_result_bytes": 2525
+        },
+        "get_instance": {
+          "runs": 5,
+          "calls": 372,
+          "median_ms": 707.66,
+          "p99_ms": 3592.17,
+          "max_ms": 6999.24,
+          "median_ms_of_each_run": [
+            707.22,
+            799.75,
+            730.07,
+            660.79,
+            500.33
+          ],
+          "p99_ms_of_each_run": [
+            3814.65,
+            2660.69,
+            6999.24,
+            4483.53,
+            3195.91
+          ],
+          "by_code": {
+            "ok": 371,
+            "BUSY": 1
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 76
+            },
+            {
+              "ok": 80
+            },
+            {
+              "ok": 76,
+              "BUSY": 1
+            },
+            {
+              "ok": 65
+            },
+            {
+              "ok": 74
+            }
+          ],
+          "median_answer_bytes": 810,
+          "median_result_bytes": 1912
+        },
+        "list_pending_approvals": {
+          "runs": 5,
+          "calls": 355,
+          "median_ms": 826.28,
+          "p99_ms": 7432.25,
+          "max_ms": 8609.94,
+          "median_ms_of_each_run": [
+            931.33,
+            935.1,
+            743.1,
+            805.66,
+            692.71
+          ],
+          "p99_ms_of_each_run": [
+            7959.98,
+            7070.38,
+            8609.94,
+            6085.49,
+            5940.65
+          ],
+          "by_code": {
+            "ok": 355
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 55
+            },
+            {
+              "ok": 74
+            },
+            {
+              "ok": 88
+            },
+            {
+              "ok": 65
+            },
+            {
+              "ok": 73
+            }
+          ],
+          "median_answer_bytes": 44,
+          "median_result_bytes": 282
+        },
+        "search_requests": {
+          "runs": 5,
+          "calls": 142,
+          "median_ms": 929.35,
+          "p99_ms": 12349.06,
+          "max_ms": 12990.48,
+          "median_ms_of_each_run": [
+            1386.32,
+            844.67,
+            778.8,
+            1239.74,
+            827.11
+          ],
+          "p99_ms_of_each_run": [
+            11720.24,
+            12349.06,
+            12990.48,
+            5020.06,
+            9501.85
+          ],
+          "by_code": {
+            "ok": 142
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 32
+            },
+            {
+              "ok": 31
+            },
+            {
+              "ok": 14
+            },
+            {
+              "ok": 26
+            },
+            {
+              "ok": 39
+            }
+          ],
+          "median_answer_bytes": 1863,
+          "median_result_bytes": 4160
+        },
+        "start_process_instance": {
+          "runs": 5,
+          "calls": 179,
+          "median_ms": 771.57,
+          "p99_ms": 3655.87,
+          "max_ms": 3818.15,
+          "median_ms_of_each_run": [
+            935.82,
+            833.35,
+            759.1,
+            730.41,
+            674.54
+          ],
+          "p99_ms_of_each_run": [
+            3655.87,
+            2955.77,
+            3501.25,
+            3302.38,
+            3818.15
+          ],
+          "by_code": {
+            "ok": 179
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 38
+            },
+            {
+              "ok": 32
+            },
+            {
+              "ok": 30
+            },
+            {
+              "ok": 36
+            },
+            {
+              "ok": 43
+            }
+          ],
+          "median_answer_bytes": 829,
+          "median_result_bytes": 1954
+        }
+      },
+      "generator_cpu_of_each_run": [
+        0.06,
+        0.06,
+        0.05,
+        0.07,
+        0.06
+      ],
+      "server_cpu_of_each_run": [
+        2.39,
+        2.3,
+        2.39,
+        2.08,
+        2.15
+      ],
+      "calls_without_an_audit_row_of_each_run": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "approvals_missed": 0,
+      "logged": {
+        "calls_without_an_audit_row": 0,
+        "exceptions": {}
+      }
+    }
+  },
+  "races": {
+    "direct": {
+      "load_average": 3.72021484375,
+      "races": {
+        "100 approvals of one any-of task": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            1.1,
+            1.11,
+            1.3,
+            1.52,
+            1.01
+          ],
+          "calls_per_second": 82.8,
+          "runs": 5,
+          "calls": 500,
+          "median_ms": 183.47,
+          "p99_ms": 1199.82,
+          "max_ms": 1516.66,
+          "median_ms_of_each_run": [
+            195.59,
+            177.62,
+            165.82,
+            181.22,
+            180.82
+          ],
+          "p99_ms_of_each_run": [
+            997.85,
+            995.14,
+            1200.51,
+            1411.07,
+            903.76
+          ],
+          "by_code": {
+            "INVALID_STATE": 495,
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 344
+        },
+        "50 starts with one idempotency_key": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            0.8,
+            0.59,
+            0.9,
+            0.8,
+            0.8
+          ],
+          "calls_per_second": 64.4,
+          "runs": 5,
+          "calls": 250,
+          "median_ms": 106.53,
+          "p99_ms": 795.61,
+          "max_ms": 900.39,
+          "median_ms_of_each_run": [
+            103.58,
+            101.78,
+            116.31,
+            98.35,
+            115.0
+          ],
+          "p99_ms_of_each_run": [
+            795.49,
+            591.17,
+            900.39,
+            797.19,
+            795.61
+          ],
+          "by_code": {
+            "ok": 250
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            }
+          ],
+          "median_answer_bytes": 879
+        },
+        "16 publishes of one draft": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            0.37,
+            0.15,
+            0.26,
+            0.15,
+            0.26
+          ],
+          "calls_per_second": 67.1,
+          "runs": 5,
+          "calls": 80,
+          "median_ms": 67.23,
+          "p99_ms": 367.76,
+          "max_ms": 367.76,
+          "median_ms_of_each_run": [
+            111.56,
+            66.53,
+            90.62,
+            52.92,
+            66.34
+          ],
+          "p99_ms_of_each_run": [
+            367.76,
+            152.66,
+            264.14,
+            147.78,
+            258.75
+          ],
+          "by_code": {
+            "INVALID_STATE": 75,
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 161
+        }
+      },
+      "logged": {
+        "calls_without_an_audit_row": 0,
+        "exceptions": {}
+      }
+    },
+    "http": {
+      "load_average": 6.0712890625,
+      "races": {
+        "100 approvals of one any-of task": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            2.11,
+            1.97,
+            2.09,
+            1.99,
+            1.96
+          ],
+          "calls_per_second": 49.4,
+          "runs": 5,
+          "calls": 500,
+          "median_ms": 1485.65,
+          "p99_ms": 1973.99,
+          "max_ms": 2112.06,
+          "median_ms_of_each_run": [
+            1511.29,
+            1477.08,
+            1469.03,
+            1477.92,
+            1485.96
+          ],
+          "p99_ms_of_each_run": [
+            1993.03,
+            1883.6,
+            1978.64,
+            1962.44,
+            1897.17
+          ],
+          "by_code": {
+            "INVALID_STATE": 495,
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 99,
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 344,
+          "median_result_bytes": 902
+        },
+        "50 starts with one idempotency_key": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            0.76,
+            1.06,
+            0.98,
+            0.83,
+            0.91
+          ],
+          "calls_per_second": 55.1,
+          "runs": 5,
+          "calls": 250,
+          "median_ms": 553.24,
+          "p99_ms": 957.18,
+          "max_ms": 1063.11,
+          "median_ms_of_each_run": [
+            560.22,
+            532.19,
+            543.8,
+            540.96,
+            589.28
+          ],
+          "p99_ms_of_each_run": [
+            757.15,
+            1063.11,
+            978.85,
+            826.88,
+            904.85
+          ],
+          "by_code": {
+            "ok": 250
+          },
+          "by_code_of_each_run": [
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            },
+            {
+              "ok": 50
+            }
+          ],
+          "median_answer_bytes": 879,
+          "median_result_bytes": 2052
+        },
+        "16 publishes of one draft": {
+          "winners_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "winners_in_database_of_each_run": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "seconds_of_each_run": [
+            0.58,
+            0.49,
+            0.56,
+            0.48,
+            0.51
+          ],
+          "calls_per_second": 30.4,
+          "runs": 5,
+          "calls": 80,
+          "median_ms": 439.48,
+          "p99_ms": 578.85,
+          "max_ms": 578.85,
+          "median_ms_of_each_run": [
+            435.72,
+            434.81,
+            433.89,
+            442.85,
+            465.97
+          ],
+          "p99_ms_of_each_run": [
+            578.85,
+            492.61,
+            563.6,
+            481.57,
+            511.35
+          ],
+          "by_code": {
+            "INVALID_STATE": 75,
+            "ok": 5
+          },
+          "by_code_of_each_run": [
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            },
+            {
+              "INVALID_STATE": 15,
+              "ok": 1
+            }
+          ],
+          "median_answer_bytes": 161,
+          "median_result_bytes": 524
+        }
+      },
+      "logged": {
+        "calls_without_an_audit_row": 0,
+        "exceptions": {}
+      }
+    }
+  },
+  "limits": {
+    "look_ups": {
+      "list_pending_approvals, finance approver": {
+        "profiled_ms": 845.6,
+        "share_in_sqlite": 0.06,
+        "statements": 9806,
+        "slowest_statement": {
+          "sql": "SELECT instances.id FROM instances WHERE instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE tasks.status = ? AND task_candidates.user_id = ?) ORDER BY length(instances.id), instances.id",
+          "times": 1,
+          "share_of_the_call": 0.02,
+          "plan": [
+            "SEARCH instances USING COVERING INDEX sqlite_autoindex_instances_1 (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH task_candidates USING COVERING INDEX task_candidates_by_user (user_id=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "USE TEMP B-TREE FOR ORDER BY"
+          ]
+        },
+        "most_own_time": {
+          "coercions.py:expect": "5%",
+          "<method 'execute' of 'sqlite3.Cursor' objects>": "4%",
+          "instances.py:load_instance": "4%",
+          "base.py:_exec_single_context": "3%",
+          "default.py:_init_compiled": "3%",
+          "session.py:_execute_internal": "2%"
+        }
+      },
+      "list_pending_approvals, department manager": {
+        "profiled_ms": 138.7,
+        "share_in_sqlite": 0.06,
+        "statements": 1644,
+        "slowest_statement": {
+          "sql": "SELECT instances.id FROM instances WHERE instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE tasks.status = ? AND task_candidates.user_id = ?) ORDER BY length(instances.id), instances.id",
+          "times": 1,
+          "share_of_the_call": 0.02,
+          "plan": [
+            "SEARCH instances USING COVERING INDEX sqlite_autoindex_instances_1 (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH task_candidates USING COVERING INDEX task_candidates_by_user (user_id=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "USE TEMP B-TREE FOR ORDER BY"
+          ]
+        },
+        "most_own_time": {
+          "coercions.py:expect": "5%",
+          "<method 'execute' of 'sqlite3.Cursor' objects>": "4%",
+          "instances.py:load_instance": "3%",
+          "base.py:_exec_single_context": "3%",
+          "default.py:_init_compiled": "3%",
+          "session.py:_execute_internal": "2%"
+        }
+      },
+      "search_requests with text, admin": {
+        "profiled_ms": 385.9,
+        "share_in_sqlite": 0.09,
+        "statements": 126,
+        "slowest_statement": {
+          "sql": "SELECT tasks.id, tasks.instance_id, tasks.position, tasks.token_id, tasks.node_id, tasks.round, tasks.status, tasks.acted_by, tasks.comment, tasks.cancelled_by FROM tasks WHERE tasks.instance_id = ? ORDER BY tasks.position",
+          "times": 20,
+          "share_of_the_call": 0.0,
+          "plan": [
+            "SEARCH tasks USING INDEX tasks_by_instance (instance_id=?)",
+            "USE TEMP B-TREE FOR ORDER BY"
+          ]
+        },
+        "most_own_time": {
+          "decoder.py:raw_decode": "19%",
+          "reading.py:<genexpr>": "11%",
+          "decoder.py:decode": "11%",
+          "visibility.py:<listcomp>": "10%",
+          "<method 'fetchone' of 'sqlite3.Cursor' objects>": "9%",
+          "__init__.py:loads": "6%"
+        }
+      },
+      "search_requests with text, applicant": {
+        "profiled_ms": 7.4,
+        "share_in_sqlite": 0.07,
+        "statements": 36,
+        "slowest_statement": {
+          "sql": "SELECT instances.id, instances.form FROM instances JOIN process_versions ON process_versions.id = instances.version_id WHERE instances.applicant_id = ? OR instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE task_candidates.user_id = ?) OR instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_handovers ON tasks.id = task_handovers.task_id WHERE task_handovers.from_user = ?) ORDER BY length(instances.id) DESC, instances.id DESC",
+          "times": 1,
+          "share_of_the_call": 0.01,
+          "plan": [
+            "MULTI-INDEX OR",
+            "INDEX 1",
+            "SEARCH instances USING INDEX instances_by_applicant (applicant_id=?)",
+            "INDEX 2",
+            "LIST SUBQUERY 1",
+            "SEARCH task_candidates USING COVERING INDEX task_candidates_by_user (user_id=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "SEARCH instances USING INDEX sqlite_autoindex_instances_1 (id=?)",
+            "INDEX 3",
+            "LIST SUBQUERY 2",
+            "SEARCH task_handovers USING INDEX task_handovers_by_giver (from_user=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "SEARCH instances USING INDEX sqlite_autoindex_instances_1 (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH task_candidates USING COVERING INDEX task_candidates_by_user (user_id=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "CREATE BLOOM FILTER",
+            "LIST SUBQUERY 2",
+            "SEARCH task_handovers USING INDEX task_handovers_by_giver (from_user=?)",
+            "SEARCH tasks USING INDEX sqlite_autoindex_tasks_1 (id=?)",
+            "CREATE BLOOM FILTER",
+            "SEARCH process_versions USING INTEGER PRIMARY KEY (rowid=?)",
+            "USE TEMP B-TREE FOR ORDER BY"
+          ]
+        },
+        "most_own_time": {
+          "decoder.py:decode": "7%",
+          "<method 'fetchone' of 'sqlite3.Cursor' objects>": "5%",
+          "__init__.py:loads": "4%",
+          "<method 'match' of 're.Pattern' objects>": "3%",
+          "decoder.py:raw_decode": "2%",
+          "coercions.py:expect": "2%"
+        }
+      },
+      "get_audit_log of one request, applicant": {
+        "profiled_ms": 6.8,
+        "share_in_sqlite": 0.07,
+        "statements": 14,
+        "slowest_statement": {
+          "sql": "SELECT audit_log.at, audit_log.actor_id, audit_log.tool, audit_log.target_type, audit_log.target_id, audit_log.outcome, audit_log.error_code, audit_log.detail FROM audit_log WHERE audit_log.target_type = ? AND audit_log.target_id = ? OR audit_log.target_type = 'task' AND lower(audit_log.target_id) >= lower(?) AND lower(audit_log.target_id) < lower(?) ORDER BY audit_log.id DESC LIMIT ? OFFSET ?",
+          "times": 1,
+          "share_of_the_call": 0.01,
+          "plan": [
+            "MULTI-INDEX OR",
+            "INDEX 1",
+            "SEARCH audit_log USING INDEX audit_log_by_target (target_id=?)",
+            "INDEX 2",
+            "SEARCH audit_log USING INDEX audit_log_by_task (<expr>>? AND <expr><?)",
+            "USE TEMP B-TREE FOR ORDER BY"
+          ]
+        },
+        "most_own_time": {
+          "decoder.py:decode": "7%",
+          "<method 'fetchone' of 'sqlite3.Cursor' objects>": "5%",
+          "__init__.py:loads": "5%",
+          "dataclasses.py:_asdict_inner": "4%",
+          "copy.py:deepcopy": "4%",
+          "<method 'match' of 're.Pattern' objects>": "3%"
+        }
+      },
+      "get_instance, applicant": {
+        "profiled_ms": 5.5,
+        "share_in_sqlite": 0.08,
+        "statements": 14,
+        "slowest_statement": {
+          "sql": "INSERT INTO audit_log (at, actor_id, tool, target_type, target_id, outcome, error_code, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "times": 1,
+          "share_of_the_call": 0.0,
+          "plan": []
+        },
+        "most_own_time": {
+          "decoder.py:decode": "10%",
+          "<method 'fetchone' of 'sqlite3.Cursor' objects>": "6%",
+          "__init__.py:loads": "6%",
+          "<method 'match' of 're.Pattern' objects>": "3%",
+          "enum.py:__call__": "3%",
+          "cursor.py:_fetchiter_impl": "3%"
+        }
+      }
+    },
+    "mixed_direct": {
+      "write_lock_held_share_of_the_time": {
+        "median": 0.7558,
+        "min": 0.7178,
+        "max": 0.8549
+      },
+      "runs": [
+        {
+          "seconds": 21.1,
+          "by_code": {
+            "ok": 365
+          },
+          "write_lock_held_share_of_the_time": 0.7558,
+          "share_of_all_caller_time_spent_waiting_for_it": 0.3255,
+          "longest_wait_ms": 4300.47,
+          "holders": {
+            "start_process_instance, write": {
+              "times": 57,
+              "share_of_the_time": 0.5777,
+              "median_ms": 210.8,
+              "longest_ms": 370.83
+            },
+            "approve_request, preview": {
+              "times": 10,
+              "share_of_the_time": 0.1281,
+              "median_ms": 280.23,
+              "longest_ms": 530.45
+            },
+            "approve_request, write": {
+              "times": 10,
+              "share_of_the_time": 0.0371,
+              "median_ms": 85.54,
+              "longest_ms": 177.24
+            },
+            "list_pending_approvals, write": {
+              "times": 94,
+              "share_of_the_time": 0.0045,
+              "median_ms": 0.69,
+              "longest_ms": 9.57
+            },
+            "get_instance, write": {
+              "times": 107,
+              "share_of_the_time": 0.0042,
+              "median_ms": 0.81,
+              "longest_ms": 3.52
+            },
+            "search_requests, write": {
+              "times": 50,
+              "share_of_the_time": 0.0021,
+              "median_ms": 0.66,
+              "longest_ms": 4.51
+            },
+            "get_audit_log, write": {
+              "times": 47,
+              "share_of_the_time": 0.002,
+              "median_ms": 0.55,
+              "longest_ms": 6.75
+            }
+          }
+        },
+        {
+          "seconds": 21.1,
+          "by_code": {
+            "ok": 346
+          },
+          "write_lock_held_share_of_the_time": 0.7426,
+          "share_of_all_caller_time_spent_waiting_for_it": 0.3638,
+          "longest_wait_ms": 3053.62,
+          "holders": {
+            "start_process_instance, write": {
+              "times": 34,
+              "share_of_the_time": 0.392,
+              "median_ms": 242.72,
+              "longest_ms": 398.67
+            },
+            "approve_request, preview": {
+              "times": 20,
+              "share_of_the_time": 0.2558,
+              "median_ms": 240.16,
+              "longest_ms": 501.2
+            },
+            "approve_request, write": {
+              "times": 20,
+              "share_of_the_time": 0.0817,
+              "median_ms": 80.47,
+              "longest_ms": 193.32
+            },
+            "list_pending_approvals, write": {
+              "times": 114,
+              "share_of_the_time": 0.0058,
+              "median_ms": 0.74,
+              "longest_ms": 10.79
+            },
+            "get_instance, write": {
+              "times": 100,
+              "share_of_the_time": 0.0036,
+              "median_ms": 0.59,
+              "longest_ms": 2.91
+            },
+            "get_audit_log, write": {
+              "times": 51,
+              "share_of_the_time": 0.002,
+              "median_ms": 0.73,
+              "longest_ms": 2.66
+            },
+            "search_requests, write": {
+              "times": 27,
+              "share_of_the_time": 0.0016,
+              "median_ms": 0.83,
+              "longest_ms": 8.27
+            }
+          }
+        },
+        {
+          "seconds": 20.6,
+          "by_code": {
+            "ok": 287
+          },
+          "write_lock_held_share_of_the_time": 0.8146,
+          "share_of_all_caller_time_spent_waiting_for_it": 0.367,
+          "longest_wait_ms": 3467.02,
+          "holders": {
+            "start_process_instance, write": {
+              "times": 34,
+              "share_of_the_time": 0.4209,
+              "median_ms": 262.03,
+              "longest_ms": 422.72
+            },
+            "approve_request, preview": {
+              "times": 17,
+              "share_of_the_time": 0.2845,
+              "median_ms": 355.64,
+              "longest_ms": 625.6
+            },
+            "approve_request, write": {
+              "times": 17,
+              "share_of_the_time": 0.097,
+              "median_ms": 121.0,
+              "longest_ms": 220.45
+            },
+            "get_instance, write": {
+              "times": 97,
+              "share_of_the_time": 0.005,
+              "median_ms": 0.82,
+              "longest_ms": 9.06
+            },
+            "list_pending_approvals, write": {
+              "times": 78,
+              "share_of_the_time": 0.0045,
+              "median_ms": 0.72,
+              "longest_ms": 15.95
+            },
+            "search_requests, write": {
+              "times": 27,
+              "share_of_the_time": 0.0015,
+              "median_ms": 0.89,
+              "longest_ms": 4.95
+            },
+            "get_audit_log, write": {
+              "times": 34,
+              "share_of_the_time": 0.0011,
+              "median_ms": 0.62,
+              "longest_ms": 1.84
+            }
+          }
+        },
+        {
+          "seconds": 20.8,
+          "by_code": {
+            "ok": 321,
+            "BUSY": 1
+          },
+          "write_lock_held_share_of_the_time": 0.8549,
+          "share_of_all_caller_time_spent_waiting_for_it": 0.3764,
+          "longest_wait_ms": 5202.0,
+          "holders": {
+            "start_process_instance, write": {
+              "times": 52,
+              "share_of_the_time": 0.5269,
+              "median_ms": 211.28,
+              "longest_ms": 439.25
+            },
+            "approve_request, preview": {
+              "times": 19,
+              "share_of_the_time": 0.2479,
+              "median_ms": 212.02,
+              "longest_ms": 628.91
+            },
+            "approve_request, write": {
+              "times": 19,
+              "share_of_the_time": 0.0691,
+              "median_ms": 55.69,
+              "longest_ms": 231.04
+            },
+            "search_requests, write": {
+              "times": 51,
+              "share_of_the_time": 0.0035,
+              "median_ms": 0.66,
+              "longest_ms": 22.64
+            },
+            "get_instance, write": {
+              "times": 82,
+              "share_of_the_time": 0.0031,
+              "median_ms": 0.71,
+              "longest_ms": 2.81
+            },
+            "list_pending_approvals, write": {
+              "times": 78,
+              "share_of_the_time": 0.0031,
+              "median_ms": 0.6,
+              "longest_ms": 5.27
+            },
+            "get_audit_log, write": {
+              "times": 40,
+              "share_of_the_time": 0.0013,
+              "median_ms": 0.56,
+              "longest_ms": 2.15
+            }
+          }
+        },
+        {
+          "seconds": 21.1,
+          "by_code": {
+            "ok": 334
+          },
+          "write_lock_held_share_of_the_time": 0.7178,
+          "share_of_all_caller_time_spent_waiting_for_it": 0.3492,
+          "longest_wait_ms": 3177.0,
+          "holders": {
+            "start_process_instance, write": {
+              "times": 44,
+              "share_of_the_time": 0.4099,
+              "median_ms": 190.52,
+              "longest_ms": 331.32
+            },
+            "approve_request, preview": {
+              "times": 16,
+              "share_of_the_time": 0.2161,
+              "median_ms": 283.34,
+              "longest_ms": 548.11
+            },
+            "approve_request, write": {
+              "times": 16,
+              "share_of_the_time": 0.0799,
+              "median_ms": 83.73,
+              "longest_ms": 286.94
+            },
+            "get_instance, write": {
+              "times": 94,
+              "share_of_the_time": 0.0051,
+              "median_ms": 0.85,
+              "longest_ms": 22.24
+            },
+            "list_pending_approvals, write": {
+              "times": 86,
+              "share_of_the_time": 0.0031,
+              "median_ms": 0.66,
+              "longest_ms": 2.14
+            },
+            "get_audit_log, write": {
+              "times": 49,
+              "share_of_the_time": 0.002,
+              "median_ms": 0.71,
+              "longest_ms": 3.26
+            },
+            "search_requests, write": {
+              "times": 45,
+              "share_of_the_time": 0.0016,
+              "median_ms": 0.64,
+              "longest_ms": 4.01
+            }
+          }
+        }
+      ]
+    }
+  }
+}
