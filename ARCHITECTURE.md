@@ -669,9 +669,9 @@ README 写明了这两点。
 
 `completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
 
-**并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。换 PostgreSQL 时把这一步换成对实例行加锁。
+**并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，密码和登录也一起清掉，演示前用。
 

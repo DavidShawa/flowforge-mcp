@@ -263,7 +263,7 @@ uv run ruff format --check
 
 ## Load tests
 
-`bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number.
+`bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number. [docs/bench/phase1.md](docs/bench/phase1.md) compares them with the code of today.
 
 ```sh
 uv run python -m bench.baseline --out report.json                 # everything, about a quarter of an hour
@@ -272,7 +272,7 @@ uv run python -m bench.load --mode http --clients 32 --reads 0.9 --seconds 20
 uv run python -m bench.race --mode http
 ```
 
-A dataset is made in a new directory under the temp directory and deleted when the run ends, unless you add `--keep`. The full one takes about 0.4 GB. Before it is made, a sample of 1% tells how big it will get, and the tool refuses more than 5 GB (`--max-gb`) or 10% of the free space. The tools take no database that they did not make, and no place inside a git checkout.
+A dataset is made in a new directory under the temp directory and deleted when the run ends, unless you add `--keep`. The full one takes about 0.5 GB. Before it is made, a sample of 1% tells how big it will get, and the tool refuses more than 5 GB (`--max-gb`) or 10% of the free space. The tools take no database that they did not make, and no place inside a git checkout.
 
 ## Known limits
 
@@ -285,8 +285,9 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **Wrong passwords make everybody wait.** After five wrong tries in a row, a user has to wait 30 seconds before each further try, whoever made them.
 - **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
 - **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
-- **One SQLite file on one machine.** Writes happen one at a time. Every tool call writes an audit row, and a call that waits more than five seconds gets `BUSY`.
-- **No migrations.** A new version of the code can add tables to an existing file, but it cannot change a table. After such a change, run `reset`.
+- **One SQLite file on one machine.** Look-ups run side by side, and writes happen one at a time. Every tool call writes an audit row, so every call has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
+- **It does not run on PostgreSQL.** [docs/bench/postgres.md](docs/bench/postgres.md) lists what a port has to change.
+- **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
 - **A request cannot be withdrawn.** It ends only when it is completed.
