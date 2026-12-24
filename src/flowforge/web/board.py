@@ -25,18 +25,26 @@ from flowforge.core.definition import (
 from flowforge.core.describe import OPERATOR_SIGNS, literal
 from flowforge.core.directory import Directory
 from flowforge.core.engine import rejected_task
-from flowforge.core.state import FlowTaken, InstanceId, InstanceStatus, TaskTransferred
+from flowforge.core.state import (
+    FlowTaken,
+    InstanceId,
+    InstanceStatus,
+    Notified,
+    TaskTransferred,
+)
 from flowforge.core.validation import Issue, validate
 from flowforge.store import (
     TASK_ID,
     AuditEntry,
     InstanceRecord,
+    Reminder,
     Tx,
     VersionRecord,
     load_directory,
-    load_instance,
+    load_instances,
     load_notifications,
     load_process,
+    load_reminders_of,
     newest_audit,
     newest_instances,
     process_names,
@@ -200,16 +208,25 @@ def read_processes(tx: Tx, directory: Directory) -> list[ProcessBoard]:
 def read_requests(tx: Tx) -> tuple[list[RequestBoard], int]:
     """The newest MAX_REQUESTS, newest first, and how many older ones there are."""
     newest, total = newest_instances(tx, MAX_REQUESTS)
-    history: defaultdict[str, list[AuditEntry]] = defaultdict(list)
-    for entry in successes_on_instances(tx, newest):
-        history[str(entry.target_id)].append(entry)
-    requests = [_request(tx, id_, history[id_]) for id_ in newest]
-    return requests, total - len(newest)
+    return _requests(tx, newest), total - len(newest)
 
 
 def read_request(tx: Tx, instance_id: InstanceId) -> RequestBoard:
     """Raises NOT_FOUND."""
-    return _request(tx, instance_id, successes_on_instances(tx, [instance_id]))
+    [request] = _requests(tx, [instance_id])
+    return request
+
+
+def _requests(tx: Tx, ids: Sequence[InstanceId]) -> list[RequestBoard]:
+    history: defaultdict[str, list[AuditEntry]] = defaultdict(list)
+    for entry in successes_on_instances(tx, ids):
+        history[str(entry.target_id)].append(entry)
+    records = load_instances(tx, ids)
+    notified, reminders = load_notifications(tx, ids), load_reminders_of(tx, ids)
+    return [
+        _request(record, history[id_], notified[id_], reminders[id_])
+        for id_, record in zip(ids, records, strict=True)
+    ]
 
 
 def _process(tx: Tx, key: str, directory: Directory) -> ProcessBoard:
@@ -332,8 +349,12 @@ def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard
     return steps
 
 
-def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> RequestBoard:
-    record = load_instance(tx, instance_id)
+def _request(
+    record: InstanceRecord,
+    history: Sequence[AuditEntry],
+    notified: Sequence[Notified],
+    reminders: Sequence[Reminder],
+) -> RequestBoard:
     state = record.state
     taken = [flow for entry in history for flow in _route(read_detail(entry.detail))]
     return RequestBoard(
@@ -349,10 +370,8 @@ def _request(tx: Tx, instance_id: InstanceId, history: Sequence[AuditEntry]) -> 
         steps=_steps(record, taken),
         tasks=[TaskBoard(**dict(view)) for view in task_views(record)],
         taken=[flow.flow_id for flow in taken],
-        notified={
-            sent.node_id: sorted(sent.recipients) for sent in load_notifications(tx, state.id)
-        },
-        reminders=reminder_views(tx, state.id),
+        notified={sent.node_id: sorted(sent.recipients) for sent in notified},
+        reminders=reminder_views(reminders),
     )
 
 

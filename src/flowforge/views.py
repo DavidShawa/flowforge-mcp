@@ -10,11 +10,12 @@ from pydantic import BaseModel
 from flowforge.core.definition import Completion, Scalar, UserTask
 from flowforge.core.directory import Directory
 from flowforge.core.engine import handovers_of, rejected_task, standing_tasks
-from flowforge.core.state import Handover, InstanceId, InstanceState, InstanceStatus, TaskStatus
+from flowforge.core.state import Handover, InstanceState, InstanceStatus, TaskStatus
 from flowforge.store import (
     AuditEntry,
     InstanceRecord,
     Outcome,
+    Reminder,
     TargetType,
     Tx,
     load_notifications,
@@ -131,9 +132,9 @@ def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Insta
                 node_name=nodes[sent.node_id].name,
                 recipients=sorted(sent.recipients),
             )
-            for sent in load_notifications(tx, state.id)
+            for sent in load_notifications(tx, [state.id])[state.id]
         ],
-        reminders=reminder_views(tx, state.id),
+        reminders=reminder_views(load_reminders(tx, state.id)),
     )
 
 
@@ -168,10 +169,9 @@ def _transfer_views(handovers: Iterable[Handover]) -> list[TransferView]:
     ]
 
 
-def reminder_views(tx: Tx, instance_id: InstanceId) -> list[ReminderView]:
+def reminder_views(reminders: Iterable[Reminder]) -> list[ReminderView]:
     return [
-        ReminderView(reminded_at=sent.at, recipients=sorted(sent.recipients))
-        for sent in load_reminders(tx, instance_id)
+        ReminderView(reminded_at=sent.at, recipients=sorted(sent.recipients)) for sent in reminders
     ]
 
 

@@ -1,13 +1,14 @@
 """Requests: their state, and what is kept beside it: notifications, reminders and start keys."""
 
+import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import Select, delete, func, insert, select, update
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
@@ -141,59 +142,88 @@ def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
             tx.execute(insert(task_handovers).values(row))
 
 
+def listed(ids: Iterable[str]) -> Select[tuple[str]]:
+    """The ids as rows, for `in_()`. They are one parameter, because SQLite allows only so many."""
+    return select(func.json_each(json.dumps(list(ids))).table_valued("value").c.value)
+
+
+def load_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[InstanceRecord]:
+    """In the order of the ids. Raises NOT_FOUND.
+
+    The number of statements is the same for one request and for thousands.
+    """
+    rows = {
+        row.id: row for row in tx.execute(select(instances).where(instances.c.id.in_(listed(ids))))
+    }
+    if unknown := [id_ for id_ in ids if id_ not in rows]:
+        raise no_instance(unknown[0])
+    used = process_versions.c.id.in_({row.version_id for row in rows.values()})
+    versions = {
+        row.id: version_from(row) for row in tx.execute(select(process_versions).where(used))
+    }
+    definitions = {id_: published_definition(version) for id_, version in versions.items()}
+    tokens_of, tasks_of = _load_tokens(tx, ids), _load_tasks(tx, ids)
+    return [
+        InstanceRecord(
+            versions[row.version_id],
+            definitions[row.version_id],
+            InstanceState(
+                id=row.id,
+                applicant=row.applicant_id,
+                form=row.form,
+                status=row.status,
+                round=row.round,
+                next_seq=row.next_seq,
+                tokens=tuple(tokens_of[row.id]),
+                tasks=tuple(tasks_of[row.id]),
+            ),
+        )
+        for row in (rows[id_] for id_ in ids)
+    ]
+
+
 def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
     """Raises NOT_FOUND."""
-    row = tx.execute(select(instances).where(instances.c.id == instance_id)).one_or_none()
-    if row is None:
-        raise no_instance(instance_id)
-    version = version_from(
-        tx.execute(select(process_versions).where(process_versions.c.id == row.version_id)).one()
-    )
-    token_rows = tx.execute(
-        select(tokens).where(tokens.c.instance_id == instance_id).order_by(tokens.c.position)
-    )
-    task_rows = tx.execute(
-        select(tasks).where(tasks.c.instance_id == instance_id).order_by(tasks.c.position)
-    ).all()
-    candidates: dict[TaskId, set[UserId]] = {task.id: set() for task in task_rows}
-    for candidate in tx.execute(
-        select(task_candidates).where(task_candidates.c.task_id.in_(candidates))
+    [record] = load_instances(tx, [instance_id])
+    return record
+
+
+def _load_tokens(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, list[Token]]:
+    found: defaultdict[InstanceId, list[Token]] = defaultdict(list)
+    for row in tx.execute(
+        select(tokens).where(tokens.c.instance_id.in_(listed(ids))).order_by(tokens.c.position)
     ):
-        candidates[candidate.task_id].add(candidate.user_id)
-    handovers: dict[TaskId, list[Handover]] = {task.id: [] for task in task_rows}
-    for handover in tx.execute(
-        select(task_handovers)
-        .where(task_handovers.c.task_id.in_(handovers))
-        .order_by(task_handovers.c.position)
+        found[row.instance_id].append(Token(row.id, row.node_id, row.arrived_via))
+    return found
+
+
+def _load_tasks(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, list[Task]]:
+    of_these = tasks.c.instance_id.in_(listed(ids))
+    candidates: defaultdict[TaskId, set[UserId]] = defaultdict(set)
+    for row in tx.execute(select(task_candidates).join(tasks).where(of_these)):
+        candidates[row.task_id].add(row.user_id)
+    handovers: defaultdict[TaskId, list[Handover]] = defaultdict(list)
+    for row in tx.execute(
+        select(task_handovers).join(tasks).where(of_these).order_by(task_handovers.c.position)
     ):
-        handovers[handover.task_id].append(
-            Handover(handover.from_user, handover.to_user, handover.comment)
-        )
-    state = InstanceState(
-        id=row.id,
-        applicant=row.applicant_id,
-        form=row.form,
-        status=row.status,
-        round=row.round,
-        next_seq=row.next_seq,
-        tokens=tuple(Token(token.id, token.node_id, token.arrived_via) for token in token_rows),
-        tasks=tuple(
+        handovers[row.task_id].append(Handover(row.from_user, row.to_user, row.comment))
+    found: defaultdict[InstanceId, list[Task]] = defaultdict(list)
+    for row in tx.execute(select(tasks).where(of_these).order_by(tasks.c.position)):
+        found[row.instance_id].append(
             Task(
-                id=task.id,
-                token_id=task.token_id,
-                node_id=task.node_id,
-                round=task.round,
-                candidates=frozenset(candidates[task.id]),
-                status=task.status,
-                acted_by=task.acted_by,
-                comment=task.comment,
-                cancelled_by=task.cancelled_by,
-                handovers=tuple(handovers[task.id]),
+                id=row.id,
+                token_id=row.token_id,
+                node_id=row.node_id,
+                round=row.round,
+                candidates=frozenset(candidates[row.id]),
+                status=row.status,
+                acted_by=row.acted_by,
+                comment=row.comment,
+                cancelled_by=row.cancelled_by,
+                handovers=tuple(handovers[row.id]),
             )
-            for task in task_rows
-        ),
-    )
-    return InstanceRecord(version, published_definition(version), state)
+        )
+    return found
 
 
 def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
@@ -238,12 +268,20 @@ def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notif
             )
 
 
-def load_notifications(tx: Tx, instance_id: InstanceId) -> list[Notified]:
-    recipients: defaultdict[str, set[UserId]] = defaultdict(set)
-    sent = select(notifications).where(notifications.c.instance_id == instance_id)
+def load_notifications(
+    tx: Tx, ids: Sequence[InstanceId]
+) -> Mapping[InstanceId, Sequence[Notified]]:
+    """Of each request, in the order in which its steps first notified someone."""
+    recipients: dict[InstanceId, defaultdict[str, set[UserId]]] = {
+        id_: defaultdict(set) for id_ in ids
+    }
+    sent = select(notifications).where(notifications.c.instance_id.in_(listed(ids)))
     for row in tx.execute(sent.order_by(notifications.c.id)):
-        recipients[row.node_id].add(UserId(row.recipient_id))
-    return [Notified(node_id, frozenset(people)) for node_id, people in recipients.items()]
+        recipients[row.instance_id][row.node_id].add(UserId(row.recipient_id))
+    return {
+        id_: [Notified(node_id, frozenset(people)) for node_id, people in by_node.items()]
+        for id_, by_node in recipients.items()
+    }
 
 
 def insert_reminder(
@@ -263,22 +301,28 @@ def insert_reminder(
     return Reminder(at, frozenset(t for t, _ in held), frozenset(u for _, u in held))
 
 
-def load_reminders(tx: Tx, instance_id: InstanceId) -> list[Reminder]:
+def load_reminders(tx: Tx, instance_id: InstanceId) -> Sequence[Reminder]:
     """Oldest first."""
-    sent: dict[int, datetime] = {}
+    return load_reminders_of(tx, [instance_id])[instance_id]
+
+
+def load_reminders_of(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, Sequence[Reminder]]:
+    """Of each request, oldest first."""
+    sent: dict[int, tuple[InstanceId, datetime]] = {}
     held: defaultdict[int, list[tuple[TaskId, UserId]]] = defaultdict(list)
     for row in tx.execute(
-        select(reminders.c.id, reminders.c.at, reminder_recipients)
+        select(reminders, reminder_recipients)
         .join(reminder_recipients)
-        .where(reminders.c.instance_id == instance_id)
+        .where(reminders.c.instance_id.in_(listed(ids)))
         .order_by(reminders.c.id)
     ):
-        sent[row.id] = row.at
+        sent[row.id] = row.instance_id, row.at
         held[row.id].append((row.task_id, row.user_id))
-    return [
-        Reminder(at, frozenset(t for t, _ in held[id_]), frozenset(u for _, u in held[id_]))
-        for id_, at in sent.items()
-    ]
+    found: dict[InstanceId, list[Reminder]] = {id_: [] for id_ in ids}
+    for id_, (instance_id, at) in sent.items():
+        task_ids, recipients = zip(*held[id_], strict=True)
+        found[instance_id].append(Reminder(at, frozenset(task_ids), frozenset(recipients)))
+    return found
 
 
 def find_key(tx: Tx, user_id: UserId, key: str) -> UsedKey | None:

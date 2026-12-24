@@ -120,6 +120,31 @@ def test_a_call_does_not_read_a_whole_table(busy: Office, name: str) -> None:
     assert [plan for plan in seen if scans(plan)] == []
 
 
+@pytest.mark.parametrize("name", ["pending", "search", "live page"])
+def test_a_list_takes_as_many_statements_for_one_request_as_for_many(
+    countersigned: Office, name: str
+) -> None:
+    def live_page(office: Office) -> None:
+        with office.store.read() as tx:
+            read_requests(tx)
+
+    call = live_page if name == "live page" else CALLS[name]
+
+    def count() -> int:
+        with statements() as seen:
+            call(countersigned)
+        return len(seen)
+
+    count()  # the first call also builds the server
+    one = count()
+    for number in range(2, 5):
+        countersigned.buy()
+        countersigned.approve("maya", f"REQ-000{number}")
+        countersigned.ok("dana", "remind_approvers", instance_id=f"REQ-000{number}")
+    assert len(countersigned.pending("fiona")) == 4
+    assert count() == one
+
+
 def test_a_look_at_a_table_without_an_index_is_noticed(busy: Office) -> None:
     [index] = [i for i in metadata.tables["tasks"].indexes if i.name == "tasks_by_instance"]
     with busy.store.write() as tx:

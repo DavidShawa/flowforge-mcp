@@ -35,8 +35,8 @@ from flowforge.store import (
     insert_reminder,
     instances_awaiting,
     load_directory,
-    load_instance,
-    load_reminders,
+    load_instances,
+    load_reminders_of,
     recent_decisions,
     save_instance,
 )
@@ -136,9 +136,11 @@ class CommentContextView(BaseModel):
 def list_pending_approvals(tx: Tx, principal: Principal) -> Done[PendingApprovals]:
     directory = load_directory(tx)
     items = []
-    for instance_id in instances_awaiting(tx, principal.user_id):
-        record = load_instance(tx, instance_id)
-        sent = load_reminders(tx, instance_id)
+    waiting = instances_awaiting(tx, principal.user_id)
+    reminders = load_reminders_of(tx, waiting)
+    for record in load_instances(tx, waiting):
+        instance_id = record.state.id
+        sent = reminders[instance_id]
         for task in record.state.tasks:
             if task.status == "pending" and principal.user_id in task.candidates:
                 reminded = [reminder.at for reminder in sent if task.id in reminder.task_ids]

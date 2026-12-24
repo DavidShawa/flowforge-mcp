@@ -17,7 +17,7 @@ from flowforge.store import (
     Tx,
     find_instances,
     load_directory,
-    load_instance,
+    load_instances,
     search_audit,
 )
 from flowforge.usecases.done import Done
@@ -101,7 +101,7 @@ def search_requests(
     ]
     directory = load_directory(tx)
     view = FoundRequests(
-        requests=[_found(load_instance(tx, id_), directory) for id_ in matches[:limit]],
+        requests=[_found(one, directory) for one in load_instances(tx, matches[:limit])],
         total_matches=len(matches),
         note=_left_out(len(matches), limit, MAX_FOUND),
     )
