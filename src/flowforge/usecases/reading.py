@@ -85,25 +85,21 @@ def search_requests(
     check_limit(limit, MAX_FOUND)
     if process_key is not None:
         visible_process(tx, principal, process_key)
-    found = find_instances(
+    matches, total = find_instances(
         tx,
         principal.user_id,
         viewer_of(principal),
         status=status,
         process_key=process_key,
         involvement=involvement,
+        text=(text or "").strip(),
+        limit=limit,
     )
-    wanted = (text or "").strip().casefold()
-    matches = [
-        instance_id
-        for instance_id, form in found
-        if any(wanted in str(value).casefold() for value in (instance_id, *form.values()))
-    ]
     directory = load_directory(tx)
     view = FoundRequests(
-        requests=[_found(one, directory) for one in load_instances(tx, matches[:limit])],
-        total_matches=len(matches),
-        note=_left_out(len(matches), limit, MAX_FOUND),
+        requests=[_found(one, directory) for one in load_instances(tx, matches)],
+        total_matches=total,
+        note=_left_out(total, limit, MAX_FOUND),
     )
     filters = {
         "status": status,
@@ -112,7 +108,7 @@ def search_requests(
         "text": text,
     }
     asked = {name: value for name, value in filters.items() if value is not None}
-    return Done(view, detail=AuditDetail(filters=asked, total_matches=len(matches)))
+    return Done(view, detail=AuditDetail(filters=asked, total_matches=total))
 
 
 def _found(record: InstanceRecord, directory: Directory) -> FoundRequest:

@@ -1,6 +1,5 @@
 """Who may see which request, and every query that depends on it."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
@@ -9,13 +8,13 @@ from typing import Literal
 from sqlalchemy import ColumnElement, func, or_, select, true
 
 from flowforge.audit_detail import read_detail
-from flowforge.core.definition import Scalar
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId, TaskApproved, TaskRejected
 from flowforge.store.database import Tx
 from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
     audit_log,
+    instance_texts,
     instances,
     is_open,
     process_versions,
@@ -24,6 +23,7 @@ from flowforge.store.schema import (
     tasks,
     unindexed,
 )
+from flowforge.store.texts import has_text
 
 Involvement = Literal["started_by_me", "waiting_for_me", "acted_on_by_me"]
 
@@ -98,23 +98,30 @@ def find_instances(
     status: str | None,
     process_key: str | None,
     involvement: Involvement | None,
-) -> list[tuple[InstanceId, Mapping[str, Scalar]]]:
-    """Ids and forms of the requests that the viewer may see, newest first."""
-    query = (
-        select(instances.c.id, instances.c.form)
-        .join(process_versions)
-        .where(_visible_to(viewer))
-        .order_by(*newest_first)
-    )
+    text: str,
+    limit: int,
+) -> tuple[list[InstanceId], int]:
+    """Requests that the viewer may see, newest first, and how many match in total.
+
+    The text can be in the id or in a value of the form. An empty one matches every request.
+    """
+    query = select(instances.c.id).where(_visible_to(viewer))
     if status is not None:
         query = query.where(instances.c.status == status)
         if status != "completed":
             query = query.where(is_open)  # for its index
     if process_key is not None:
-        query = query.where(process_versions.c.process_key == process_key)
+        query = query.join(process_versions).where(process_versions.c.process_key == process_key)
     if involvement is not None:
         query = query.where(_involves(user_id, involvement))
-    return [(row.id, row.form) for row in tx.execute(query)]
+    if text:
+        query = query.join(instance_texts).where(has_text(text))
+    # Without the hint, SQLite runs the whole query twice, once for the rows and once to count them.
+    matches = query.cte("matches").prefix_with("MATERIALIZED")
+    total = select(func.count()).select_from(matches).scalar_subquery()
+    newest = select(matches.c.id, total.label("total")).order_by(*newest_first(matches.c.id))
+    rows = tx.execute(newest.limit(limit)).all()
+    return [row.id for row in rows], rows[0].total if rows else 0
 
 
 def instances_awaiting(tx: Tx, user_id: UserId) -> list[InstanceId]:

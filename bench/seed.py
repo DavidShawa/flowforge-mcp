@@ -79,6 +79,7 @@ from flowforge.store.schema import (
     audit_log,
     departments,
     idempotency_keys,
+    instance_texts,
     instances,
     notifications,
     reminder_recipients,
@@ -89,6 +90,7 @@ from flowforge.store.schema import (
     tokens,
     users,
 )
+from flowforge.store.texts import folded_text
 from flowforge.usecases import Done
 
 SEED = 20261224
@@ -340,8 +342,8 @@ class Rows:
     """Rows of one transaction. The order of the tables satisfies the foreign keys."""
 
     ORDER = (
-        instances, tokens, tasks, task_candidates, task_handovers, idempotency_keys, notifications,
-        reminders, reminder_recipients, audit_log,
+        instances, instance_texts, tokens, tasks, task_candidates, task_handovers, idempotency_keys,
+        notifications, reminders, reminder_recipients, audit_log,
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -369,6 +371,7 @@ def add_state(rows: Rows, story: Story) -> None:
         round=state.round,
         next_seq=state.next_seq,
     )
+    rows.add(instance_texts, instance_id=state.id, folded=folded_text(state.id, state.form))
     for position, token in enumerate(state.tokens):
         rows.add(tokens, **asdict(token), instance_id=state.id, position=position)
     for position, task in enumerate(state.tasks):

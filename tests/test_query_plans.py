@@ -14,7 +14,7 @@ from flowforge.store.schema import metadata
 from flowforge.web.board import read_requests
 
 GROWING = (
-    "instances|tokens|tasks|task_candidates|task_handovers|notifications|reminders|"
+    "instances|instance_texts|tokens|tasks|task_candidates|task_handovers|notifications|reminders|"
     "reminder_recipients|idempotency_keys|audit_log"
 )
 SCAN = re.compile(rf"SCAN ({GROWING})\b")
@@ -60,7 +60,7 @@ def plans(store: Store, call: Callable[[], object]) -> list[tuple[str, list[str]
             )
             for sql, parameters in seen
             # An INSERT shows a scan for its foreign keys. It only runs while one is violated.
-            if sql.startswith(("SELECT", "UPDATE", "DELETE"))
+            if sql.startswith(("SELECT", "WITH", "UPDATE", "DELETE"))
         ]
 
 
@@ -189,6 +189,20 @@ def test_earlier_decisions_are_read_from_the_newest_on(busy: Office) -> None:
     [steps] = [steps for sql, steps in seen if "FROM audit_log JOIN" in sql]
     assert steps[0] == "SCAN audit_log"
     assert not any("ORDER BY" in step for step in steps)
+
+
+def test_only_a_text_search_by_an_admin_reads_the_text_of_every_request(busy: Office) -> None:
+    """An index cannot find a text that starts anywhere in a value."""
+    seen = plans(busy.store, lambda: search("alice", text="scope")(busy))
+    whole = [step for plan in seen if scans(plan) for step in plan[1] if SCAN.match(step)]
+    assert whole == ["SCAN instance_texts"]
+
+
+def test_a_search_goes_through_its_matches_once(busy: Office) -> None:
+    """Each of them is looked up in several tables, and the count should not do that again."""
+    seen = plans(busy.store, lambda: CALLS["search"](busy))
+    [steps] = [steps for sql, steps in seen if "FROM matches" in sql]
+    assert sum(step.startswith("SEARCH instance_texts") for step in steps) == 1
 
 
 def test_the_live_page_reads_only_its_newest_requests(busy: Office) -> None:

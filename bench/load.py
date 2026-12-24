@@ -108,9 +108,11 @@ def request_of(task_id: str) -> str:
     return task_id.rpartition("-T")[0]
 
 
-def visible_to(tx: Tx, user: UserId) -> list[str]:
-    found = find_instances(tx, user, user, status=None, process_key=None, involvement=None)
-    return [id_ for id_, _ in found]
+def newest_visible_to(tx: Tx, user: UserId, limit: int) -> list[str]:
+    found, _ = find_instances(
+        tx, user, user, status=None, process_key=None, involvement=None, text="", limit=limit
+    )
+    return list(found)
 
 
 def seats(store: Store, clients: int, seed: int) -> list[Seat]:
@@ -135,7 +137,12 @@ def seats(store: Store, clients: int, seed: int) -> list[Seat]:
             else:
                 user = in_role[role][place // 4 % len(in_role[role])]
             result.append(
-                Seat(user, role is None, visible_to(tx, user)[:RECENT], Random(f"{seed}/{place}"))
+                Seat(
+                    user,
+                    role is None,
+                    newest_visible_to(tx, user, RECENT),
+                    Random(f"{seed}/{place}"),
+                )
             )
         # In turns, because several clients can be candidates for the same tasks.
         approvers = [seat for seat in result if not seat.starts]

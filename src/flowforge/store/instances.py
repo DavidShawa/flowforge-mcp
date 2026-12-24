@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, delete, func, insert, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, insert, select, update
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
@@ -23,6 +23,7 @@ from flowforge.store.processes import (
 )
 from flowforge.store.schema import (
     idempotency_keys,
+    instance_texts,
     instances,
     notifications,
     process_versions,
@@ -33,6 +34,7 @@ from flowforge.store.schema import (
     tasks,
     tokens,
 )
+from flowforge.store.texts import folded_text
 
 REQUEST_ID = re.compile(r"REQ-\d+")
 TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
@@ -63,19 +65,20 @@ class UsedKey:
     instance_id: InstanceId
 
 
-# Length first, because REQ-10000 sorts before REQ-9999 as text.
-newest_first = func.length(instances.c.id).desc(), instances.c.id.desc()
+def newest_first(id_: ColumnElement[str]) -> tuple[ColumnElement[Any], ColumnElement[Any]]:
+    """Length first, because REQ-10000 sorts before REQ-9999 as text."""
+    return func.length(id_).desc(), id_.desc()
 
 
 def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
     """Newest first, and how many there are in total."""
-    newest = tx.scalars(select(instances.c.id).order_by(*newest_first).limit(limit))
+    newest = tx.scalars(select(instances.c.id).order_by(*newest_first(instances.c.id)).limit(limit))
     return list(newest), tx.scalars(select(func.count()).select_from(instances)).one()
 
 
 def next_instance_id(tx: Tx) -> InstanceId:
     """`REQ-0001`, `REQ-0002`, ..."""
-    newest = tx.scalar(select(instances.c.id).order_by(*newest_first).limit(1))
+    newest = tx.scalar(select(instances.c.id).order_by(*newest_first(instances.c.id)).limit(1))
     number = int(newest.removeprefix("REQ-")) + 1 if newest else 1
     return InstanceId(f"REQ-{number:04d}")
 
@@ -99,6 +102,8 @@ def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
     tx.execute(
         insert(instances).values(id=state.id, version_id=version_id, **_instance_values(state))
     )
+    folded = folded_text(state.id, state.form)
+    tx.execute(insert(instance_texts).values(instance_id=state.id, folded=folded))
     _save_tokens_and_tasks(tx, state)
 
 
@@ -112,6 +117,12 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
     )
     if updated is None:
         raise no_instance(state.id)
+    folded = folded_text(state.id, state.form)
+    tx.execute(
+        update(instance_texts)
+        .where(instance_texts.c.instance_id == state.id, instance_texts.c.folded != folded)
+        .values(folded=folded)
+    )
     _save_tokens_and_tasks(tx, state)
 
 

@@ -32,5 +32,6 @@
   "task_candidates_by_user": "CREATE INDEX task_candidates_by_user ON task_candidates (user_id, task_id)",
   "task_handovers_by_giver": "CREATE INDEX task_handovers_by_giver ON task_handovers (from_user)",
   "tasks_by_actor": "CREATE INDEX tasks_by_actor ON tasks (acted_by)",
-  "tasks_by_instance": "CREATE INDEX tasks_by_instance ON tasks (instance_id)"
+  "tasks_by_instance": "CREATE INDEX tasks_by_instance ON tasks (instance_id)",
+  "instance_texts": "CREATE TABLE instance_texts (\n\tinstance_id VARCHAR NOT NULL, \n\tfolded VARCHAR NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)"
 }

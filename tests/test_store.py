@@ -1,6 +1,7 @@
 import json
 import multiprocessing
 import sqlite3
+import sys
 import threading
 from contextlib import closing
 from dataclasses import replace
@@ -11,7 +12,7 @@ from typing import Any
 
 import definitions
 import pytest
-from office import dump
+from office import dump, execute
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 
@@ -41,6 +42,7 @@ from flowforge.store import (
     Tx,
     UsedKey,
     find_confirmation,
+    find_instances,
     find_key,
     insert_audit,
     insert_confirmation,
@@ -64,6 +66,7 @@ from flowforge.store import (
     save_instance,
     search_audit,
 )
+from flowforge.store.texts import SEPARATOR
 
 ALICE, DANA, MAYA, FIONA, FRANK, IVAN, INES = map(
     UserId, ["alice", "dana", "maya", "fiona", "frank", "ivan", "ines"]
@@ -246,12 +249,13 @@ def test_a_file_from_before_transfers_reminders_and_keys_gets_their_tables(
     assert sorted(dump(path)) == complete
 
 
-def without_indexes(directory: Path, source: Path) -> Path:
-    """The same rows in a file with the schema from before the indexes for speed."""
+def from_before_indexes_and_texts(directory: Path, source: Path) -> Path:
+    """The same rows in a file with the schema from before the indexes and the texts for search."""
     directory.mkdir()
     old = directory / "flowforge.db"
     schema: dict[str, str] = json.loads(STORED_SCHEMA.read_text("utf-8"))
     tables = [name for name, sql in schema.items() if sql.startswith("CREATE TABLE")]
+    tables.remove("instance_texts")
     with closing(sqlite3.connect(old)) as conn, conn:
         conn.execute("ATTACH ? AS source", (str(source),))
         for name in (*tables, "one_draft_per_process"):
@@ -270,29 +274,43 @@ def fill(store: Store) -> None:
         insert_audit(tx, AuditEntry(NOW, DANA, "approve", "task", "REQ-0001-T1", "denied"))
 
 
-def test_a_file_from_before_the_indexes_gets_them_and_keeps_its_rows(
+def test_a_file_from_before_the_indexes_and_texts_gets_them_and_keeps_its_rows(
     store: Store, path: Path, tmp_path: Path
 ) -> None:
     fill(store)
     complete = sorted(dump(path))
-    old = without_indexes(tmp_path / "old", path)
+    old = from_before_indexes_and_texts(tmp_path / "old", path)
     missing = set(complete) - set(dump(old))
-    assert missing and all(line.startswith("CREATE INDEX") for line in missing)
+    assert {line.split("(")[0].strip() for line in missing if "INDEX" not in line} == {
+        "CREATE TABLE instance_texts",
+        'INSERT INTO "instance_texts" VALUES',
+    }
+    assert any(line.startswith("CREATE INDEX") for line in missing)
     for _ in range(2):
         Store(old).initialize()
         assert sorted(dump(old)) == complete
 
 
-def test_five_processes_add_the_indexes_to_one_old_file_at_once(
+def test_five_processes_add_the_indexes_and_texts_to_one_old_file_at_once(
     store: Store, path: Path, tmp_path: Path
 ) -> None:
     fill(store)
     for number in range(INITIALIZE_ROUNDS):
-        without_indexes(tmp_path / f"race-{number}", path)
+        from_before_indexes_and_texts(tmp_path / f"race-{number}", path)
     initialize_from_five_processes(tmp_path)
     for number in range(INITIALIZE_ROUNDS):
         upgraded = tmp_path / f"race-{number}" / "flowforge.db"
         assert sorted(dump(upgraded)) == sorted(dump(path))
+
+
+def test_a_request_that_older_code_wrote_after_the_upgrade_gets_its_text_at_the_next_start(
+    store: Store, path: Path
+) -> None:
+    fill(store)
+    complete = dump(path)
+    execute(path, "DELETE FROM instance_texts")
+    store.initialize()
+    assert dump(path) == complete
 
 
 def test_reset_works_on_a_missing_file(path: Path) -> None:
@@ -622,6 +640,60 @@ def test_instances_awaiting_a_user_are_listed_once_and_oldest_first(store: Store
         assert instances_awaiting(tx, FRANK) == ["REQ-0001"]
         assert instances_awaiting(tx, DANA) == []
         assert instance_of_task(tx, TaskId("T3")) == "REQ-9999"
+
+
+def find(store: Store, text: str) -> list[str]:
+    with store.read() as tx:
+        ids, total = find_instances(
+            tx, ALICE, None, status=None, process_key=None, involvement=None, text=text, limit=50
+        )
+    assert total == len(ids)
+    return [id_.removeprefix("REQ-000") for id_ in ids]
+
+
+FORMS: list[dict[str, Scalar]] = [
+    {"item": "Straße nach Łódź", "amount": 8000.0},
+    {"item": "\u529e\u516c\u6905 \U0001f4ba", "rush": True},
+    {"item": "50%_off \\ 'x'", "note": "nul\x00inside"},
+    {"item": "ab", "note": "cd"},
+    {"item": "İzmir ΌΣΟΣ"},
+    {},
+]
+TEXTS = [
+    "", "STRASSE", "ß", "łÓ", "00.", "8000.0", "\u516c", "\u6905 \U0001f4ba", "TRUE", "item",
+    "%", "_o", "\\", "'x'", "\x00", "L\x00I", "bc", "b\nc", "bAc", "a", "A", "İ", "i̇z", "σος",
+    "ΟΣ", "req-0001", "-", "q-0004a",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_a_search_finds_any_part_of_an_id_or_of_one_value_in_any_case(
+    store: Store, text: str
+) -> None:
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        for number, form in enumerate(FORMS, 1):
+            insert_instance(tx, version_id, running(f"REQ-000{number}", form=form))
+    expected = [
+        str(number)
+        for number, form in reversed(list(enumerate(FORMS, 1)))
+        if any(text.casefold() in str(v).casefold() for v in (f"REQ-000{number}", *form.values()))
+    ]
+    assert find(store, text) == expected
+
+
+def test_no_folded_text_has_the_separator() -> None:
+    assert [c for c in map(chr, range(sys.maxunicode + 1)) if SEPARATOR in c.casefold()] == []
+
+
+def test_a_search_follows_the_form_when_it_changes(store: Store) -> None:
+    state = running("REQ-0001", form={"item": "Desk"})
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), state)
+    assert (find(store, "desk"), find(store, "chair")) == (["1"], [])
+    with store.write() as tx:
+        save_instance(tx, replace(state, form={"item": "Chair"}))
+    assert (find(store, "desk"), find(store, "chair")) == ([], ["1"])
 
 
 def test_notifications_store_one_row_per_recipient(store: Store, path: Path) -> None:

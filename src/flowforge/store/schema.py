@@ -105,6 +105,14 @@ instances = Table(
     Column("next_seq", Integer, nullable=False),
 )
 
+# Written by store/texts.py, together with the request.
+instance_texts = Table(
+    "instance_texts",
+    metadata,
+    Column("instance_id", ForeignKey("instances.id"), primary_key=True),
+    Column("folded", String, nullable=False),
+)
+
 tokens = Table(
     "tokens",
     metadata,
