@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from office import dump
 
-from bench import dataset, seed
+from bench import dataset, load, race, seed
 from bench.callers import answer
 from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
@@ -154,3 +154,23 @@ def test_the_seed_command_deletes_its_dataset_unless_it_is_kept(tmp_path: Path) 
         or not (target / "flowforge.db-wal").stat().st_size
     )
     assert dataset.existing_dataset(target).manifest.requests == 100
+
+
+@pytest.mark.parametrize("mode", ["direct", "http"])
+def test_one_contender_wins_each_race(tmp_path: Path, mode: Any) -> None:
+    made = seed.make(tmp_path / "data", seed=7, scale=0.001, cap=GIGABYTE)
+    report = race.race_report(made, mode, runs=1)["races"]
+    for name, outcome in report.items():
+        assert outcome["winners_of_each_run"] == [1], (name, outcome["by_code"])
+        assert outcome["winners_in_database_of_each_run"] == [1], name
+    codes = [outcome["by_code"] for outcome in report.values()]
+    assert codes == [{"INVALID_STATE": 99, "ok": 1}, {"ok": 50}, {"INVALID_STATE": 15, "ok": 1}]
+
+
+@pytest.mark.parametrize("mode", ["direct", "http"])
+def test_the_mixed_load_reads_starts_and_approves_without_errors(tmp_path: Path, mode: Any) -> None:
+    made = seed.make(tmp_path / "data", seed=7, scale=0.005, cap=GIGABYTE)
+    report = load.mixed_report(made, mode, 7, clients=8, reads=0.5, seconds=1, runs=1)
+    assert report["all"]["by_code"].keys() == {"ok"}
+    assert {"approve_request", "start_process_instance"} <= report["operations"].keys()
+    assert {"get_instance", "list_pending_approvals"} <= report["operations"].keys()

@@ -1,5 +1,6 @@
 """One tool call by one person, either straight into the use cases or over HTTP."""
 
+import logging
 import os
 import secrets
 import subprocess
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
+from inspect import signature
 from types import SimpleNamespace
 from typing import Any, Protocol, cast
 
@@ -21,17 +23,19 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from bench.dataset import Dataset
-from flowforge import calls, tools, usecases
+from flowforge import calls, tools
 from flowforge.calls import App, ToolResult
 from flowforge.confirm import Confirmed, TokenRequired
 from flowforge.core.directory import Principal, UserId
 from flowforge.store import Store, load_directory
-from flowforge.usecases import Done
 
-CONFIRMED: Mapping[str, Callable[..., Done[Any]]] = {
-    "approve_request": usecases.approve_request,
-    "reject_request": usecases.reject_request,
-    "publish_process": usecases.publish_process,
+LOG = "server.log"
+
+# What the tools run before they ask, with the arguments that each takes.
+CHECKS: Mapping[str, Callable[..., calls.Checked]] = {
+    "approve_request": tools._check_approval,
+    "reject_request": tools._check_rejection,
+    "publish_process": tools._check_publication,
 }
 
 
@@ -73,10 +77,9 @@ def answer(
     request = SimpleNamespace(lifespan_context=app, params={"name": tool})
     ctx = cast(calls.Ctx, SimpleNamespace(request_context=request))
     function = getattr(tools, tool)
-    if usecase := CONFIRMED.get(tool):
-        token = arguments.get("confirmation_token")
-        asked = {name: value for name, value in arguments.items() if name != "confirmation_token"}
-        checked = calls.preview(ctx, token, usecase, **asked)
+    if check := CHECKS.get(tool):
+        wanted = [name for name in signature(check).parameters if name != "ctx"]
+        checked = check(ctx, **{name: arguments.get(name) for name in wanted})
         if agrees and isinstance(checked, TokenRequired):
             checked = Confirmed(checked.fingerprint)
         function = partial(function, outcome=checked)
@@ -156,8 +159,8 @@ class Server:
 def serving(dataset: Dataset, users: Iterable[str]) -> Iterator[Server]:
     """`flowforge serve-http` on a free port, with a fixed token for each of these people."""
     tokens = {user: secrets.token_urlsafe(16) for user in sorted(set(users))}
-    log = dataset.directory / "server.log"
-    with log.open("a") as errors:
+    log = dataset.directory / LOG
+    with log.open("w") as errors:
         process = subprocess.Popen(
             [sys.executable, "-m", "flowforge", "serve-http", "--port", "0"],
             env=os.environ
@@ -186,16 +189,31 @@ def serving(dataset: Dataset, users: Iterable[str]) -> Iterator[Server]:
                 process.wait()
 
 
-def logged_errors(dataset: Dataset) -> dict[str, int]:
-    """What the server logged behind INTERNAL_ERROR: the last line of each traceback."""
-    log = dataset.directory / "server.log"
-    lines = log.read_text("utf-8").splitlines() if log.exists() else []
-    kinds = Counter(
+@contextmanager
+def logging_here(dataset: Dataset) -> Iterator[None]:
+    """For direct calls: what the server would log goes into the same file."""
+    handler = logging.FileHandler(dataset.directory / LOG, mode="w")
+    logger = logging.getLogger("flowforge")
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = True
+        handler.close()
+
+
+def logged(dataset: Dataset) -> dict[str, Any]:
+    """Since the last start: calls that left no audit row, and what was behind INTERNAL_ERROR."""
+    lines = (dataset.directory / LOG).read_text("utf-8").splitlines()
+    failures = Counter(
         line.split(":")[0]
         for before, line in zip(lines, lines[1:], strict=False)
         if before.startswith("  ") and line[:1].isalpha() and "Error" in line.split(":")[0]
     )
-    return dict(kinds)
+    lost = sum("No audit row could be written" in line for line in lines)
+    return {"calls_without_an_audit_row": lost, "exceptions": dict(failures)}
 
 
 @asynccontextmanager
