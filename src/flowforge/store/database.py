@@ -38,32 +38,35 @@ class _Turns:
     def __init__(self) -> None:
         self._guard = threading.Lock()
         self._waiting: deque[threading.Event] = deque()
-        self._taken = False
+        self._current: threading.Event | None = None
 
     @contextmanager
     def next(self, timeout: float) -> Iterator[None]:
-        self._take(timeout)
+        called = threading.Event()
         try:
+            self._take(called, timeout)
             yield
         finally:
-            with self._guard:
-                if self._waiting:
-                    self._waiting.popleft().set()
-                else:
-                    self._taken = False
+            self._leave(called)
 
-    def _take(self, timeout: float) -> None:
+    def _take(self, called: threading.Event, timeout: float) -> None:
         with self._guard:
-            if not self._taken:
-                self._taken = True
+            if self._current is None:
+                self._current = called
                 return
-            called = threading.Event()
             self._waiting.append(called)
-        if not called.wait(timeout):
-            with self._guard:
-                if not called.is_set():  # or it was called just now
-                    self._waiting.remove(called)
-                    raise StoreBusy
+        if not called.wait(timeout) and self._current is not called:  # or it was called just now
+            raise StoreBusy
+
+    def _leave(self, called: threading.Event) -> None:
+        """However far the caller got: an interrupted wait can end before or after its call."""
+        with self._guard:
+            if self._current is called:
+                self._current = self._waiting.popleft() if self._waiting else None
+                if self._current is not None:
+                    self._current.set()
+            elif called in self._waiting:
+                self._waiting.remove(called)
 
 
 class Store:
