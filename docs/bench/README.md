@@ -292,3 +292,63 @@ The old and the new code gave the same answers to 1,112 look-ups on this dataset
 - **Writes under load:** the longest wait for the write lock was 1.5 to 2.3 s, while nobody held it for longer than 0.1 s. Waiting callers retry and do not queue, as before.
 
 Not changed, and older than this unit: the store has at most 15 connections. In a test with 16 threads that never paused, one call got none for 30 seconds and ended with `INTERNAL_ERROR`. In the mixed load, 32 connections gave the same throughput as 15.
+
+# After unit 1.5: the pending list has a limit
+
+[after-1.5.json](after-1.5.json) was measured on commit `83ef6c1` with the same command, on the same machine, five runs each. "Before" is [after-1.4.json](after-1.4.json). Ranges are those of the runs.
+
+`list_pending_approvals` now returns 20 tasks by default and at most 50, with the total and a note that says how to reach the others. Tasks with a reminder come first, then those of the oldest requests.
+
+| Size of the answer | Before | After |
+| --- | --- | --- |
+| Finance approver with 1,405 tasks: answer, MCP result | 437,035 and 926,602 bytes | 7,209 and 15,424 bytes |
+| Department manager with 167 tasks: answer, MCP result | 59,849 and 126,770 bytes | 8,062 and 17,240 bytes |
+
+With `limit` 50, the data of the finance approver is 17,228 bytes, without the envelope.
+
+| One client, median (range of the runs) | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| `list_pending_approvals`, finance approver | 62 ms (47 to 64) | 21 ms (21 to 23) | 127 ms (127 to 144) | 24 ms (24 to 24) |
+| `list_pending_approvals`, department manager | 9.3 ms (9.2 to 9.5) | 7.4 ms (7.2 to 7.5) | 21 ms (20 to 21) | 9.7 ms (9.6 to 9.7) |
+| `search_requests` with text, admin | 8.4 ms (8.3 to 8.5) | 8.4 ms (8.3 to 8.5) | 10 ms (10 to 10) | 10 ms (10 to 10) |
+| `search_requests` with text, applicant | 1.1 ms (1.1 to 1.1) | 1.1 ms (1.0 to 1.1) | 2.3 ms (2.3 to 2.3) | 2.3 ms (2.3 to 2.3) |
+| `get_audit_log` of one request | 1.1 ms (1.0 to 1.1) | 1.1 ms (1.1 to 1.1) | 3.0 ms (2.9 to 3.2) | 3.0 ms (2.8 to 3.2) |
+| `get_instance` | 0.8 ms (0.8 to 0.8) | 0.8 ms (0.8 to 0.8) | 2.0 ms (2.0 to 2.1) | 2.0 ms (2.0 to 2.1) |
+
+| 16 clients, 80% reads | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| Successful calls per second | 338 (304 to 345) | 569 (566 to 583) | 128 (120 to 136) | 379 (366 to 391) |
+| `BUSY` | 0 of 33,345 | 0 of 57,431 | 0 of 12,897 | 0 of 38,036 |
+| Calls without an audit row | 0 | 0 | 0 | 0 |
+| `list_pending_approvals`, everyone: median, p99 | 12 ms, 0.71 s | 11 ms, 0.27 s | 137 ms, 0.69 s | 21 ms, 0.41 s |
+| `get_instance`: median, p99 | 11 ms, 0.49 s | 8 ms, 0.27 s | 83 ms, 0.39 s | 13 ms, **0.47 s** |
+| `search_requests`: median, p99 | 29 ms, 0.53 s | 20 ms, 0.31 s | 109 ms, 0.31 s | 34 ms, **0.46 s** |
+| `start_process_instance`: median, p99 | 7 ms, 0.18 s | 5 ms, 0.15 s | 81 ms, 0.38 s | 11 ms, 0.39 s |
+| `approve_request`: median, p99 | 11 ms, 0.22 s | 7 ms, 0.17 s | 221 ms, 0.65 s | 35 ms, 0.60 s |
+| Slowest call | 3.5 s | 2.3 s | 1.1 s | **2.3 s** |
+
+Approvers ran out of tasks more often, because more calls fit into a run. 1,216 direct calls and 467 HTTP calls were look-ups that should have been approvals.
+
+| Races, seconds (range) | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| 100 approvals of one any-of task | 0.27 to 0.60 | 0.18 to 0.40 | 0.36 to 0.53 | 0.30 to 0.57 |
+| 50 starts with one `idempotency_key` | 0.19 to 0.51 | 0.24 to 0.63 | 0.24 to 0.38 | 0.17 to 0.46 |
+| 16 publishes of one draft | 0.15 to 0.24 | 0.14 to 0.30 | 0.08 to 0.14 | 0.08 to 0.31 |
+
+Every race still had exactly one winner, in the answers and in the database.
+
+The report mixes the lists of all clients. So the code before and after was also run in turns over HTTP, on fresh copies of one dataset. Each comparison has three runs of 10 seconds of each version. The numbers are those of the runs.
+
+| 16 clients over HTTP | Before | After |
+| --- | --- | --- |
+| The list with 1,489 tasks, median | 311, 371 and 365 ms | 49, 53 and 47 ms |
+| The list with 1,405 tasks, median | 296, 256 and 389 ms | 42, 43 and 51 ms |
+| All calls except lists above 100 kB: median | 84, 88 and 79 ms | 16, 17 and 17 ms |
+| All calls except lists above 100 kB: p99 | 0.42, 0.41 and 0.44 s | 0.48, 0.48 and 0.47 s |
+
+Each of the two long lists was asked for only 9 to 12 times in a run before, and 18 to 44 times after. **The median of the other calls is below the 22 to 23 ms from before the last change of 1.4. Their p99 is not better.**
+
+## What limits it now
+
+- **The longest list alone:** 87% is inside SQLite. The first query looks up the status of all 65,904 tasks that this person ever had, to find the 1,405 that wait. That takes 18 to 19 ms, with or without the order and the reminders. The length of the list and the limit hardly matter: 19 ms for one task and 21 ms for 50. So the time still grows with the history of a person. An index of the pending tasks would help, and is not part of this unit.
+- **The p99 over HTTP:** not traced. In the direct load with a clock on the write lock, callers spent about 59% of their time waiting for it, and the longest wait was up to 2.4 s, while nobody held it for longer than about 0.04 s. Waiting callers retry and do not queue, as before.
