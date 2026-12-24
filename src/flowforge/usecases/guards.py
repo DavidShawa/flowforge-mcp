@@ -34,12 +34,16 @@ def visible_instance(tx: Tx, principal: Principal, instance_id: str) -> Instance
     return load_instance(tx, InstanceId(instance_id))
 
 
-def instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceRecord:
+def check_task_visible(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceId:
     """Like visible_instance. The numbers of tasks can be guessed as easily."""
     instance_id = instance_of_task(tx, task_id)
     if not is_visible(tx, instance_id, viewer_of(principal)):
         raise no_task(task_id)
-    return load_instance(tx, instance_id)
+    return instance_id
+
+
+def instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceRecord:
+    return load_instance(tx, check_task_visible(tx, principal, task_id))
 
 
 def visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
@@ -86,6 +90,14 @@ def check_choice(argument: str, value: str | None, allowed: Iterable[str]) -> No
 def check_limit(limit: int, most: int) -> None:
     if not 1 <= limit <= most:
         raise invalid_argument("limit", f"limit has to be from 1 to {most}, and {limit} is not.")
+
+
+def how_to_continue(last: str, limit: int, most: int) -> str:
+    """For the note of a list that has more after `last`."""
+    text = f'To see the next ones, call this again with the same arguments and after "{last}".'
+    if limit < most:
+        text += f" To get more at once, raise limit, which can be up to {most}."
+    return text
 
 
 def invalid_argument(argument: str, message: str, **details: str) -> DomainError:

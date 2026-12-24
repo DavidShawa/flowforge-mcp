@@ -41,7 +41,15 @@ from flowforge.store import (
     tasks_awaiting,
 )
 from flowforge.usecases.done import Done
-from flowforge.usecases.guards import check_limit, instance_with_task, viewer_of, visible_instance
+from flowforge.usecases.guards import (
+    check_limit,
+    check_task_visible,
+    how_to_continue,
+    instance_with_task,
+    viewer_of,
+    visible_instance,
+    visible_process,
+)
 from flowforge.views import InstanceView, OpenStep, instance_view, open_steps
 
 PRECEDENTS = 5
@@ -58,7 +66,9 @@ class PendingApproval(BaseModel):
     task_id: str
     node_name: str
     instance_id: str
+    process_key: str
     process_name: str
+    applicant_id: str
     applicant_name: str
     form: dict[str, Scalar]
     transferred_to_you_by: ReceivedFrom | None  # None when the process itself chose you
@@ -68,7 +78,7 @@ class PendingApproval(BaseModel):
 
 class PendingApprovals(BaseModel):
     items: list[PendingApproval]  # reminded ones first, then those of the oldest requests
-    total_waiting: int  # with those that the limit left out
+    total_waiting: int  # of all that fit the filters, before and after these items too
     note: str | None
 
 
@@ -136,11 +146,30 @@ class CommentContextView(BaseModel):
     next_step: str
 
 
-def list_pending_approvals(tx: Tx, principal: Principal, limit: int = 20) -> Done[PendingApprovals]:
+def list_pending_approvals(
+    tx: Tx,
+    principal: Principal,
+    applicant: str | None = None,
+    process_key: str | None = None,
+    after: str | None = None,
+    limit: int = 20,
+) -> Done[PendingApprovals]:
     check_limit(limit, MAX_PENDING)
-    waiting, total = tasks_awaiting(tx, principal.user_id, limit)
-    ids = [instance_id for instance_id, _ in waiting]
+    if process_key is not None:
+        visible_process(tx, principal, process_key)
+    if after is not None:
+        check_task_visible(tx, principal, TaskId(after))
     directory = load_directory(tx)
+    found, total = tasks_awaiting(
+        tx,
+        principal.user_id,
+        limit + 1,  # the last one only tells that there are more
+        applicants=None if applicant is None else _people(directory, applicant),
+        process_key=process_key,
+        after=None if after is None else TaskId(after),
+    )
+    waiting = found[:limit]
+    ids = [instance_id for instance_id, _ in waiting]
     reminders = load_reminders_of(tx, ids)
     items = []
     for (instance_id, task_id), record in zip(waiting, load_instances(tx, ids), strict=True):
@@ -151,7 +180,9 @@ def list_pending_approvals(tx: Tx, principal: Principal, limit: int = 20) -> Don
                 task_id=task_id,
                 node_name=record.defn.nodes[task.node_id].name,
                 instance_id=instance_id,
+                process_key=record.version.process_key,
                 process_name=record.version.definition.name,
+                applicant_id=record.state.applicant,
                 applicant_name=directory.users[record.state.applicant].name,
                 form=dict(record.state.form),
                 transferred_to_you_by=_received_from(task, principal, directory),
@@ -159,18 +190,41 @@ def list_pending_approvals(tx: Tx, principal: Principal, limit: int = 20) -> Don
                 last_reminded_at=max(reminded, default=None),
             )
         )
-    view = PendingApprovals(items=items, total_waiting=total, note=_left_waiting(total, limit))
-    return Done(view)
+    note = None
+    if len(found) > limit:
+        note = _more_waiting(total, limit, after, last=items[-1].task_id)
+    elif total == 0 and (applicant is not None or process_key is not None):
+        note = (
+            "No waiting task fits these filters. Call this again without applicant and "
+            "process_key to see all that wait."
+        )
+    elif after is not None:
+        note = (
+            f"The list of {total} waiting tasks ends here. A task that began to wait or got a "
+            "reminder since your first call can be nearer its start."
+        )
+    return Done(PendingApprovals(items=items, total_waiting=total, note=note))
 
 
-def _left_waiting(total: int, limit: int) -> str | None:
-    if total <= limit:
-        return None
-    more = f"raise limit, which can be up to {MAX_PENDING}, or " if limit < MAX_PENDING else ""
+def _people(directory: Directory, text: str) -> list[UserId]:
+    """The user with this id, or else everyone whose name or id has the text in it."""
+    wanted = text.strip().casefold()
+    if wanted in directory.users:
+        return [UserId(wanted)]
+    return [
+        user.id
+        for user in directory.users.values()
+        if wanted in user.name.casefold() or wanted in user.id.casefold()
+    ]
+
+
+def _more_waiting(total: int, limit: int, after: str | None, last: str) -> str:
+    shown = f"the first {limit}" if after is None else f"{limit}"
     return (
-        f"Only the first {limit} of {total} waiting tasks are shown. To see the others, {more}call "
-        'search_requests with involvement "waiting_for_me", narrowed by text or process_key. '
-        "get_instance then has the task_id of a request that it finds."
+        f"Only {shown} of {total} waiting tasks are shown. "
+        f"{how_to_continue(last, limit, MAX_PENDING)} To look for one task, set applicant or "
+        'process_key, or call search_requests with involvement "waiting_for_me" and a text of its '
+        "form. get_instance then has the task_id of a request that it finds."
     )
 
 

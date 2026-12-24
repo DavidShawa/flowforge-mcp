@@ -24,6 +24,7 @@ from flowforge.usecases.done import Done
 from flowforge.usecases.guards import (
     check_choice,
     check_limit,
+    how_to_continue,
     viewer_of,
     visible_instance,
     visible_process,
@@ -77,6 +78,7 @@ def search_requests(
     process_key: str | None = None,
     involvement: Involvement | None = None,
     text: str | None = None,
+    after: str | None = None,
     limit: int = 20,
 ) -> Done[FoundRequests]:
     """Only finds what get_instance would show this person."""
@@ -85,6 +87,8 @@ def search_requests(
     check_limit(limit, MAX_FOUND)
     if process_key is not None:
         visible_process(tx, principal, process_key)
+    if after is not None:
+        visible_instance(tx, principal, after)
     matches, total = find_instances(
         tx,
         principal.user_id,
@@ -93,13 +97,15 @@ def search_requests(
         process_key=process_key,
         involvement=involvement,
         text=(text or "").strip(),
-        limit=limit,
+        limit=limit + 1,  # the last one only tells that there are more
+        after=None if after is None else InstanceId(after),
     )
+    shown = matches[:limit]
     directory = load_directory(tx)
     view = FoundRequests(
-        requests=[_found(one, directory) for one in load_instances(tx, matches)],
+        requests=[_found(one, directory) for one in load_instances(tx, shown)],
         total_matches=total,
-        note=_left_out(total, limit, MAX_FOUND),
+        note=_more_matches(total, limit, after, last=shown[-1]) if len(matches) > limit else None,
     )
     filters = {
         "status": status,
@@ -109,6 +115,14 @@ def search_requests(
     }
     asked = {name: value for name, value in filters.items() if value is not None}
     return Done(view, detail=AuditDetail(filters=asked, total_matches=total))
+
+
+def _more_matches(total: int, limit: int, after: str | None, last: str) -> str:
+    shown = f"the newest {limit}" if after is None else f"{limit}"
+    return (
+        f"Only {shown} of {total} matches are shown. {how_to_continue(last, limit, MAX_FOUND)} To "
+        "get fewer matches, narrow the filters."
+    )
 
 
 def _found(record: InstanceRecord, directory: Directory) -> FoundRequest:
@@ -162,7 +176,7 @@ def get_audit_log(
     view = AuditRows(
         rows=[audit_row(entry) for entry in entries],
         total_matches=total,
-        note=_left_out(total, limit, MAX_AUDIT_ROWS),
+        note=_left_out(total, limit),
     )
     filters = {"actor": actor, "tool": tool, "outcome": outcome}
     asked = {name: value for name, value in filters.items() if value is not None}
@@ -170,9 +184,10 @@ def get_audit_log(
     return Done(view, target_type, instance_id, AuditDetail(filters=asked))
 
 
-def _left_out(total: int, limit: int, most: int) -> str | None:
+def _left_out(total: int, limit: int) -> str | None:
     if total <= limit:
         return None
+    most = MAX_AUDIT_ROWS
     more = f", or raise limit, which can be up to {most}" if limit < most else ""
     return (
         f"Only the newest {limit} of {total} matches are shown. To see the others, narrow the "

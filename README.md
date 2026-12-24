@@ -227,12 +227,12 @@ Run requests.
 | Tool | What it does |
 | --- | --- |
 | `start_process_instance` | Starts a request. With an `idempotency_key`, a repeated call returns the first request and creates nothing |
-| `list_pending_approvals` | Lists the tasks that wait for the user, 20 by default and at most 50. Those with a reminder come first, then those of the oldest requests |
+| `list_pending_approvals` | Lists the tasks that wait for the user, 20 by default and at most 50. Those with a reminder come first, then those of the oldest requests. `applicant` and `process_key` narrow the list, and `after` continues it |
 | `approve_request` | Approves a task, after confirmation |
 | `reject_request` | Sends the request back to its applicant with a reason, after confirmation |
 | `resubmit_request` | Sends a returned request back to its approvers with a corrected form |
 | `get_instance` | Shows one request: form, tasks, transfers, reminders and who was notified |
-| `search_requests` | Finds requests by status, process, involvement or text |
+| `search_requests` | Finds requests by status, process, involvement or text, the newest first. `after` continues the list |
 | `transfer_task` | Hands a pending task to another user |
 | `remind_approvers` | Lets the applicant remind everyone who holds a pending task |
 | `get_audit_log` | Reads the calls on one request, or all calls for an admin |

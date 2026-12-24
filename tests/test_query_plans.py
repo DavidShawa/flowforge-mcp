@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from definitions import PURCHASE
 from office import Office
 from sqlalchemy import Engine, event
 
@@ -86,9 +87,13 @@ def log(user: str, **arguments: Any) -> Callable[[Office], object]:
 FORM = {"item": "Oscilloscope", "amount": 8000}
 CALLS: dict[str, Callable[[Office], object]] = {
     "pending": look("fiona", "list_pending_approvals"),
+    "pending, next": look("fiona", "list_pending_approvals", after="REQ-0001-T3"),
+    "pending, of an applicant": look("fiona", "list_pending_approvals", applicant="dana"),
+    "pending, of a process": look("fiona", "list_pending_approvals", process_key=PURCHASE),
     "instance": look("dana", "get_instance", instance_id="REQ-0001"),
     "instance, by a candidate": look("fiona", "get_instance", instance_id="REQ-0001"),
     "search": search("fiona", text="scope"),
+    "search, next": search("fiona", involvement="waiting_for_me", after="REQ-0001"),
     "search, own": search("dana", involvement="started_by_me"),
     "search, waiting": search("fiona", involvement="waiting_for_me"),
     "search, acted on": search("maya", involvement="acted_on_by_me"),
@@ -206,13 +211,15 @@ def test_few_earlier_decisions_are_looked_up_by_their_requests(busy: Office) -> 
     assert "SEARCH audit_log USING INDEX audit_log_by_target (target_id=?)" in steps
 
 
-def test_the_pending_list_starts_with_what_is_pending(busy: Office) -> None:
-    """And not with every task that the person ever had."""
-    seen = plans(busy.store, lambda: CALLS["pending"](busy))
+@pytest.mark.parametrize("name", [name for name in CALLS if name.startswith("pending")])
+def test_the_pending_list_starts_with_what_is_pending(busy: Office, name: str) -> None:
+    """And not with every task that the person ever had, or every request of an applicant."""
+    seen = plans(busy.store, lambda: CALLS[name](busy))
     [steps] = [steps for sql, steps in seen if "FROM waiting" in sql]
     assert "SEARCH tasks USING INDEX tasks_pending (status=?)" in steps
     [candidates] = [step for step in steps if step.startswith("SEARCH task_candidates USING")]
     assert candidates.endswith("(task_id=? AND user_id=?)")
+    assert not any("instances_by_applicant" in step for step in steps)
 
 
 def test_only_a_text_search_by_an_admin_reads_the_text_of_every_request(busy: Office) -> None:

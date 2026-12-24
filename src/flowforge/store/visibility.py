@@ -1,12 +1,12 @@
 """Who may see which request, and every query that depends on it."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, Select, exists, func, or_, select, true
+from sqlalchemy import CTE, ColumnElement, Select, Subquery, exists, func, or_, select, true, tuple_
 
 from flowforge.audit_detail import read_detail
 from flowforge.core.directory import UserId
@@ -123,10 +123,12 @@ def find_instances(
     involvement: Involvement | None,
     text: str,
     limit: int,
+    after: InstanceId | None = None,
 ) -> tuple[list[InstanceId], int]:
     """Requests that the viewer may see, newest first, and how many match in total.
 
-    The text can be in the id or in a value of the form. An empty one matches every request.
+    The text can be in the id or in a value of the form. An empty one matches every request. With
+    `after`, only those that come after this one in the list.
     """
     query = select(instances.c.id).where(_visible_to(viewer))
     if status is not None:
@@ -141,19 +143,38 @@ def find_instances(
         query = query.join(instance_texts).where(has_text(text))
     # Without the hint, SQLite runs the whole query twice, once for the rows and once to count them.
     matches = query.cte("matches").prefix_with("MATERIALIZED")
-    total = select(func.count()).select_from(matches).scalar_subquery()
-    newest = select(matches.c.id, total.label("total")).order_by(*newest_first(matches.c.id))
+    older: ColumnElement[bool] = true()
+    if after is not None:
+        older = tuple_(func.length(matches.c.id), matches.c.id) < tuple_(len(after), after)
+    total = _count(matches)
+    newest = (
+        select(matches.c.id, total.c.total)
+        .select_from(total.outerjoin(matches, older))
+        .order_by(*newest_first(matches.c.id))
+    )
     rows = tx.execute(newest.limit(limit)).all()
-    return [row.id for row in rows], rows[0].total if rows else 0
+    return [row.id for row in rows if row.id is not None], rows[0].total
+
+
+def _count(rows: CTE) -> Subquery:
+    """One row, to join the page of a list to. So the total is there when the page is empty."""
+    return select(func.count().label("total")).select_from(rows).subquery()
 
 
 def tasks_awaiting(
-    tx: Tx, user_id: UserId, limit: int
+    tx: Tx,
+    user_id: UserId,
+    limit: int,
+    *,
+    applicants: Collection[UserId] | None = None,
+    process_key: str | None = None,
+    after: TaskId | None = None,
 ) -> tuple[list[tuple[InstanceId, TaskId]], int]:
     """Pending tasks that list the user as a candidate, and how many there are in total.
 
     Those with a reminder come first, then those of the oldest requests. The age is that of the
-    request, because only the audit log knows since when a task waits.
+    request, because only the audit log knows since when a task waits. With `after`, only those that
+    come after this task, which has to exist but does not have to wait any more.
     """
     of_it = reminders.c.instance_id == tasks.c.instance_id
     reminded = (
@@ -161,24 +182,34 @@ def tasks_awaiting(
         .select_from(reminders.join(reminder_recipients))
         .where(of_it, reminder_recipients.c.task_id == tasks.c.id)
     )
-    waiting = (
-        _waiting_for(
-            user_id,
-            tasks.c.id,
-            tasks.c.instance_id,
-            tasks.c.position,
-            reminded.label("reminded"),
-        )
-        .cte("waiting")
-        .prefix_with("MATERIALIZED")  # as in find_instances()
+    request = tasks.c.instance_id
+    place = [
+        (~reminded).label("not_reminded"),
+        func.length(request).label("digits"),
+        request,
+        tasks.c.position,
+    ]
+    query = _waiting_for(user_id, tasks.c.id, *place)
+    if applicants is not None or process_key is not None:
+        query = query.join(instances, instances.c.id == request)
+    if applicants is not None:
+        query = query.where(unindexed(instances.c.applicant_id).in_(applicants))
+    if process_key is not None:
+        query = query.join(process_versions).where(process_versions.c.process_key == process_key)
+    waiting = query.cte("waiting").prefix_with("MATERIALIZED")  # as in find_instances()
+    order = [waiting.c[column.name] for column in place]
+    later: ColumnElement[bool] = true()
+    if after is not None:
+        reached = tx.execute(select(*place).where(tasks.c.id == after)).one()
+        later = tuple_(*order) > tuple_(*reached)
+    total = _count(waiting)
+    page = (
+        select(waiting.c.instance_id, waiting.c.id, total.c.total)
+        .select_from(total.outerjoin(waiting, later))
+        .order_by(*order)
     )
-    total = select(func.count()).select_from(waiting).scalar_subquery()
-    request = waiting.c.instance_id
-    first = select(request, waiting.c.id, total.label("total")).order_by(
-        waiting.c.reminded.desc(), func.length(request), request, waiting.c.position
-    )
-    rows = tx.execute(first.limit(limit)).all()
-    return [(row.instance_id, row.id) for row in rows], rows[0].total if rows else 0
+    rows = tx.execute(page.limit(limit)).all()
+    return [(row.instance_id, row.id) for row in rows if row.id is not None], rows[0].total
 
 
 def _decided_on(tx: Tx, process_key: str, node_id: str, limit: int) -> Sequence[InstanceId]:

@@ -1,5 +1,6 @@
 """Finding requests and reading the audit log."""
 
+import re
 from typing import Any
 
 import pytest
@@ -215,6 +216,126 @@ def test_a_task_that_the_pending_list_left_out_is_reached_as_its_note_says(
     assert (task["status"], task["candidates"]) == ("pending", ["maya"])
     swamped.ok("maya", "approve_request", task_id=task["task_id"])
     assert swamped.ok("maya", "list_pending_approvals")["total_waiting"] == 51
+
+
+# As the tools say it. The tests below do nothing that is not in a note.
+NEXT_PAGE = re.compile(r'call this again with the same arguments and after "([^"]+)"')
+
+
+def follow(office: Office, user: str, tool: str, **arguments: Any) -> list[dict[str, Any]]:
+    """The answers that an agent gets when it does what each note says."""
+    views = [office.ok(user, tool, **arguments)]
+    while match := NEXT_PAGE.search(views[-1]["note"] or ""):
+        assert len(views) < 20, "the notes lead in a circle"
+        views.append(office.ok(user, tool, **arguments | {"after": match[1]}))
+    return views
+
+
+@pytest.fixture
+def flooded(office: Office) -> Office:
+    """105 requests with the same process and text wait for maya. Two have a reminder. REQ-0053 is
+    by evan, and REQ-0054 came from marcus."""
+    for number in range(1, 106):
+        office.buy(100, user={53: "evan", 54: "olivia"}.get(number, "dana"))
+    office.transfer("marcus", "maya", "REQ-0054", comment="Please decide")
+    for instance_id in ("REQ-0090", "REQ-0070"):
+        office.ok("dana", "remind_approvers", instance_id=instance_id)
+    return office
+
+
+@pytest.mark.parametrize("arguments", [{}, {"limit": 50}])
+def test_the_notes_of_the_pending_list_lead_to_every_waiting_task(
+    flooded: Office, arguments: dict[str, Any]
+) -> None:
+    views = follow(flooded, "maya", "list_pending_approvals", **arguments)
+    seen = [number for view in views for number in numbers(view)]
+    assert seen == [70, 90, *(n for n in range(1, 106) if n not in (70, 90))]
+    assert {view["total_waiting"] for view in views} == {105}
+    assert "ends here" in views[-1]["note"]
+    [handed] = [i for view in views for i in view["items"] if i["transferred_to_you_by"]]
+    assert handed["instance_id"] == "REQ-0054"
+    assert flooded.ok("maya", "approve_request", task_id=handed["task_id"])
+
+
+def test_a_search_for_waiting_requests_can_be_continued_to_the_oldest(flooded: Office) -> None:
+    filters = {"involvement": "waiting_for_me", "text": "oscilloscope", "limit": 50}
+    views = follow(flooded, "maya", "search_requests", **filters)
+    ids = [hit["instance_id"] for view in views for hit in view["requests"]]
+    assert ids == [f"REQ-{number:04}" for number in range(105, 0, -1)]
+    assert {view["total_matches"] for view in views} == {105}
+
+
+def test_a_waiting_task_is_found_by_what_the_list_shows_about_it(flooded: Office) -> None:
+    form = {"equipment": "laptop", "estimated_cost": 1800}
+    flooded.publish(load_example("equipment_request"))
+    flooded.ok("dana", "start_process_instance", process_key="equipment_request", form=form)
+    flooded.transfer("ines", "maya", "REQ-0106")
+
+    def waiting(**filters: Any) -> list[int]:
+        view = flooded.ok("maya", "list_pending_approvals", **filters)
+        assert view["total_waiting"] == len(view["items"]) and view["note"] is None
+        return numbers(view)
+
+    [item] = flooded.ok("maya", "list_pending_approvals", applicant="evan")["items"]
+    assert (item["applicant_id"], item["process_key"]) == ("evan", PURCHASE)
+    for applicant in (item["applicant_name"], item["applicant_id"], "EVAN"):
+        assert waiting(applicant=applicant) == [53]
+    assert waiting(process_key="equipment_request") == [106]
+    assert waiting(process_key="equipment_request", applicant="Dana Lee") == [106]
+
+
+def test_filters_and_pages_of_the_pending_list_work_together(flooded: Office) -> None:
+    views = follow(flooded, "maya", "list_pending_approvals", applicant="dana", limit=50)
+    seen = [number for view in views for number in numbers(view)]
+    assert seen == [70, 90, *(n for n in range(1, 106) if n not in (53, 54, 70, 90))]
+    assert {view["total_waiting"] for view in views} == {103}
+
+
+@pytest.mark.parametrize("filters", [{"applicant": "nobody"}, {"applicant": "ivan"}])
+def test_filters_that_leave_nothing_do_not_look_like_an_empty_list(
+    office: Office, filters: dict[str, str]
+) -> None:
+    office.buy(100)
+    view = office.ok("maya", "list_pending_approvals", **filters)
+    assert (view["items"], view["total_waiting"]) == ([], 0)
+    assert "without applicant and process_key" in view["note"]
+
+
+def test_the_pending_list_continues_after_a_task_that_is_no_longer_waiting(
+    office: Office,
+) -> None:
+    for _ in range(5):
+        office.buy(100)
+    first = office.ok("maya", "list_pending_approvals", limit=2)
+    last = first["items"][-1]["task_id"]
+    office.approve("maya", "REQ-0001")
+    office.transfer("maya", "marcus", "REQ-0002")
+    view = office.ok("maya", "list_pending_approvals", limit=2, after=last)
+    assert (numbers(view), view["total_waiting"]) == ([3, 4], 3)
+    view = office.ok("maya", "list_pending_approvals", after=office.task("maya", "REQ-0005"))
+    assert (view["items"], view["total_waiting"]) == ([], 3)
+    assert "ends here" in view["note"]
+
+
+def test_a_task_that_moves_while_someone_reads_on_is_where_the_last_note_says(
+    office: Office,
+) -> None:
+    for _ in range(4):
+        office.buy(100)
+    [first] = office.ok("maya", "list_pending_approvals", limit=1)["items"]
+    office.ok("dana", "remind_approvers", instance_id="REQ-0003")
+    rest = office.ok("maya", "list_pending_approvals", after=first["task_id"])
+    assert numbers(rest) == [2, 4]
+    assert "got a reminder since your first call can be nearer its start" in rest["note"]
+    assert numbers(office.ok("maya", "list_pending_approvals")) == [3, 1, 2, 4]
+
+
+def test_a_place_to_continue_from_has_to_be_visible(busy: Office) -> None:
+    [task] = [task["task_id"] for task in busy.show("olivia", "REQ-0004")["tasks"]]
+    hidden = busy.refused("maya", "list_pending_approvals", "NOT_FOUND", after=task)
+    missing = busy.refused("maya", "list_pending_approvals", "NOT_FOUND", after="REQ-0099-T1")
+    assert hidden["message"].replace(task, "REQ-0099-T1") == missing["message"]
+    busy.refused("maya", "search_requests", "NOT_FOUND", after="REQ-0004")
 
 
 def test_the_pending_list_has_no_note_when_everything_fits(office: Office) -> None:

@@ -288,18 +288,37 @@ def simulate_request(
 
 def list_pending_approvals(
     ctx: Ctx,
+    applicant: Annotated[
+        str | None,
+        Field(
+            description="Only requests by this person. Their id or a part of their name, for "
+            "example dana or Dana Lee."
+        ),
+    ] = None,
+    process_key: Annotated[
+        str | None, Field(description="Only requests on the process with this key.")
+    ] = None,
+    after: Annotated[
+        str | None,
+        Field(
+            description="Leave this out to start at the top. To continue, send the task_id of the "
+            "last item that you got, and keep the other arguments the same."
+        ),
+    ] = None,
     limit: Annotated[
         int, _up_to(MAX_PENDING), Field(description=f"How many to return, 1 to {MAX_PENDING}.")
     ] = 20,
 ) -> ToolResult[PendingApprovals]:
     """List the requests that wait for an approval by the user you act for. It changes nothing.
 
-    Use it to find a task_id, or to answer "what do I have to approve?". An empty list means that
-    nothing waits for this user.
+    Use it to find a task_id, or to answer "what do I have to approve?". An empty list without a
+    note means that nothing waits for this user.
 
     Tasks that the applicant sent a reminder about come first, then those of the oldest requests.
-    data.total_waiting is the number of all waiting tasks. When data.note is set, the list leaves
-    some of them out, and the note says how to reach those.
+    Set applicant or process_key to find one of many, for example the request by Dana Lee. Both are
+    optional. data.total_waiting is the number of all waiting tasks that fit them. One answer has at
+    most 50. When there are more, data.note says how to get the next ones, until it says that the
+    list ends.
 
     When transferred_to_you_by is set, that person handed the task to this user, with their comment.
     times_reminded and last_reminded_at show whether the applicant is waiting for an answer.
@@ -309,7 +328,14 @@ def list_pending_approvals(
     If they want help with the wording of a comment, call get_comment_context. get_instance has the
     full history.
     """
-    return run(ctx, usecases.list_pending_approvals, limit=limit)
+    return run(
+        ctx,
+        usecases.list_pending_approvals,
+        applicant=applicant,
+        process_key=process_key,
+        after=after,
+        limit=limit,
+    )
 
 
 def approve_request(
@@ -495,7 +521,15 @@ def search_requests(
         str | None,
         Field(
             description="Part of the request id or of any form value, for example oscilloscope. "
-            "Upper and lower case are the same."
+            "Upper and lower case are the same. The names of its "
+            "applicant and approvers are not searched."
+        ),
+    ] = None,
+    after: Annotated[
+        str | None,
+        Field(
+            description="Leave this out to start with the newest. To continue, send the "
+            "instance_id of the last request that you got, and keep the other arguments the same."
         ),
     ] = None,
     limit: Annotated[
@@ -510,7 +544,10 @@ def search_requests(
     and for an admin every request.
 
     waits_at names the steps that wait for an approval, and waits_for the people who can act now.
-    When data.note is set, there were more matches than the limit.
+    When data.note is set, there are more matches, and the note says how to get the next ones.
+
+    To find a request that waits for this user by the name of its applicant, call
+    list_pending_approvals with applicant instead.
 
     Next: call get_instance with an instance_id for the details. To decide on a request, take the
     task_id of its pending task from there. An empty list means that this user can see no such
@@ -523,6 +560,7 @@ def search_requests(
         process_key=process_key,
         involvement=involvement,
         text=text,
+        after=after,
         limit=limit,
     )
 
