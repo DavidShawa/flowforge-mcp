@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -86,6 +87,10 @@ def answer(
     return cast(ToolResult[Any], function(ctx, **arguments))
 
 
+# The tool that a thread of Direct runs, for whoever measures its transactions.
+running_tool: ContextVar[str] = ContextVar("running_tool")
+
+
 class Direct:
     """Threads in one process that share one Store, as the tools do in serve-http."""
 
@@ -95,6 +100,7 @@ class Direct:
         self._store, self._threads, self._agrees = store, threads, agrees
 
     async def __call__(self, tool: str, /, **arguments: Any) -> Reply:
+        running_tool.set(tool)  # the thread gets a copy of this context
         call = partial(
             answer, self._store, self._principal, None, tool, arguments, agrees=self._agrees
         )

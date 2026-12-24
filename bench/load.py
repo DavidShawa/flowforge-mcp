@@ -230,6 +230,7 @@ class MixedRun:
     run: Run
     generator_cpu: float  # share of one core. Near 1 it is this tool that is measured
     server_cpu: float | None
+    unaudited: int  # calls that left no audit row
 
 
 async def mixed(
@@ -244,6 +245,7 @@ async def mixed(
     async with callers(dataset, server, [seat.user for seat in team]) as clients:
         for _ in range(runs):
             samples: list[Sample] = []
+            unaudited = logged(dataset)["calls_without_an_audit_row"]
             own, theirs = time.process_time(), server.cpu_seconds() if server else 0.0
             began = time.perf_counter()
 
@@ -261,6 +263,7 @@ async def mixed(
                     Run(samples, elapsed),
                     round((time.process_time() - own) / elapsed, 2),
                     round((server.cpu_seconds() - theirs) / elapsed, 2) if server else None,
+                    logged(dataset)["calls_without_an_audit_row"] - unaudited,
                 )
             )
     return result
@@ -309,6 +312,7 @@ def mixed_report(
         "operations": by_operation(only),
         "generator_cpu_of_each_run": [one.generator_cpu for one in done],
         "server_cpu_of_each_run": [one.server_cpu for one in done] if server else None,
+        "calls_without_an_audit_row_of_each_run": [one.unaudited for one in done],
         "approvals_missed": sum(seat.approvals_missed for seat in team),
         "logged": logged(dataset),
     }

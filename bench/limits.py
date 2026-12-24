@@ -1,6 +1,6 @@
 """What bounds the numbers: python -m bench.limits
 
-Every look-up runs once more under a profiler, and the mixed load runs once more with a clock on the
+Every look-up runs once more under a profiler, and the mixed load runs again with a clock on the
 write lock. Both slow the work down, so none of this is a result. It explains the results.
 """
 
@@ -9,11 +9,13 @@ import cProfile
 import json
 import pstats
 import sqlite3
+import statistics
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -21,10 +23,11 @@ from typing import Any
 import anyio
 from sqlalchemy import Engine, event
 
-from bench.callers import answer
+from bench.callers import answer, running_tool
 from bench.dataset import Dataset, deleted_afterwards, existing_dataset, refusals_as_exit
-from bench.load import CLIENTS, READS, Lookup, lookups, mixed, seats, serving_for
+from bench.load import CLIENTS, MIXED_RUNS, READS, Lookup, lookups, mixed, seats, serving_for
 from bench.seed import add_seed_options, make_from
+from bench.stats import Run, by_code, milliseconds, spread
 from flowforge.store import Store, Tx, load_directory
 
 FUNCTIONS = 6
@@ -90,27 +93,35 @@ def plan(database: Path, statement: Statement) -> list[str]:
         return [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {statement[0]}", statement[1])]
 
 
+@dataclass(frozen=True)
+class Hold:
+    """One transaction that asked for the write lock."""
+
+    holder: str  # the tool, and whether it was its preview
+    waited: float
+    held: float | None  # None when it never got the lock
+
+
 class ClockedStore(Store):
     """Notes how long each transaction waited for the write lock and how long it then held it."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(path)
-        self.waited: list[float] = []
-        self.held: list[float] = []
+        self.holds: list[Hold] = []
         self._guard = threading.Lock()
 
     @contextmanager
     def write(self) -> Iterator[Tx]:
-        with self._clocked(super().write) as tx:
+        with self._clocked("write", super().write) as tx:
             yield tx
 
     @contextmanager
     def preview(self) -> Iterator[Tx]:
-        with self._clocked(super().preview) as tx:
+        with self._clocked("preview", super().preview) as tx:
             yield tx
 
     @contextmanager
-    def _clocked(self, transaction: Any) -> Iterator[Tx]:
+    def _clocked(self, kind: str, transaction: Any) -> Iterator[Tx]:
         asked = time.perf_counter()
         got = None
         try:
@@ -120,9 +131,13 @@ class ClockedStore(Store):
         finally:
             ended = time.perf_counter()
             with self._guard:
-                self.waited.append((got or ended) - asked)
-                if got:
-                    self.held.append(ended - got)
+                self.holds.append(
+                    Hold(
+                        f"{running_tool.get()}, {kind}",
+                        (got or ended) - asked,
+                        ended - got if got else None,
+                    )
+                )
 
 
 class ClockedDataset(Dataset):
@@ -135,20 +150,48 @@ def _clocked_store(database: Path) -> ClockedStore:
     return ClockedStore(database)
 
 
-def lock_report(dataset: Dataset, seed: int, clients: int, reads: float, seconds: float) -> Any:
+def lock_report(
+    dataset: Dataset, seed: int, clients: int, reads: float, seconds: float, runs: int
+) -> Any:
     clocked = ClockedDataset(dataset.directory)
     store = clocked.store()
     team = seats(dataset.store(), clients, seed)
+    each = []
     with serving_for(dataset, "direct", []):
-        [done] = anyio.run(mixed, clocked, None, team, reads, seconds, 1)
-    elapsed = done.run.seconds
+        for _ in range(runs):
+            store.holds.clear()
+            [done] = anyio.run(mixed, clocked, None, team, reads, seconds, 1)
+            each.append(_lock_use(store.holds, done.run))
     return {
-        "seconds": round(elapsed, 1),
-        "write_lock_held_share_of_the_time": round(sum(store.held) / elapsed, 2),
-        "share_of_all_caller_time_spent_waiting_for_it": round(
-            sum(store.waited) / sum(sample.seconds for sample in done.run.samples), 2
+        "write_lock_held_share_of_the_time": spread(
+            [one["write_lock_held_share_of_the_time"] for one in each]
         ),
-        "longest_hold_ms": round(max(store.held) * 1000, 1),
+        "runs": each,
+    }
+
+
+def _lock_use(holds: Sequence[Hold], run: Run) -> dict[str, Any]:
+    held: defaultdict[str, list[float]] = defaultdict(list)
+    for hold in holds:
+        if hold.held is not None:
+            held[hold.holder].append(hold.held)
+    return {
+        "seconds": round(run.seconds, 1),
+        "by_code": by_code(run.samples),
+        "write_lock_held_share_of_the_time": round(sum(map(sum, held.values())) / run.seconds, 4),
+        "share_of_all_caller_time_spent_waiting_for_it": round(
+            sum(hold.waited for hold in holds) / sum(sample.seconds for sample in run.samples), 4
+        ),
+        "longest_wait_ms": milliseconds(max(hold.waited for hold in holds)),
+        "holders": {
+            name: {
+                "times": len(times),
+                "share_of_the_time": round(sum(times) / run.seconds, 4),
+                "median_ms": milliseconds(statistics.median(times)),
+                "longest_ms": milliseconds(max(times)),
+            }
+            for name, times in sorted(held.items(), key=lambda item: -sum(item[1]))
+        },
     }
 
 
@@ -159,7 +202,7 @@ def limits_report(dataset: Dataset, seed: int, seconds: float) -> Any:
             lookup.name: profiled(store, dataset.database, lookup)
             for lookup in lookups(store, seed)
         },
-        "mixed_direct": lock_report(dataset, seed, CLIENTS, READS, seconds),
+        "mixed_direct": lock_report(dataset, seed, CLIENTS, READS, seconds, MIXED_RUNS),
     }
 
 

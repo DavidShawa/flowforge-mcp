@@ -66,6 +66,7 @@ def summary(runs: Sequence[Run]) -> dict[str, Any]:
             milliseconds(percentile([s.seconds for s in run.samples], 0.99)) for run in runs
         ],
         "by_code": by_code(samples),
+        "by_code_of_each_run": [by_code(run.samples) for run in runs],
         "median_answer_bytes": round(statistics.median(s.answer_bytes for s in samples)),
     }
     sizes = [s.result_bytes for s in samples if s.result_bytes is not None]
