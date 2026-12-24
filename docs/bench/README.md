@@ -207,3 +207,88 @@ These still read a whole table, and no index would change that:
 - An admin's search over all requests, because Python compares the text.
 - The log filtered by `ok`, which matches 99% of the rows (54 ms), or by a tool alone (58 ms). The number of all rows is counted from an index, in 2 ms.
 - `get_comment_context` reads the log from its end until it has enough earlier decisions. For an approver that takes 7 to 26 ms, which was 22 to 47 ms. **When a step has no earlier decision, it reads the whole log:** 0.5 to 1.4 s for an approver and 2.8 s for an admin, as before. It would need a table of decisions.
+
+# After unit 1.4: lists and searches do no work per row in Python
+
+[after-1.4.json](after-1.4.json) was measured on commit `7e7a7b7` with the same command, on the same machine, five runs each. "Before" is [after-1.3.json](after-1.3.json), from about 45 minutes earlier. Ranges are those of the runs.
+
+| One client, median (range of the runs) | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| `list_pending_approvals`, finance approver | 415 ms (399 to 436) | 62 ms (47 to 64) | 485 ms (482 to 505) | 127 ms (127 to 144) |
+| `list_pending_approvals`, department manager | 53 ms (52 to 58) | 9.3 ms (9.2 to 9.5) | 65 ms (65 to 66) | 21 ms (20 to 21) |
+| `search_requests` with text, admin | 184 ms (179 to 195) | 8.4 ms (8.3 to 8.5) | 188 ms (186 to 190) | 10 ms (10 to 10) |
+| `search_requests` with text, applicant | 3.5 ms (3.3 to 3.6) | 1.1 ms (1.1 to 1.1) | 6.4 ms (6.4 to 6.5) | 2.3 ms (2.3 to 2.3) |
+| `get_audit_log` of one request | 2.9 ms (2.8 to 3.0) | 1.1 ms (1.0 to 1.1) | 6.4 ms (6.2 to 6.5) | 3.0 ms (2.9 to 3.2) |
+| `get_instance` | 2.5 ms (2.5 to 2.8) | 0.8 ms (0.8 to 0.8) | 5.3 ms (5.3 to 5.4) | 2.0 ms (2.0 to 2.1) |
+
+| 16 clients, 80% reads | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| Successful calls per second | 16.4 (13.9 to 18.2) | 338 (304 to 345) | 11.7 (10.8 to 12.5) | 128 (120 to 136) |
+| `BUSY` | 0 of 1,707 | 0 of 33,345 | 2 of 1,271 | 0 of 12,897 |
+| Calls without an audit row | 0 | 0 | 0 | 0 |
+| p99 of `list_pending_approvals` | 6.2 s | 0.71 s | 7.4 s | 0.69 s |
+| p99 of `search_requests` | 9.2 s | 0.53 s | 12.3 s | 0.31 s |
+| `start_process_instance`: median, p99 | 251 ms, 2.1 s | 7 ms, 0.18 s | 772 ms, 3.7 s | 81 ms, 0.38 s |
+| `approve_request`: median, p99 | 442 ms, 3.5 s | 11 ms, 0.22 s | 2,779 ms, 6.8 s | 221 ms, 0.65 s |
+| Write lock held, share of the time | 76% (72% to 85%) | 61% (59% to 62%) | not measured | not measured |
+
+The direct clients were so fast that some approvers ran out of tasks. 402 of the 33,345 calls were look-ups that should have been approvals.
+
+| Races, seconds (range) | Before, direct | After, direct | Before, HTTP | After, HTTP |
+| --- | --- | --- | --- | --- |
+| 100 approvals of one any-of task | 1.01 to 1.52 | 0.27 to 0.60 | 1.96 to 2.11 | 0.36 to 0.53 |
+| 50 starts with one `idempotency_key` | 0.59 to 0.90 | 0.19 to 0.51 | 0.76 to 1.06 | 0.24 to 0.38 |
+| 16 publishes of one draft | 0.15 to 0.37 | 0.15 to 0.24 | 0.48 to 0.58 | 0.08 to 0.14 |
+
+Every race still had exactly one winner, in the answers and in the database.
+
+## What changed
+
+- **Requests are loaded together.** The pending list, the hits of a search and the live page take the same number of statements for one request as for thousands. For the longest list that is 13 instead of 9,841, both counted on a new dataset. The live page takes 28 instead of 820, and 8 ms instead of 48 ms.
+- **The text of a search is compared in SQL.** The table `instance_texts` has the folded id and values of each request.
+- **The directory is decoded only when its rows changed.** This was 1.6 ms of every call, with 1,010 people. The rows are still read each time, in 0.1 ms, and they are the key of the cache. So it cannot be out of date after a reset. A definition takes 0.013 ms to decode and has no cache.
+- **A save writes only the tasks that changed.** With several tasks, an approval took 2.9 ms instead of 3.4 ms. With one task there was no gain.
+- **The tasks of a list arrive as one value.** Python lets go of its global lock for every row that it fetches, and a list had 24,000 rows. Beside 12 busy threads the longest list took 0.5 to 0.9 s, and now 0.13 to 0.17 s.
+
+The last change is also a trade. Two runs of 10 seconds each of the code before and after it, taking turns, over HTTP:
+
+| 16 clients over HTTP | Before the last change | After it |
+| --- | --- | --- |
+| Calls per second | 215 and 219 | 134 and 136 |
+| Lists above 100 kB: number, median | 27 and 26, 2.1 and 2.3 s | 91 and 86, 0.29 and 0.31 s |
+| All other calls: median, p99 | 23 and 22 ms, 0.38 and 0.38 s | 94 and 94 ms, 0.34 and 0.41 s |
+
+The approvers with long lists used to wait while the others worked. Now they get their turn, and the other calls wait for them. A limit on the length of the list would help both.
+
+## What it cost
+
+| | Before | After |
+| --- | --- | --- |
+| Dataset on disk | 496 MB | 505 MB |
+| Seed time, one run each | 90 s | 84 s |
+| Start on a file that has everything | 4 ms at first, then 1 ms | 16 ms |
+| Audit row of a look-up, alone | 0.12 and 0.15 ms | 0.14 and 0.14 ms |
+| `start_process_instance`, alone | 2.5 ms (2.5 to 2.5) | 1.0 ms (1.0 to 1.0) |
+| `approve_request` with its preview, department manager, alone | 6.8 ms (6.8 to 6.8) | 2.3 ms (2.3 to 2.4) |
+| `approve_request` with its preview, finance approver, alone | 7.8 ms (7.6 to 7.8) | 2.3 ms (2.3 to 2.4) |
+| `reject_request` with its preview, finance approver, alone | 7.6 ms (7.5 to 7.6) | 2.1 ms (2.1 to 2.2) |
+| `resubmit_request`, alone | 3.2 ms (3.2 to 3.2) | 1.3 ms (1.3 to 1.3) |
+
+The last five rows are medians of four runs of the old and the new code, taking turns on copies of one dataset. The audit row has two runs of each. No write got slower, alone or under load.
+
+A file from after 1.3 gets the texts of its 100,000 requests at the next start, in 0.4 s. Five processes that started on it at once took 0.45 to 0.85 s. On a file without the indexes of 1.3 they took 2.0 to 2.3 s. None reached the limit of 5 s, and every request had its text once.
+
+**Restart every server process after the upgrade.** One that still runs the old code does not write texts. The next start adds a text that is missing, but it does not notice one that is outdated because the old code resubmitted the request.
+
+The old and the new code gave the same answers to 1,112 look-ups on this dataset: 928 searches, with every combination of status, involvement and two of the processes, 33 pending lists, 150 requests and the live page. The same 450 writes left the same rows in every table except the log and the new one.
+
+## What limits it now
+
+- **Many clients: still one Python process.** Its threads used 2.6 to 2.8 cores in the direct mode, SQLite included, and the server 1.5 to 1.7 over HTTP. The long lists take much of that. Alone, one takes 62 ms, and 65 ms more to be sent as 0.9 MB over HTTP.
+- **The pending lists:** 39% is inside SQLite for the longest one. 34% decodes the JSON of its tasks and forms. The rest builds the answer.
+- **`search_requests` as an admin:** 81% is inside SQLite, which reads all texts. An index cannot find a text that starts anywhere in a value.
+- **`search_requests` with text by a finance approver:** 85 ms instead of 187 ms. The time is inside SQLite, which looks up each of the 63,000 requests that this person can see.
+- **`get_instance`, `get_audit_log` and the search of an applicant:** 9% to 19% is inside SQLite. The rest is Python, spread over many functions.
+- **Writes under load:** the longest wait for the write lock was 1.5 to 2.3 s, while nobody held it for longer than 0.1 s. Waiting callers retry and do not queue, as before.
+
+Not changed, and older than this unit: the store has at most 15 connections. In a test with 16 threads that never paused, one call got none for 30 seconds and ended with `INTERNAL_ERROR`. In the mixed load, 32 connections gave the same throughput as 15.
