@@ -319,7 +319,7 @@ def no_task(task_id: str) -> DomainError:
     message = f"No task with id '{task_id}'. "
     if REQUEST_ID.fullmatch(task_id):
         message += "That is the form of a request id. "
-    message += "list_pending_approvals has the task ids."
+    message += "list_pending_approvals and get_instance have the task ids."
     return DomainError(ErrorCode.NOT_FOUND, message)
 
 

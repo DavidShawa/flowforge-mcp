@@ -209,7 +209,7 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 | 工具 | 作用 | 阶段 |
 | --- | --- | --- |
 | `start_process_instance` | 发起一笔单据，可以带幂等键 | 一，幂等键是二 |
-| `list_pending_approvals` | 查当前用户的待办 | 一 |
+| `list_pending_approvals` | 查当前用户的待办。被催过的在前，其余按单据从旧到新，默认 20 条，最多 50 条，并说明一共有多少条 | 一，条数上限是后来加的 |
 | `approve_request` | 批准，需要人工确认 | 一 |
 | `get_instance` | 查看单据详情、当前所在节点、还在等谁、为什么被退回 | 一 |
 | `reject_request` | 驳回，必须写意见，需要人工确认 | 二，已实现 |

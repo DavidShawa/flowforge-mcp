@@ -5,11 +5,11 @@ from datetime import datetime
 from itertools import islice
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, or_, select, true
+from sqlalchemy import ColumnElement, exists, func, or_, select, true
 
 from flowforge.audit_detail import read_detail
 from flowforge.core.directory import UserId
-from flowforge.core.state import InstanceId, TaskApproved, TaskRejected
+from flowforge.core.state import InstanceId, TaskApproved, TaskId, TaskRejected
 from flowforge.store.database import Tx
 from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
@@ -18,6 +18,8 @@ from flowforge.store.schema import (
     instances,
     is_open,
     process_versions,
+    reminder_recipients,
+    reminders,
     task_candidates,
     task_handovers,
     tasks,
@@ -124,15 +126,34 @@ def find_instances(
     return [row.id for row in rows], rows[0].total if rows else 0
 
 
-def instances_awaiting(tx: Tx, user_id: UserId) -> list[InstanceId]:
-    """Instances with a pending task that lists the user as a candidate, oldest first."""
-    return list(
-        tx.scalars(
-            select(instances.c.id)
-            .where(_awaits(user_id))
-            .order_by(func.length(instances.c.id), instances.c.id)
-        )
+def tasks_awaiting(
+    tx: Tx, user_id: UserId, limit: int
+) -> tuple[list[tuple[InstanceId, TaskId]], int]:
+    """Pending tasks that list the user as a candidate, and how many there are in total.
+
+    Those with a reminder come first, then those of the oldest requests. The age is that of the
+    request, because only the audit log knows since when a task waits.
+    """
+    of_it = reminders.c.instance_id == tasks.c.instance_id
+    reminded = (
+        exists()
+        .select_from(reminders.join(reminder_recipients))
+        .where(of_it, reminder_recipients.c.task_id == tasks.c.id)
     )
+    waiting = (
+        select(tasks.c.id, tasks.c.instance_id, tasks.c.position, reminded.label("reminded"))
+        .join(task_candidates)
+        .where(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
+        .cte("waiting")
+        .prefix_with("MATERIALIZED")  # as in find_instances()
+    )
+    total = select(func.count()).select_from(waiting).scalar_subquery()
+    request = waiting.c.instance_id
+    first = select(request, waiting.c.id, total.label("total")).order_by(
+        waiting.c.reminded.desc(), func.length(request), request, waiting.c.position
+    )
+    rows = tx.execute(first.limit(limit)).all()
+    return [(row.instance_id, row.id) for row in rows], rows[0].total if rows else 0
 
 
 def recent_decisions(

@@ -162,6 +162,85 @@ def test_a_filter_that_makes_no_sense_is_refused_with_help(
     assert help_ in office.refused("dana", "search_requests", code, **filters)["message"]
 
 
+# --- What waits for an approver ---
+
+
+@pytest.fixture
+def swamped(office: Office) -> Office:
+    """52 requests wait for maya. The applicant sent a reminder about REQ-0030 and REQ-0040."""
+    for number in range(1, 53):
+        office.buy(100, "Microscope" if number == 45 else "Desk")
+    for instance_id in ("REQ-0040", "REQ-0030", "REQ-0040"):
+        office.ok("dana", "remind_approvers", instance_id=instance_id)
+    return office
+
+
+def numbers(view: dict[str, Any]) -> list[int]:
+    return [int(item["instance_id"].removeprefix("REQ-")) for item in view["items"]]
+
+
+def test_the_pending_list_starts_with_what_matters_most_and_says_what_it_left_out(
+    swamped: Office,
+) -> None:
+    order = [30, 40, *(n for n in range(1, 53) if n not in (30, 40))]
+    view = swamped.ok("maya", "list_pending_approvals")
+    assert numbers(view) == order[:20]
+    assert [item["times_reminded"] for item in view["items"][:3]] == [1, 2, 0]
+    assert view["total_waiting"] == 52
+    assert "first 20 of 52" in view["note"] and "up to 50" in view["note"]
+
+    view = swamped.ok("maya", "list_pending_approvals", limit=3)
+    assert numbers(view) == order[:3]
+    assert view["total_waiting"] == 52 and "first 3 of 52" in view["note"]
+
+    view = swamped.ok("maya", "list_pending_approvals", limit=50)
+    assert numbers(view) == order[:50]
+    assert "first 50 of 52" in view["note"] and "raise limit" not in view["note"]
+
+    nothing = {"items": [], "total_waiting": 0, "note": None}
+    assert swamped.ok("ivan", "list_pending_approvals") == nothing
+
+
+def test_a_task_that_the_pending_list_left_out_is_reached_as_its_note_says(
+    swamped: Office,
+) -> None:
+    view = swamped.ok("maya", "list_pending_approvals")
+    assert 45 not in numbers(view)
+    for part in ("search_requests", '"waiting_for_me"', "text", "get_instance", "task_id"):
+        assert part in view["note"]
+
+    waiting = {"involvement": "waiting_for_me"}
+    [hit] = swamped.ok("maya", "search_requests", **waiting, text="microscope")["requests"]
+    [task] = swamped.show("maya", hit["instance_id"])["tasks"]
+    assert (task["status"], task["candidates"]) == ("pending", ["maya"])
+    swamped.ok("maya", "approve_request", task_id=task["task_id"])
+    assert swamped.ok("maya", "list_pending_approvals")["total_waiting"] == 51
+
+
+def test_the_pending_list_has_no_note_when_everything_fits(office: Office) -> None:
+    office.buy(100)
+    office.buy(100)
+    view = office.ok("maya", "list_pending_approvals", limit=2)
+    assert (numbers(view), view["total_waiting"], view["note"]) == ([1, 2], 2, None)
+
+
+def test_a_reminder_counts_only_for_the_task_that_it_was_sent_for(office: Office) -> None:
+    """REQ-0002 gets a new task after its rejection, and the reminder was for the old one."""
+    office.buy(100)
+    office.buy(100)
+    office.ok("dana", "remind_approvers", instance_id="REQ-0002")
+    assert numbers(office.ok("maya", "list_pending_approvals")) == [2, 1]
+    office.reject("maya", "Which size?", "REQ-0002")
+    office.resubmit(100, "REQ-0002")
+    assert numbers(office.ok("maya", "list_pending_approvals")) == [1, 2]
+
+
+@pytest.mark.parametrize("limit", [0, 51])
+def test_a_pending_limit_out_of_bounds_is_refused_with_help(office: Office, limit: int) -> None:
+    error = office.refused("maya", "list_pending_approvals", "INVALID_INPUT", limit=limit)
+    assert "1 to 50" in error["message"]
+
+
 # --- Audit ---
 
 

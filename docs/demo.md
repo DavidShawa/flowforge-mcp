@@ -226,7 +226,7 @@ Expected: after you confirm the approval, `remind_approvers` reminds Fiona Walsh
 
 > As finance, show me what is waiting for me. Then transfer `REQ-0009` to ines with the note "You know this supplier".
 
-Expected: the list has `REQ-0004` and `REQ-0009`, and says that Frank Osei was reminded once about `REQ-0009`. `transfer_task` asks for no confirmation, because it decides nothing. The live page shows who handed the task to whom, with the note, on the step and in the approvals table.
+Expected: the list has `REQ-0009` first, because Frank Osei was reminded once about it, and then `REQ-0004`. `transfer_task` asks for no confirmation, because it decides nothing. The live page shows who handed the task to whom, with the note, on the step and in the approvals table.
 
 > As finance, approve it anyway.
 

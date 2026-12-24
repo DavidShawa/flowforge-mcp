@@ -53,7 +53,6 @@ from flowforge.store import (
     insert_process,
     insert_reminder,
     instance_of_task,
-    instances_awaiting,
     list_audit,
     load_directory,
     load_instance,
@@ -65,6 +64,7 @@ from flowforge.store import (
     replace_draft,
     save_instance,
     search_audit,
+    tasks_awaiting,
 )
 from flowforge.store.texts import SEPARATOR
 
@@ -671,7 +671,7 @@ def test_instance_ids_count_up_past_four_digits(store: Store) -> None:
             assert next_instance_id(tx) == following
 
 
-def test_instances_awaiting_a_user_are_listed_once_and_oldest_first(store: Store) -> None:
+def test_tasks_awaiting_a_user_are_listed_by_the_age_of_their_request(store: Store) -> None:
     done = replace(pending("T4", MAYA), status="approved", acted_by=MAYA)
     with store.write() as tx:
         version_id = publish(tx, purchase())
@@ -682,9 +682,11 @@ def test_instances_awaiting_a_user_are_listed_once_and_oldest_first(store: Store
         ):
             insert_instance(tx, version_id, state)
     with store.read() as tx:
-        assert instances_awaiting(tx, MAYA) == ["REQ-9999", "REQ-10000"]
-        assert instances_awaiting(tx, FRANK) == ["REQ-0001"]
-        assert instances_awaiting(tx, DANA) == []
+        of_maya = [("REQ-9999", "T2"), ("REQ-9999", "T3"), ("REQ-10000", "T1")]
+        assert tasks_awaiting(tx, MAYA, 3) == (of_maya, 3)
+        assert tasks_awaiting(tx, MAYA, 1) == (of_maya[:1], 3)
+        assert tasks_awaiting(tx, FRANK, 3) == ([("REQ-0001", "T5")], 1)
+        assert tasks_awaiting(tx, DANA, 3) == ([], 0)
         assert instance_of_task(tx, TaskId("T3")) == "REQ-9999"
 
 
@@ -777,8 +779,10 @@ def test_a_returned_instance_can_be_continued_after_a_round_trip(store: Store) -
             save_instance(tx, state)
         with store.read() as tx:
             state = load_instance(tx, state.id).state
-            waiting = instances_awaiting(tx, FIONA)
-        assert waiting == ([] if state.status == "returned" else ["REQ-0001"])
+            waiting, _ = tasks_awaiting(tx, FIONA, 9)
+        assert [instance_id for instance_id, _ in waiting] == (
+            [] if state.status == "returned" else ["REQ-0001"]
+        )
     assert (state.status, state.round, state.form["estimated_cost"]) == ("running", 2, 900)
     assert [task.status for task in state.tasks] == ["rejected", "cancelled", "pending", "pending"]
 

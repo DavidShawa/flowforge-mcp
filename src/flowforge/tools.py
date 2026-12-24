@@ -23,6 +23,7 @@ from flowforge.usecases.authoring import (
     ValidationReport,
 )
 from flowforge.usecases.deciding import (
+    MAX_PENDING,
     ApprovalView,
     CommentContextView,
     PendingApprovals,
@@ -60,7 +61,9 @@ Definition = Annotated[
     ),
 ]
 
-TaskKey = Annotated[str, Field(description="A task_id from list_pending_approvals.")]
+TaskKey = Annotated[
+    str, Field(description="A task_id from list_pending_approvals or get_instance.")
+]
 InstanceKey = Annotated[str, Field(description="The id of a request, for example REQ-0001.")]
 
 Token = Annotated[
@@ -283,11 +286,20 @@ def simulate_request(
     return run(ctx, usecases.simulate_request, process_key=process_key, form=form, version=version)
 
 
-def list_pending_approvals(ctx: Ctx) -> ToolResult[PendingApprovals]:
+def list_pending_approvals(
+    ctx: Ctx,
+    limit: Annotated[
+        int, _up_to(MAX_PENDING), Field(description=f"How many to return, 1 to {MAX_PENDING}.")
+    ] = 20,
+) -> ToolResult[PendingApprovals]:
     """List the requests that wait for an approval by the user you act for. It changes nothing.
 
     Use it to find a task_id, or to answer "what do I have to approve?". An empty list means that
     nothing waits for this user.
+
+    Tasks that the applicant sent a reminder about come first, then those of the oldest requests.
+    data.total_waiting is the number of all waiting tasks. When data.note is set, the list leaves
+    some of them out, and the note says how to reach those.
 
     When transferred_to_you_by is set, that person handed the task to this user, with their comment.
     times_reminded and last_reminded_at show whether the applicant is waiting for an answer.
@@ -297,7 +309,7 @@ def list_pending_approvals(ctx: Ctx) -> ToolResult[PendingApprovals]:
     If they want help with the wording of a comment, call get_comment_context. get_instance has the
     full history.
     """
-    return run(ctx, usecases.list_pending_approvals)
+    return run(ctx, usecases.list_pending_approvals, limit=limit)
 
 
 def approve_request(
@@ -500,9 +512,9 @@ def search_requests(
     waits_at names the steps that wait for an approval, and waits_for the people who can act now.
     When data.note is set, there were more matches than the limit.
 
-    Next: call get_instance with an instance_id for the details. To decide on a request, get its
-    task_id from list_pending_approvals. An empty list means that this user can see no such request,
-    so try fewer filters or a shorter text.
+    Next: call get_instance with an instance_id for the details. To decide on a request, take the
+    task_id of its pending task from there. An empty list means that this user can see no such
+    request, so try fewer filters or a shorter text.
     """
     return run(
         ctx,

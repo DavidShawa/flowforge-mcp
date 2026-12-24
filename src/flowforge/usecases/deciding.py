@@ -33,18 +33,19 @@ from flowforge.store import (
     Tx,
     insert_notifications,
     insert_reminder,
-    instances_awaiting,
     load_directory,
     load_instances,
     load_reminders_of,
     recent_decisions,
     save_instance,
+    tasks_awaiting,
 )
 from flowforge.usecases.done import Done
-from flowforge.usecases.guards import instance_with_task, viewer_of, visible_instance
+from flowforge.usecases.guards import check_limit, instance_with_task, viewer_of, visible_instance
 from flowforge.views import InstanceView, OpenStep, instance_view, open_steps
 
 PRECEDENTS = 5
+MAX_PENDING = 50
 
 
 class ReceivedFrom(BaseModel):
@@ -66,7 +67,9 @@ class PendingApproval(BaseModel):
 
 
 class PendingApprovals(BaseModel):
-    items: list[PendingApproval]
+    items: list[PendingApproval]  # reminded ones first, then those of the oldest requests
+    total_waiting: int  # with those that the limit left out
+    note: str | None
 
 
 class ApprovalView(BaseModel):
@@ -133,31 +136,42 @@ class CommentContextView(BaseModel):
     next_step: str
 
 
-def list_pending_approvals(tx: Tx, principal: Principal) -> Done[PendingApprovals]:
+def list_pending_approvals(tx: Tx, principal: Principal, limit: int = 20) -> Done[PendingApprovals]:
+    check_limit(limit, MAX_PENDING)
+    waiting, total = tasks_awaiting(tx, principal.user_id, limit)
+    ids = [instance_id for instance_id, _ in waiting]
     directory = load_directory(tx)
+    reminders = load_reminders_of(tx, ids)
     items = []
-    waiting = instances_awaiting(tx, principal.user_id)
-    reminders = load_reminders_of(tx, waiting)
-    for record in load_instances(tx, waiting):
-        instance_id = record.state.id
-        sent = reminders[instance_id]
-        for task in record.state.tasks:
-            if task.status == "pending" and principal.user_id in task.candidates:
-                reminded = [reminder.at for reminder in sent if task.id in reminder.task_ids]
-                items.append(
-                    PendingApproval(
-                        task_id=task.id,
-                        node_name=record.defn.nodes[task.node_id].name,
-                        instance_id=instance_id,
-                        process_name=record.version.definition.name,
-                        applicant_name=directory.users[record.state.applicant].name,
-                        form=dict(record.state.form),
-                        transferred_to_you_by=_received_from(task, principal, directory),
-                        times_reminded=len(reminded),
-                        last_reminded_at=max(reminded, default=None),
-                    )
-                )
-    return Done(PendingApprovals(items=items))
+    for (instance_id, task_id), record in zip(waiting, load_instances(tx, ids), strict=True):
+        task = next(task for task in record.state.tasks if task.id == task_id)
+        reminded = [sent.at for sent in reminders[instance_id] if task_id in sent.task_ids]
+        items.append(
+            PendingApproval(
+                task_id=task_id,
+                node_name=record.defn.nodes[task.node_id].name,
+                instance_id=instance_id,
+                process_name=record.version.definition.name,
+                applicant_name=directory.users[record.state.applicant].name,
+                form=dict(record.state.form),
+                transferred_to_you_by=_received_from(task, principal, directory),
+                times_reminded=len(reminded),
+                last_reminded_at=max(reminded, default=None),
+            )
+        )
+    view = PendingApprovals(items=items, total_waiting=total, note=_left_waiting(total, limit))
+    return Done(view)
+
+
+def _left_waiting(total: int, limit: int) -> str | None:
+    if total <= limit:
+        return None
+    more = f"raise limit, which can be up to {MAX_PENDING}, or " if limit < MAX_PENDING else ""
+    return (
+        f"Only the first {limit} of {total} waiting tasks are shown. To see the others, {more}call "
+        'search_requests with involvement "waiting_for_me", narrowed by text or process_key. '
+        "get_instance then has the task_id of a request that it finds."
+    )
 
 
 def _received_from(task: Task, principal: Principal, directory: Directory) -> ReceivedFrom | None:

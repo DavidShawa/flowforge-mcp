@@ -71,6 +71,7 @@ ARGUMENTS: dict[str, dict[str, Any]] = {
 OPTIONAL = {
     "start_process_instance": {"idempotency_key"},
     "approve_request": {"comment"},
+    "list_pending_approvals": {"limit"},
     "search_requests": {"status", "involvement", "text", "limit"},
     "transfer_task": {"comment"},
     "get_audit_log": {"actor", "tool", "outcome", "limit"},
@@ -300,8 +301,8 @@ async def test_a_long_look_up_makes_nobody_wait(
     look_up = usecases.list_pending_approvals
     meanwhile = []
 
-    def long_look_up(tx: Tx, principal: Principal) -> Any:
-        answer = look_up(tx, principal)
+    def long_look_up(tx: Tx, principal: Principal, limit: int) -> Any:
+        answer = look_up(tx, principal, limit)
         meanwhile.append(anyio.run(partial(call, impatient, "alice", tool, **ARGUMENTS[tool])))
         return answer
 

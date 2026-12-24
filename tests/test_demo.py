@@ -325,10 +325,10 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             # 19. Hand a task to someone else
             items = (await demo.ok("finance", "list_pending_approvals"))["items"]
             assert [(item["instance_id"], item["times_reminded"]) for item in items] == [
-                ("REQ-0004", 0),
                 ("REQ-0009", 1),
+                ("REQ-0004", 0),
             ]
-            task = {"task_id": items[1]["task_id"]}
+            task = {"task_id": items[0]["task_id"]}
             asked = len(demo.questions)
             note = "You know this supplier"
             await demo.ok("finance", "transfer_task", **task, to_user_id="ines", comment=note)

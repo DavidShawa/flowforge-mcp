@@ -76,9 +76,9 @@ from flowforge.store.visibility import (
     Decision,
     Involvement,
     find_instances,
-    instances_awaiting,
     is_visible,
     recent_decisions,
+    tasks_awaiting,
 )
 
 __all__ = [
@@ -123,7 +123,6 @@ __all__ = [
     "insert_sign_in_event",
     "insert_tokens",
     "instance_of_task",
-    "instances_awaiting",
     "is_open",
     "is_visible",
     "list_audit",
@@ -152,5 +151,6 @@ __all__ = [
     "save_instance",
     "search_audit",
     "successes_on_instances",
+    "tasks_awaiting",
     "versions_of",
 ]

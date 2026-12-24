@@ -227,7 +227,7 @@ Run requests.
 | Tool | What it does |
 | --- | --- |
 | `start_process_instance` | Starts a request. With an `idempotency_key`, a repeated call returns the first request and creates nothing |
-| `list_pending_approvals` | Lists the tasks that wait for the user |
+| `list_pending_approvals` | Lists the tasks that wait for the user, 20 by default and at most 50. Those with a reminder come first, then those of the oldest requests |
 | `approve_request` | Approves a task, after confirmation |
 | `reject_request` | Sends the request back to its applicant with a reason, after confirmation |
 | `resubmit_request` | Sends a returned request back to its approvers with a corrected form |
