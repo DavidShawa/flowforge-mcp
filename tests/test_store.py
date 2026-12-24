@@ -617,6 +617,15 @@ def test_unknown_instances_and_tasks_are_not_found(store: Store) -> None:
             instance_of_task(tx, TaskId("T1"))
 
 
+def test_comments_come_back_as_they_were_written(store: Store) -> None:
+    comment = '"quoted" \\ nul\x00 line\n \u6905 \U0001f4ba \u2028'
+    task = replace(pending("T1", FRANK), handovers=(Handover(MAYA, FRANK, comment),))
+    state = running("REQ-0001", replace(task, status="approved", acted_by=FRANK, comment=comment))
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), state)
+        assert load_instance(tx, state.id).state == state
+
+
 def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> None:
     first, second = pending("T1", MAYA, FIONA), pending("T2", FRANK, token="K2")
     state = running("REQ-0001", first, second)

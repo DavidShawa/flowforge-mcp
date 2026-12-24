@@ -6,9 +6,21 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from operator import itemgetter
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, Table, delete, func, insert, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Table,
+    bindparam,
+    delete,
+    func,
+    insert,
+    literal_column,
+    select,
+    update,
+)
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
@@ -35,6 +47,15 @@ from flowforge.store.schema import (
     tokens,
 )
 from flowforge.store.texts import folded_text
+
+# The ids that `_ids()` passes, as rows for `in_()`. SQLite takes only so many parameters, so a long
+# list has to be one of them.
+_given = select(func.json_each(bindparam("ids")).table_valued("value").c.value)
+
+
+def _ids(ids: Iterable[InstanceId]) -> dict[str, str]:
+    return {"ids": json.dumps(list(ids))}
+
 
 REQUEST_ID = re.compile(r"REQ-\d+")
 TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
@@ -172,19 +193,13 @@ def _replace(
         tx.execute(insert(table), rows)
 
 
-def listed(ids: Iterable[str]) -> Select[tuple[str]]:
-    """The ids as rows, for `in_()`. They are one parameter, because SQLite allows only so many."""
-    return select(func.json_each(json.dumps(list(ids))).table_valued("value").c.value)
-
-
 def load_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[InstanceRecord]:
     """In the order of the ids. Raises NOT_FOUND.
 
     The number of statements is the same for one request and for thousands.
     """
-    rows = {
-        row.id: row for row in tx.execute(select(instances).where(instances.c.id.in_(listed(ids))))
-    }
+    asked = select(instances).where(instances.c.id.in_(_given))
+    rows = {row.id: row for row in tx.execute(asked, _ids(ids))}
     if unknown := [id_ for id_ in ids if id_ not in rows]:
         raise no_instance(unknown[0])
     used = process_versions.c.id.in_({row.version_id for row in rows.values()})
@@ -218,39 +233,59 @@ def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
     return record
 
 
+def _as_one_text(query: Select[Any]) -> Select[str]:
+    """The rows as one JSON text, in no order. For columns of texts and whole numbers.
+
+    Python lets go of its global lock for every row that it fetches. While other threads work, it
+    then waits to get the lock back, thousands of times for a long list. This fetches one row.
+    """
+    rows = query.subquery().c
+    named = [part for column in rows for part in (literal_column(f"'{column.name}'"), column)]
+    return select(func.json_group_array(func.json_object(*named)))
+
+
+# Built once, because building one takes longer than running them for one request.
+_tokens = _as_one_text(select(tokens).where(tokens.c.instance_id.in_(_given)))
+_tasks = _as_one_text(select(tasks).where(tasks.c.instance_id.in_(_given)))
+_candidates, _handovers = (
+    _as_one_text(select(table).join(tasks).where(tasks.c.instance_id.in_(_given)))
+    for table in (task_candidates, task_handovers)
+)
+
+
+def _rows(tx: Tx, query: Select[str], ids: Sequence[InstanceId]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = json.loads(tx.execute(query, _ids(ids)).scalar_one())
+    return found
+
+
 def _load_tokens(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, list[Token]]:
     found: defaultdict[InstanceId, list[Token]] = defaultdict(list)
-    for row in tx.execute(
-        select(tokens).where(tokens.c.instance_id.in_(listed(ids))).order_by(tokens.c.position)
-    ):
-        found[row.instance_id].append(Token(row.id, row.node_id, row.arrived_via))
+    for row in sorted(_rows(tx, _tokens, ids), key=itemgetter("position")):
+        found[row["instance_id"]].append(Token(row["id"], row["node_id"], row["arrived_via"]))
     return found
 
 
 def _load_tasks(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, list[Task]]:
-    of_these = tasks.c.instance_id.in_(listed(ids))
     candidates: defaultdict[TaskId, set[UserId]] = defaultdict(set)
-    for row in tx.execute(select(task_candidates).join(tasks).where(of_these)):
-        candidates[row.task_id].add(row.user_id)
+    for row in _rows(tx, _candidates, ids):
+        candidates[row["task_id"]].add(row["user_id"])
     handovers: defaultdict[TaskId, list[Handover]] = defaultdict(list)
-    for row in tx.execute(
-        select(task_handovers).join(tasks).where(of_these).order_by(task_handovers.c.position)
-    ):
-        handovers[row.task_id].append(Handover(row.from_user, row.to_user, row.comment))
+    for row in sorted(_rows(tx, _handovers, ids), key=itemgetter("position")):
+        handovers[row["task_id"]].append(Handover(row["from_user"], row["to_user"], row["comment"]))
     found: defaultdict[InstanceId, list[Task]] = defaultdict(list)
-    for row in tx.execute(select(tasks).where(of_these).order_by(tasks.c.position)):
-        found[row.instance_id].append(
+    for row in sorted(_rows(tx, _tasks, ids), key=itemgetter("position")):
+        found[row["instance_id"]].append(
             Task(
-                id=row.id,
-                token_id=row.token_id,
-                node_id=row.node_id,
-                round=row.round,
-                candidates=frozenset(candidates[row.id]),
-                status=row.status,
-                acted_by=row.acted_by,
-                comment=row.comment,
-                cancelled_by=row.cancelled_by,
-                handovers=tuple(handovers[row.id]),
+                id=row["id"],
+                token_id=row["token_id"],
+                node_id=row["node_id"],
+                round=row["round"],
+                candidates=frozenset(candidates[row["id"]]),
+                status=row["status"],
+                acted_by=row["acted_by"],
+                comment=row["comment"],
+                cancelled_by=row["cancelled_by"],
+                handovers=tuple(handovers[row["id"]]),
             )
         )
     return found
@@ -305,8 +340,8 @@ def load_notifications(
     recipients: dict[InstanceId, defaultdict[str, set[UserId]]] = {
         id_: defaultdict(set) for id_ in ids
     }
-    sent = select(notifications).where(notifications.c.instance_id.in_(listed(ids)))
-    for row in tx.execute(sent.order_by(notifications.c.id)):
+    sent = select(notifications).where(notifications.c.instance_id.in_(_given))
+    for row in tx.execute(sent.order_by(notifications.c.id), _ids(ids)):
         recipients[row.instance_id][row.node_id].add(UserId(row.recipient_id))
     return {
         id_: [Notified(node_id, frozenset(people)) for node_id, people in by_node.items()]
@@ -343,8 +378,9 @@ def load_reminders_of(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, 
     for row in tx.execute(
         select(reminders, reminder_recipients)
         .join(reminder_recipients)
-        .where(reminders.c.instance_id.in_(listed(ids)))
-        .order_by(reminders.c.id)
+        .where(reminders.c.instance_id.in_(_given))
+        .order_by(reminders.c.id),
+        _ids(ids),
     ):
         sent[row.id] = row.instance_id, row.at
         held[row.id].append((row.task_id, row.user_id))
