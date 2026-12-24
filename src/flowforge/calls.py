@@ -18,7 +18,7 @@ from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, Token
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.identity import FixedTokens, current_principal
-from flowforge.policy import require_role
+from flowforge.policy import READ_ONLY, require_role
 from flowforge.signin import SignIn
 from flowforge.store import AuditEntry, Outcome, Store, StoreBusy, TargetType, insert_audit
 from flowforge.usecases import Done
@@ -75,7 +75,10 @@ AUDIT_OUTCOMES: Mapping[str, Outcome] = {
 
 
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
-    """A DomainError that the use case raises rolls back. One that it returns is committed."""
+    """A DomainError that the use case raises rolls back. One that it returns is committed.
+
+    A look-up holds the write lock only for its audit row. Without that row there is no data.
+    """
     app = ctx.request_context.lifespan_context
     principal = resolve_principal(ctx)
     tool = _tool_name(ctx)
@@ -86,9 +89,15 @@ def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: An
     answer: Done[T] | Exception
     try:
         require_role(tool, principal)
-        with app.store.write() as tx:
-            answer = usecase(tx, principal, **arguments)
-            insert_audit(tx, audit(answer))
+        if tool in READ_ONLY:
+            with app.store.read() as tx:
+                answer = usecase(tx, principal, **arguments)
+            with app.store.write() as tx:
+                insert_audit(tx, audit(answer))
+        else:
+            with app.store.write() as tx:
+                answer = usecase(tx, principal, **arguments)
+                insert_audit(tx, audit(answer))
     except Exception as error:
         if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)

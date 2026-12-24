@@ -1,18 +1,21 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from mcp import Client
 from office import execute
 
+from flowforge import usecases
 from flowforge.__main__ import find_principal
 from flowforge.calls import App
-from flowforge.core.directory import UserId
+from flowforge.core.directory import Principal, UserId
 from flowforge.examples import load_example
-from flowforge.policy import POLICY
+from flowforge.policy import POLICY, READ_ONLY
 from flowforge.server import build_server
 from flowforge.store import AuditEntry, Store, Tx, list_audit
 
@@ -151,6 +154,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "get_comment_context",
         "simulate_request",
     }
+    assert {name for name, hint in hints.items() if hint.read_only_hint} == READ_ONLY
     assert {name for name, hint in hints.items() if hint.destructive_hint} == {
         "update_process_draft",
         "publish_process",
@@ -288,8 +292,56 @@ async def test_a_busy_database_is_reported_in_the_envelope(
     assert len(audit(store)) == 1
 
 
+@pytest.mark.parametrize("tool", ["get_definition_schema", "create_process"])
+async def test_a_long_look_up_makes_nobody_wait(
+    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    impatient = Store(path, busy_timeout=0.05)
+    look_up = usecases.list_pending_approvals
+    meanwhile = []
+
+    def long_look_up(tx: Tx, principal: Principal) -> Any:
+        answer = look_up(tx, principal)
+        meanwhile.append(anyio.run(partial(call, impatient, "alice", tool, **ARGUMENTS[tool])))
+        return answer
+
+    monkeypatch.setattr(usecases, "list_pending_approvals", long_look_up)
+    assert (await call(store, "dana", "list_pending_approvals"))["ok"]
+
+    [other] = meanwhile
+    assert other["ok"], other["error"]
+    assert [entry.tool for entry in audit(store)] == [tool, "list_pending_approvals"]
+
+
+async def test_a_look_up_without_its_audit_row_gives_no_data(store: Store, path: Path) -> None:
+    await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
+    execute(
+        path,
+        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
+        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
+    )
+    failed = await call(store, "alice", "get_process", process_key="purchase_approval")
+    assert failed["error"]["code"] == "INTERNAL_ERROR"
+    assert (audit(store)[-1].tool, audit(store)[-1].outcome) == ("get_process", "failed")
+
+
+async def test_a_refused_look_up_leaves_its_audit_row(store: Store) -> None:
+    refused = await call(store, "dana", "get_instance", instance_id="REQ-0001")
+
+    assert refused["error"]["code"] == "NOT_FOUND"
+    [entry] = audit(store)
+    assert (entry.actor_id, entry.tool, entry.outcome, entry.error_code) == (
+        "dana",
+        "get_instance",
+        "failed",
+        "NOT_FOUND",
+    )
+    assert (entry.target_type, entry.target_id) == ("instance", "REQ-0001")
+
+
+@pytest.mark.parametrize("tool", ["create_process", "get_definition_schema"])
 async def test_a_busy_call_is_audited_when_the_lock_is_free_again(
-    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch
+    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
     impatient = Store(path, busy_timeout=0.05)
     attempts = impatient.write
@@ -301,7 +353,7 @@ async def test_a_busy_call_is_audited_when_the_lock_is_free_again(
             yield tx
 
     monkeypatch.setattr(impatient, "write", busy_once)
-    busy = await call(impatient, "alice", "create_process", **ARGUMENTS["create_process"])
+    busy = await call(impatient, "alice", tool, **ARGUMENTS[tool])
 
     assert busy["error"] == BUSY
     [entry] = audit(store)

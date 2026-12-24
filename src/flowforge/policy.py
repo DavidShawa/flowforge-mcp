@@ -28,6 +28,21 @@ POLICY: Mapping[str, frozenset[Role]] = {
     "simulate_request": EVERYONE,  # for a draft, the use case asks for an admin
 }
 
+# These run in a read transaction, which never commits, so a change that one made would be lost.
+READ_ONLY = frozenset(
+    {
+        "get_definition_schema",
+        "validate_process",
+        "get_process",
+        "list_pending_approvals",
+        "get_instance",
+        "search_requests",
+        "get_audit_log",
+        "get_comment_context",
+        "simulate_request",
+    }
+)
+
 
 def require_role(tool: str, principal: Principal) -> None:
     """Raises PERMISSION_DENIED.
