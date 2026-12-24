@@ -309,6 +309,8 @@ def test_a_file_from_before_the_indexes_and_texts_gets_them_and_keeps_its_rows(
     assert {line.split("(")[0].strip() for line in missing if "INDEX" not in line} == {
         "CREATE TABLE instance_texts",
         'INSERT INTO "instance_texts" VALUES',
+        "CREATE TRIGGER drop_outdated_text AFTER UPDATE OF form ON instances WHEN new.form IS NOT "
+        "old.form BEGIN DELETE FROM instance_texts WHERE instance_id = new.id; END;",
     }
     assert any(line.startswith("CREATE INDEX") for line in missing)
     for _ in range(2):
@@ -336,6 +338,22 @@ def test_a_request_that_older_code_wrote_after_the_upgrade_gets_its_text_at_the_
     execute(path, "DELETE FROM instance_texts")
     store.initialize()
     assert dump(path) == complete
+
+
+def test_a_text_that_older_code_left_outdated_is_right_after_the_next_start(
+    store: Store, path: Path
+) -> None:
+    def found(text: str) -> list[InstanceId]:
+        everything: dict[str, Any] = {"status": None, "process_key": None, "involvement": None}
+        with store.read() as tx:
+            return find_instances(tx, ALICE, None, **everything, text=text, limit=10)[0]
+
+    fill(store)
+    # What the code from before the texts runs when dana resubmits: it does not know their table.
+    execute(path, """UPDATE instances SET form = '{"item": "Zirkel"}' WHERE id = 'REQ-0001'""")
+    store.initialize()
+    assert found("zirkel") == ["REQ-0001"]
+    assert found("oscilloscope") == []
 
 
 def test_reset_works_on_a_missing_file(path: Path) -> None:
@@ -406,24 +424,6 @@ def test_a_new_file_that_stays_locked_is_reported_as_busy(path: Path) -> None:
             Store(path, busy_timeout=0.05).initialize()
 
 
-def test_another_database_error_is_not_busy(store: Store) -> None:
-    with pytest.raises(OperationalError, match="no such table"), store.write() as tx:
-        tx.execute(text("SELECT * FROM missing"))
-    # Python raises this one itself, so it has no SQLite error code.
-    with pytest.raises(OperationalError, match="decode"), store.read() as tx:
-        tx.execute(text("SELECT CAST(x'ff' AS TEXT)")).all()
-
-
-def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:
-    with pytest.raises(RuntimeError, match="boom"), store.write() as tx:
-        insert_audit(tx, audit("lost"))
-        raise RuntimeError("boom")
-    assert audited_tools(store) == []
-
-    with store.write() as tx:
-        insert_audit(tx, audit("next"))
-    assert audited_tools(store) == ["next"]
-
 def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(store: Store) -> None:
     def write(name: str) -> None:
         with store.write() as tx:
@@ -466,6 +466,24 @@ def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Stor
     with ThreadPoolExecutor(64) as pool:
         assert [one.result(20) for one in [pool.submit(read) for _ in range(64)]] == [10] * 64
 
+
+def test_another_database_error_is_not_busy(store: Store) -> None:
+    with pytest.raises(OperationalError, match="no such table"), store.write() as tx:
+        tx.execute(text("SELECT * FROM missing"))
+    # Python raises this one itself, so it has no SQLite error code.
+    with pytest.raises(OperationalError, match="decode"), store.read() as tx:
+        tx.execute(text("SELECT CAST(x'ff' AS TEXT)")).all()
+
+
+def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:
+    with pytest.raises(RuntimeError, match="boom"), store.write() as tx:
+        insert_audit(tx, audit("lost"))
+        raise RuntimeError("boom")
+    assert audited_tools(store) == []
+
+    with store.write() as tx:
+        insert_audit(tx, audit("next"))
+    assert audited_tools(store) == ["next"]
 
 
 def test_preview_shows_its_changes_inside_and_leaves_nothing_behind(store: Store) -> None:

@@ -18,7 +18,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from flowforge.core.directory import Department, Directory, Role, User
 from flowforge.seed import DEPARTMENTS, USERS
 from flowforge.store.schema import departments, metadata, users
-from flowforge.store.texts import add_missing_texts
+from flowforge.store.texts import add_missing_texts, drop_outdated_texts
 
 Tx = Session
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -185,6 +185,7 @@ def _create(conn: Connection) -> None:
     for user in USERS:
         if user.id not in existing:
             conn.execute(insert(users).values(asdict(user) | {"roles": sorted(user.roles)}))
+    drop_outdated_texts(conn)
     add_missing_texts(conn)
 
 

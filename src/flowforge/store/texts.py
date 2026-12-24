@@ -7,6 +7,8 @@ to decode every form.
 from collections.abc import Mapping
 
 from sqlalchemy import ColumnElement, Connection, func, insert, select
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.orm import Session
 
 from flowforge.core.definition import Scalar
 from flowforge.store.schema import instance_texts, instances
@@ -22,6 +24,31 @@ def folded_text(instance_id: str, form: Mapping[str, Scalar]) -> str:
 
 def has_text(text: str) -> ColumnElement[bool]:
     return func.instr(instance_texts.c.folded, text.casefold()) > 0
+
+
+def save_text(tx: Session, instance_id: str, form: Mapping[str, Scalar]) -> None:
+    """Whether or not the request has a text."""
+    row = sqlite.insert(instance_texts).values(
+        instance_id=instance_id, folded=folded_text(instance_id, form)
+    )
+    new = row.excluded.folded
+    tx.execute(
+        row.on_conflict_do_update(
+            index_elements=[instance_texts.c.instance_id],
+            set_={"folded": new},
+            where=instance_texts.c.folded != new,
+        )
+    )
+
+
+def drop_outdated_texts(conn: Connection) -> None:
+    """A process that still runs older code changes a form and not its text. From now on that text
+    is dropped, so that add_missing_texts() finds it at the next start."""
+    conn.exec_driver_sql(
+        "CREATE TRIGGER IF NOT EXISTS drop_outdated_text AFTER UPDATE OF form ON instances "
+        "WHEN new.form IS NOT old.form "
+        "BEGIN DELETE FROM instance_texts WHERE instance_id = new.id; END"
+    )
 
 
 def add_missing_texts(conn: Connection) -> None:

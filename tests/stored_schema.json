@@ -34,5 +34,6 @@
   "tasks_by_actor": "CREATE INDEX tasks_by_actor ON tasks (acted_by)",
   "tasks_by_instance": "CREATE INDEX tasks_by_instance ON tasks (instance_id)",
   "instance_texts": "CREATE TABLE instance_texts (\n\tinstance_id VARCHAR NOT NULL, \n\tfolded VARCHAR NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
+  "drop_outdated_text": "CREATE TRIGGER drop_outdated_text AFTER UPDATE OF form ON instances WHEN new.form IS NOT old.form BEGIN DELETE FROM instance_texts WHERE instance_id = new.id; END",
   "tasks_pending": "CREATE INDEX tasks_pending ON tasks (status, id) WHERE status = 'pending'"
 }

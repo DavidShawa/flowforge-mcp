@@ -35,7 +35,6 @@ from flowforge.store.processes import (
 )
 from flowforge.store.schema import (
     idempotency_keys,
-    instance_texts,
     instances,
     notifications,
     process_versions,
@@ -46,7 +45,7 @@ from flowforge.store.schema import (
     tasks,
     tokens,
 )
-from flowforge.store.texts import folded_text
+from flowforge.store.texts import save_text
 
 # The ids that `_ids()` passes, as rows for `in_()`. SQLite takes only so many parameters, so a long
 # list has to be one of them.
@@ -123,8 +122,7 @@ def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
     tx.execute(
         insert(instances).values(id=state.id, version_id=version_id, **_instance_values(state))
     )
-    folded = folded_text(state.id, state.form)
-    tx.execute(insert(instance_texts).values(instance_id=state.id, folded=folded))
+    save_text(tx, state.id, state.form)
     _save_tokens(tx, state, [])
     _save_tasks(tx, state, [])
 
@@ -139,12 +137,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
     )
     if updated is None:
         raise no_instance(state.id)
-    folded = folded_text(state.id, state.form)
-    tx.execute(
-        update(instance_texts)
-        .where(instance_texts.c.instance_id == state.id, instance_texts.c.folded != folded)
-        .values(folded=folded)
-    )
+    save_text(tx, state.id, state.form)
     _save_tokens(tx, state, _load_tokens(tx, [state.id])[state.id])
     _save_tasks(tx, state, _load_tasks(tx, [state.id])[state.id])
 
