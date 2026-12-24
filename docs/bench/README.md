@@ -385,6 +385,8 @@ With at most 15 connections, one thread could wait for one until it gave up afte
 
 Without a limit and without the queue, the slowest call took 5.0 s in a run of 8 seconds, just at the limit for `BUSY`. So the pool alone would only have moved the problem. The number of connections is still bounded, because each thread uses one at a time and `serve-http` runs tools in at most 40 threads.
 
+Idle connections stay open, because closing them gains nothing measurable: with 64 threads, keeping 5 instead of all 32 to 43 gave 1,368 instead of 1,382 calls per second, no error on either side, and the same 113 to 117 MB of memory (medians of five runs of 4 seconds, in turns).
+
 The mixed load with 64 clients had no error before or after. One run of 40 seconds each: the slowest call went from 2.5 to 0.31 s direct, and from 2.4 to 0.71 s over HTTP.
 
 To repeat it on the old and the new code:
@@ -440,3 +442,22 @@ A trigger in the file now drops the text when a form changes, whichever code cha
 
 - **`BUSY` still says "Another process is using the database".** That is text for agents. No call got it in any run of this unit.
 - **`search_requests` by a finance approver** takes 85 ms alone and is now the slowest call of the mixed load. It has to look up each of the 63,000 requests that this person can see.
+
+# After the review of phase 1: every waiting task can be reached
+
+[after-review.json](after-review.json) has the code of commit `3423459` and the code with the fixes. They took turns on copies of one full-size dataset, five runs each. The races and the limits were not measured again.
+
+`list_pending_approvals` can now continue after a task, and narrow the list to an applicant or a process. `search_requests` can continue after a request.
+
+| | Before | After |
+| --- | --- | --- |
+| Pending list of the finance approver, HTTP | 6.5 ms (6.4 to 6.9) | 6.9 ms (6.5 to 7.1) |
+| Pending list of the department manager, HTTP | 5.7 ms (5.6 to 5.7) | 5.9 ms (5.7 to 6.0) |
+| Answer for the finance approver | 7,209 bytes | 8,573 bytes |
+| 16 clients, HTTP, successful calls per second | 384 (375 to 388) | 382 (370 to 384) |
+| 16 clients, HTTP, p99 | 146 ms (140 to 150) | 148 ms (142 to 149) |
+| 16 clients, HTTP, refused calls and calls without an audit row | 0 | 0 |
+
+The load with 16 clients shows no measurable difference. The answers are longer because each item names its process and its applicant by id, and because the note says more.
+
+A page costs the same wherever it is. For the finance approver with 1,405 tasks, 20 items took 3.7 ms at the start of the list, 3.6 ms after the middle and 3.6 ms at the end, direct. With a filter by applicant it was 3.2 ms, and by process 3.9 ms. Going on from page to page, 50 at a time, gave all 1,405 tasks in 29 answers. SQLite still goes through the pending tasks of all people for each page, as before.

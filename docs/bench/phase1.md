@@ -14,14 +14,16 @@ Five runs each. A cell has the median over all calls and, in brackets, the range
 
 | One client | Calls | Before, direct | After, direct | Before, HTTP | After, HTTP |
 | --- | --- | --- | --- | --- | --- |
-| `list_pending_approvals`, finance approver with 1,405 tasks | 5 | 10,224 ms (10,036 to 10,608) | 4.1 ms (4.1 to 4.1) | 10,622 ms (10,179 to 11,875) | 6.7 ms (6.4 to 7.2) |
-| `list_pending_approvals`, department manager with 167 tasks | 25 | 1,238 ms (1,221 to 1,275) | 3.2 ms (3.1 to 3.2) | 1,299 ms (1,269 to 1,414) | 5.6 ms (5.6 to 5.7) |
+| `list_pending_approvals`, finance approver with 1,405 tasks | 5 | 10,224 ms (10,036 to 10,608) | 4.2 ms (4.2 to 4.3) | 10,622 ms (10,179 to 11,875) | 6.9 ms (6.5 to 7.1) |
+| `list_pending_approvals`, department manager with 167 tasks | 25 | 1,238 ms (1,221 to 1,275) | 3.3 ms (3.2 to 3.3) | 1,299 ms (1,269 to 1,414) | 5.9 ms (5.7 to 6.0) |
 | `search_requests` with text, admin | 100 | 323 ms (318 to 326) | 8.3 ms (8.2 to 8.4) | 342 ms (330 to 374) | 10.0 ms (9.9 to 10) |
 | `search_requests` with text, applicant | 100 | 49 ms (46 to 49) | 1.0 ms (1.0 to 1.1) | 54 ms (52 to 58) | 2.3 ms (2.2 to 2.3) |
 | `get_audit_log` of one request | 100 | 150 ms (150 to 152) | 1.1 ms (1.0 to 1.1) | 158 ms (152 to 169) | 3.0 ms (2.8 to 3.2) |
 | `get_instance` | 100 | 18 ms (18 to 18) | 0.8 ms (0.8 to 0.8) | 22 ms (21 to 24) | 2.0 ms (2.0 to 2.0) |
 
 The two pending lists are not the same work as before. They now return 20 tasks and the total, and not every task.
+
+The two rows of `list_pending_approvals` were measured again after the review of phase 1, in [after-review.json](after-review.json), because each item of the list has two more fields since then. The load with 16 clients over HTTP was measured again too and did not change, so the table below is as it was.
 
 | 16 clients, 80% reads, 5 runs of 20 s | Before, direct | After, direct | Before, HTTP | After, HTTP |
 | --- | --- | --- | --- | --- |
