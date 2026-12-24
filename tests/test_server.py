@@ -293,6 +293,47 @@ async def test_a_busy_database_is_reported_in_the_envelope(
     assert len(audit(store)) == 1
 
 
+@pytest.mark.parametrize(
+    ("user", "tool", "arguments", "refusal"),
+    [
+        ("alice", "get_process", {"process_key": "purchase"}, "NOT_FOUND"),
+        ("dana", "validate_process", {"process_key": "purchase"}, "PERMISSION_DENIED"),
+        ("dana", "list_pending_approvals", {"limit": 51}, "INVALID_INPUT"),
+        ("dana", "publish_process", {"process_key": "purchase"}, "PERMISSION_DENIED"),
+    ],
+)
+async def test_a_refusal_is_not_given_while_its_audit_row_has_to_wait(
+    store: Store,
+    path: Path,
+    caplog: pytest.LogCaptureFixture,
+    user: str,
+    tool: str,
+    arguments: dict[str, Any],
+    refusal: str,
+) -> None:
+    await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
+    before = len(audit(store))
+    impatient = Store(path, busy_timeout=0.05)
+    with caplog.at_level(logging.ERROR), store.write():
+        busy = await call(impatient, user, tool, **arguments)
+    assert busy["error"] == BUSY
+    [record] = caplog.records
+    assert refusal in record.getMessage()
+    assert len(audit(store)) == before
+
+    again = await call(impatient, user, tool, **arguments)
+    assert again["error"]["code"] == refusal
+    assert audit(store)[-1].error_code == refusal
+
+
+async def test_a_refused_look_up_whose_audit_row_cannot_be_written_says_nothing(
+    store: Store, path: Path
+) -> None:
+    execute(path, "ALTER TABLE audit_log RENAME TO misplaced")
+    failed = await call(store, "dana", "get_process", process_key="purchase")
+    assert failed["error"]["code"] == "INTERNAL_ERROR"
+
+
 @pytest.mark.parametrize("tool", ["get_definition_schema", "create_process"])
 async def test_a_long_look_up_makes_nobody_wait(
     store: Store, path: Path, monkeypatch: pytest.MonkeyPatch, tool: str

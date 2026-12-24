@@ -77,7 +77,7 @@ AUDIT_OUTCOMES: Mapping[str, Outcome] = {
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
     """A DomainError that the use case raises rolls back. One that it returns is committed.
 
-    A look-up holds the write lock only for its audit row. Without that row there is no data.
+    A look-up holds the write lock only for its audit row. Without that row there is no answer.
     """
     app = ctx.request_context.lifespan_context
     principal = resolve_principal(ctx)
@@ -101,20 +101,23 @@ def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: An
     except Exception as error:
         if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)
-        answer = error
-        _audit_failure(app.store, audit(answer))
+        answer = _audit_failure(app.store, audit(error), error)
 
     if isinstance(answer, Done):
         return ToolResult(ok=True, data=answer.data)
     return ToolResult(ok=False, error=_error_info(answer))
 
 
-def _audit_failure(store: Store, entry: AuditEntry) -> None:
-    """The caller gets the answer even when its row cannot be written. Then the log has the row."""
+def _audit_failure(store: Store, entry: AuditEntry, error: Exception) -> Exception:
+    """What the caller gets. When the row cannot be written, the log has it instead.
+
+    A refusal can say what is stored, so the caller does not get it while its row has to wait. A
+    look-up never gives it without the row, whatever the trouble is.
+    """
     try:
         with store.write() as tx:
             insert_audit(tx, entry)
-    except Exception as error:
+    except Exception as trouble:
         logger.error(
             "No audit row could be written for actor=%r tool=%r target=%r %r code=%r: %r",
             entry.actor_id,
@@ -122,8 +125,13 @@ def _audit_failure(store: Store, entry: AuditEntry) -> None:
             entry.target_type,
             entry.target_id,
             entry.error_code,
-            error,
+            trouble,
         )
+        if isinstance(error, DomainError) and (
+            isinstance(trouble, StoreBusy) or entry.tool in READ_ONLY
+        ):
+            return trouble
+    return error
 
 
 def _tool_name(ctx: Ctx) -> str:
