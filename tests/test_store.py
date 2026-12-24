@@ -166,6 +166,21 @@ def test_initialize_again_keeps_existing_rows_and_restores_missing_ones(
     assert audited_tools(store) == ["kept"]
 
 
+def test_a_change_to_the_company_is_seen_at_once_and_a_reset_undoes_it(
+    store: Store, path: Path
+) -> None:
+    def dana() -> tuple[str, set[Role]]:
+        with store.read() as tx:
+            user = load_directory(tx).users[DANA]
+        return user.name, set(user.roles)
+
+    before = dana()
+    execute(path, "UPDATE users SET name = 'Renamed', roles = '[\"it\"]' WHERE id = 'dana'")
+    assert dana() == ("Renamed", {Role.IT})
+    store.reset()
+    assert dana() == before == ("Dana Lee", {Role.EMPLOYEE})
+
+
 INITIALIZE_ROUNDS = 10
 
 

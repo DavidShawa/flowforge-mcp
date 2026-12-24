@@ -1,13 +1,15 @@
 """The SQLite file: its transactions, and the seed data that every new file gets."""
 
+import json
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 
-from sqlalchemy import URL, Connection, ExceptionContext, create_engine, event, insert, select
+from sqlalchemy import URL, Connection, ExceptionContext, create_engine, event, func, insert, select
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -144,14 +146,32 @@ def _create(conn: Connection) -> None:
     add_missing_texts(conn)
 
 
+_all_users = select(
+    func.json_group_array(
+        func.json_array(users.c.id, users.c.name, users.c.department_id, func.json(users.c.roles))
+    )
+)
+_all_departments = select(
+    func.json_group_array(
+        func.json_array(departments.c.id, departments.c.name, departments.c.manager_id)
+    )
+)
+
+
 def load_directory(tx: Tx) -> Directory:
+    return _directory(tx.scalars(_all_users).one(), tx.scalars(_all_departments).one())
+
+
+# Every call reads the rows again and only saves the work of decoding them, so nothing is outdated.
+@lru_cache(maxsize=4)
+def _directory(all_users: str, all_departments: str) -> Directory:
     return Directory(
         users={
-            row.id: User(row.id, row.name, row.department_id, frozenset(map(Role, row.roles)))
-            for row in tx.execute(select(users))
+            id_: User(id_, name, department_id, frozenset(map(Role, roles)))
+            for id_, name, department_id, roles in json.loads(all_users)
         },
         departments={
-            row.id: Department(row.id, row.name, row.manager_id)
-            for row in tx.execute(select(departments))
+            id_: Department(id_, name, manager_id)
+            for id_, name, manager_id in json.loads(all_departments)
         },
     )
