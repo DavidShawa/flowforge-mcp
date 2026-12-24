@@ -176,7 +176,7 @@ def get_audit_log(
     view = AuditRows(
         rows=[audit_row(entry) for entry in entries],
         total_matches=total,
-        note=_left_out(total, limit),
+        note=_left_out(total, limit, MAX_AUDIT_ROWS),
     )
     filters = {"actor": actor, "tool": tool, "outcome": outcome}
     asked = {name: value for name, value in filters.items() if value is not None}
@@ -184,10 +184,9 @@ def get_audit_log(
     return Done(view, target_type, instance_id, AuditDetail(filters=asked))
 
 
-def _left_out(total: int, limit: int) -> str | None:
+def _left_out(total: int, limit: int, most: int) -> str | None:
     if total <= limit:
         return None
-    most = MAX_AUDIT_ROWS
     more = f", or raise limit, which can be up to {most}" if limit < most else ""
     return (
         f"Only the newest {limit} of {total} matches are shown. To see the others, narrow the "
