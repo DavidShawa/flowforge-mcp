@@ -74,8 +74,8 @@ def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
 
 def next_instance_id(tx: Tx) -> InstanceId:
     """`REQ-0001`, `REQ-0002`, ..."""
-    newest, _ = newest_instances(tx, 1)
-    number = int(newest[0].removeprefix("REQ-")) + 1 if newest else 1
+    newest = tx.scalar(select(instances.c.id).order_by(*newest_first).limit(1))
+    number = int(newest.removeprefix("REQ-")) + 1 if newest else 1
     return InstanceId(f"REQ-{number:04d}")
 
 
@@ -130,6 +130,7 @@ def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
         values = asdict(task) | {"instance_id": state.id, "position": position}
         del values["candidates"], values["handovers"]
         if task.id in stored:
+            del values["id"]  # or SQLite reads whole tables for rows that refer to it
             tx.execute(update(tasks).where(tasks.c.id == task.id).values(values))
         else:
             tx.execute(insert(tasks).values(values))
