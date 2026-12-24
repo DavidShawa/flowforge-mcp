@@ -2,7 +2,9 @@
 
 import json
 import sqlite3
+import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -23,7 +25,45 @@ BUSY_TIMEOUT_SECONDS = 5.0
 
 
 class StoreBusy(Exception):
-    """Another process held the lock for longer than the busy timeout. Nothing was changed."""
+    """The write lock was not free within the busy timeout. Nothing was changed."""
+
+
+class _Turns:
+    """One caller at a time, in the order in which they came.
+
+    SQLite does not queue the callers that wait for its write lock. Each one sleeps and tries again,
+    so under load one can be unlucky for seconds while others pass it.
+    """
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._waiting: deque[threading.Event] = deque()
+        self._taken = False
+
+    @contextmanager
+    def next(self, timeout: float) -> Iterator[None]:
+        self._take(timeout)
+        try:
+            yield
+        finally:
+            with self._guard:
+                if self._waiting:
+                    self._waiting.popleft().set()
+                else:
+                    self._taken = False
+
+    def _take(self, timeout: float) -> None:
+        with self._guard:
+            if not self._taken:
+                self._taken = True
+                return
+            called = threading.Event()
+            self._waiting.append(called)
+        if not called.wait(timeout):
+            with self._guard:
+                if not called.is_set():  # or it was called just now
+                    self._waiting.remove(called)
+                    raise StoreBusy
 
 
 class Store:
@@ -34,6 +74,7 @@ class Store:
         self._busy_timeout = busy_timeout
         self._engine = create_engine(
             URL.create("sqlite", database=str(path)),
+            pool_size=0,  # No limit. The callers have few threads, and none has to wait for a read.
             # isolation_level None stops the driver from issuing its own BEGIN.
             connect_args={"timeout": busy_timeout, "isolation_level": None},
         )
@@ -41,6 +82,7 @@ class Store:
         event.listen(self._engine, "begin", _begin)
         event.listen(self._engine, "handle_error", _raise_when_busy)
         self._writer = self._engine.execution_options(begin="BEGIN IMMEDIATE")
+        self._turns = _Turns()  # of this process. SQLite decides between processes
 
     def initialize(self) -> None:
         """Create tables and seed data in one transaction. Safe to run from five processes."""
@@ -58,14 +100,14 @@ class Store:
     @contextmanager
     def write(self) -> Iterator[Tx]:
         """BEGIN IMMEDIATE. Commits on normal exit, rolls back when the block raises."""
-        with Session(self._writer) as tx, tx.begin():
+        with self._turns.next(self._busy_timeout), Session(self._writer) as tx, tx.begin():
             tx.connection()  # a session begins lazily, and the lock is needed from the start
             yield tx
 
     @contextmanager
     def preview(self) -> Iterator[Tx]:
         """BEGIN IMMEDIATE. Always rolls back."""
-        with Session(self._writer) as tx:
+        with self._turns.next(self._busy_timeout), Session(self._writer) as tx:
             tx.connection()
             yield tx
 

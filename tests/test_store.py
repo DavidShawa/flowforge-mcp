@@ -3,6 +3,9 @@ import multiprocessing
 import sqlite3
 import sys
 import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -121,6 +124,13 @@ def raises(code: ErrorCode) -> Any:
 def audited_tools(store: Store) -> list[str]:
     with store.read() as tx:
         return [entry.tool for entry in list_audit(tx)]
+
+
+def wait_until(holds: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not holds():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
 
 
 # --- Creating the database ---
@@ -413,6 +423,49 @@ def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:
     with store.write() as tx:
         insert_audit(tx, audit("next"))
     assert audited_tools(store) == ["next"]
+
+def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(store: Store) -> None:
+    def write(name: str) -> None:
+        with store.write() as tx:
+            insert_audit(tx, audit(name))
+
+    names = [f"writer {number}" for number in range(8)]
+    threads = [threading.Thread(target=write, args=(name,)) for name in names]
+    with store.preview():
+        for place, thread in enumerate(threads, 1):
+            thread.start()
+            wait_until(lambda place=place: len(store._turns._waiting) == place)  # type: ignore[misc]
+    for thread in threads:
+        thread.join(10)
+    assert audited_tools(store) == names
+
+
+def test_a_writer_that_gives_up_does_not_keep_the_others_waiting(path: Path) -> None:
+    store = Store(path, busy_timeout=0.05)
+    store.initialize()
+    with store.write() as tx:
+        insert_audit(tx, audit("first"))
+        with ThreadPoolExecutor() as pool:
+            for attempt in [pool.submit(store.write().__enter__) for _ in range(3)]:
+                with pytest.raises(StoreBusy):
+                    attempt.result(10)
+    with store.write() as tx:
+        insert_audit(tx, audit("next"))
+    assert audited_tools(store) == ["first", "next"]
+
+
+def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Store) -> None:
+    everyone = threading.Barrier(64)
+
+    def read() -> int:
+        with store.read() as tx:
+            found = len(load_directory(tx).users)
+            everyone.wait(10)  # so that all of them hold a connection now
+            return found
+
+    with ThreadPoolExecutor(64) as pool:
+        assert [one.result(20) for one in [pool.submit(read) for _ in range(64)]] == [10] * 64
+
 
 
 def test_preview_shows_its_changes_inside_and_leaves_nothing_behind(store: Store) -> None:
