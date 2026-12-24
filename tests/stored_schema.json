@@ -33,5 +33,6 @@
   "task_handovers_by_giver": "CREATE INDEX task_handovers_by_giver ON task_handovers (from_user)",
   "tasks_by_actor": "CREATE INDEX tasks_by_actor ON tasks (acted_by)",
   "tasks_by_instance": "CREATE INDEX tasks_by_instance ON tasks (instance_id)",
-  "instance_texts": "CREATE TABLE instance_texts (\n\tinstance_id VARCHAR NOT NULL, \n\tfolded VARCHAR NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)"
+  "instance_texts": "CREATE TABLE instance_texts (\n\tinstance_id VARCHAR NOT NULL, \n\tfolded VARCHAR NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
+  "tasks_pending": "CREATE INDEX tasks_pending ON tasks (status, id) WHERE status = 'pending'"
 }

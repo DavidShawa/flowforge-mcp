@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
-from typing import Literal
+from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, exists, func, or_, select, true
+from sqlalchemy import ColumnElement, Select, exists, func, or_, select, true
 
 from flowforge.audit_detail import read_detail
 from flowforge.core.directory import UserId
@@ -17,6 +17,7 @@ from flowforge.store.schema import (
     instance_texts,
     instances,
     is_open,
+    is_pending,
     process_versions,
     reminder_recipients,
     reminders,
@@ -69,8 +70,23 @@ def _has_handover(*where: ColumnElement[bool]) -> ColumnElement[bool]:
     return instances.c.id.in_(select(tasks.c.instance_id).join(task_handovers).where(*where))
 
 
-def _awaits(user_id: UserId) -> ColumnElement[bool]:
-    return _has_task(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
+def _waiting_for(user_id: UserId, *columns: ColumnElement[Any]) -> Select[Any]:
+    """Of the pending tasks that list the user as a candidate.
+
+    SQLite has to start with the pending tasks of everyone. Those are few, while the tasks that one
+    person ever had grow with the years. Most people never had one, and for them it reads nothing.
+    """
+    held = unindexed(tasks.c.id) == task_candidates.c.task_id
+    ever = task_candidates.alias()
+    return (
+        select(*columns)
+        .join_from(tasks, task_candidates, held)
+        .where(
+            exists().where(ever.c.user_id == user_id),
+            is_pending,
+            task_candidates.c.user_id == user_id,
+        )
+    )
 
 
 def _involves(user_id: UserId, involvement: Involvement) -> ColumnElement[bool]:
@@ -78,7 +94,7 @@ def _involves(user_id: UserId, involvement: Involvement) -> ColumnElement[bool]:
         case "started_by_me":
             return instances.c.applicant_id == user_id
         case "waiting_for_me":
-            return _awaits(user_id)
+            return instances.c.id.in_(_waiting_for(user_id, tasks.c.instance_id))
         case "acted_on_by_me":
             decided = select(tasks.c.instance_id).where(tasks.c.acted_by == user_id)
             return or_(
@@ -141,9 +157,13 @@ def tasks_awaiting(
         .where(of_it, reminder_recipients.c.task_id == tasks.c.id)
     )
     waiting = (
-        select(tasks.c.id, tasks.c.instance_id, tasks.c.position, reminded.label("reminded"))
-        .join(task_candidates)
-        .where(tasks.c.status == "pending", task_candidates.c.user_id == user_id)
+        _waiting_for(
+            user_id,
+            tasks.c.id,
+            tasks.c.instance_id,
+            tasks.c.position,
+            reminded.label("reminded"),
+        )
         .cte("waiting")
         .prefix_with("MATERIALIZED")  # as in find_instances()
     )

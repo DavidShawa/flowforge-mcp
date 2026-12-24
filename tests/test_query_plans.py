@@ -191,6 +191,15 @@ def test_earlier_decisions_are_read_from_the_newest_on(busy: Office) -> None:
     assert not any("ORDER BY" in step for step in steps)
 
 
+def test_the_pending_list_starts_with_what_is_pending(busy: Office) -> None:
+    """And not with every task that the person ever had."""
+    seen = plans(busy.store, lambda: CALLS["pending"](busy))
+    [steps] = [steps for sql, steps in seen if "FROM waiting" in sql]
+    assert "SEARCH tasks USING INDEX tasks_pending (status=?)" in steps
+    [candidates] = [step for step in steps if step.startswith("SEARCH task_candidates USING")]
+    assert candidates.endswith("(task_id=? AND user_id=?)")
+
+
 def test_only_a_text_search_by_an_admin_reads_the_text_of_every_request(busy: Office) -> None:
     """An index cannot find a text that starts anywhere in a value."""
     seen = plans(busy.store, lambda: search("alice", text="scope")(busy))
