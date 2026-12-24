@@ -47,8 +47,8 @@ HOW_TO_READ = [
     "envelope as text and as structured content.",
     "successful_calls_per_second leaves out refused calls. It is given over the runs.",
     "limits comes from a separate run with a profiler, so its times are not results.",
-    "Caches are warm: every client makes one call before the clock starts, and the file fits into "
-    "memory.",
+    "Caches are warm: with one client, every look-up runs once before the clock starts. The file "
+    "fits into memory.",
 ]
 
 
