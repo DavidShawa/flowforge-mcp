@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from office import dump
 
-from bench import dataset, load, race, seed
+from bench import crowd, dataset, load, race, seed
 from bench.callers import answer
 from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
@@ -174,3 +174,10 @@ def test_the_mixed_load_reads_starts_and_approves_without_errors(tmp_path: Path,
     assert report["all"]["by_code"].keys() == {"ok"}
     assert {"approve_request", "start_process_instance"} <= report["operations"].keys()
     assert {"get_instance", "list_pending_approvals"} <= report["operations"].keys()
+
+
+def test_a_crowd_that_never_pauses_gets_only_answers(tmp_path: Path) -> None:
+    made = seed.make(tmp_path / "data", seed=7, scale=0.001, cap=GIGABYTE)
+    report = crowd.crowd_report(made, threads=32, seconds=0.5)
+    assert report["by_code"].keys() == {"ok"}
+    assert report["logged"]["calls_without_an_audit_row"] == 0
