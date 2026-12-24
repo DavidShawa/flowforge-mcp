@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, delete, func, insert, select, update
+from sqlalchemy import ColumnElement, Select, Table, delete, func, insert, select, update
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
@@ -104,7 +104,8 @@ def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
     )
     folded = folded_text(state.id, state.form)
     tx.execute(insert(instance_texts).values(instance_id=state.id, folded=folded))
-    _save_tokens_and_tasks(tx, state)
+    _save_tokens(tx, state, [])
+    _save_tasks(tx, state, [])
 
 
 def save_instance(tx: Tx, state: InstanceState) -> None:
@@ -123,34 +124,52 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
         .where(instance_texts.c.instance_id == state.id, instance_texts.c.folded != folded)
         .values(folded=folded)
     )
-    _save_tokens_and_tasks(tx, state)
+    _save_tokens(tx, state, _load_tokens(tx, [state.id])[state.id])
+    _save_tasks(tx, state, _load_tasks(tx, [state.id])[state.id])
 
 
-def _save_tokens_and_tasks(tx: Tx, state: InstanceState) -> None:
-    tx.execute(delete(tokens).where(tokens.c.instance_id == state.id))
-    for position, token in enumerate(state.tokens):
-        tx.execute(
-            insert(tokens).values(asdict(token) | {"instance_id": state.id, "position": position})
-        )
+def _save_tokens(tx: Tx, state: InstanceState, stored: Sequence[Token]) -> None:
+    if list(state.tokens) != stored:
+        rows = [
+            asdict(token) | {"instance_id": state.id, "position": position}
+            for position, token in enumerate(state.tokens)
+        ]
+        _replace(tx, tokens.c.instance_id == state.id, tokens, rows)
 
-    stored = set(tx.scalars(select(tasks.c.id).where(tasks.c.instance_id == state.id)))
-    if dropped := stored - {task.id for task in state.tasks}:
+
+def _save_tasks(tx: Tx, state: InstanceState, stored: Sequence[Task]) -> None:
+    """Writes only what differs from the stored tasks, because a command changes few of them."""
+    before = {task.id: (position, task) for position, task in enumerate(stored)}
+    if dropped := before.keys() - {task.id for task in state.tasks}:
         raise ValueError(f"tasks are never deleted, but the state lacks {sorted(dropped)}")
-    tx.execute(delete(task_candidates).where(task_candidates.c.task_id.in_(stored)))
-    tx.execute(delete(task_handovers).where(task_handovers.c.task_id.in_(stored)))
     for position, task in enumerate(state.tasks):
+        old_position, old = before.get(task.id, (None, None))
+        if old == task and old_position == position:
+            continue
         values = asdict(task) | {"instance_id": state.id, "position": position}
         del values["candidates"], values["handovers"]
-        if task.id in stored:
+        if old is None:
+            tx.execute(insert(tasks).values(values))
+        else:
             del values["id"]  # or SQLite reads whole tables for rows that refer to it
             tx.execute(update(tasks).where(tasks.c.id == task.id).values(values))
-        else:
-            tx.execute(insert(tasks).values(values))
-        for user_id in task.candidates:
-            tx.execute(insert(task_candidates).values(task_id=task.id, user_id=user_id))
-        for number, handover in enumerate(task.handovers):
-            row = asdict(handover) | {"task_id": task.id, "position": number}
-            tx.execute(insert(task_handovers).values(row))
+        if old is None or old.candidates != task.candidates:
+            people = [{"task_id": task.id, "user_id": user_id} for user_id in task.candidates]
+            _replace(tx, task_candidates.c.task_id == task.id, task_candidates, people)
+        if old is None or old.handovers != task.handovers:
+            handovers = [
+                asdict(handover) | {"task_id": task.id, "position": number}
+                for number, handover in enumerate(task.handovers)
+            ]
+            _replace(tx, task_handovers.c.task_id == task.id, task_handovers, handovers)
+
+
+def _replace(
+    tx: Tx, old: ColumnElement[bool], table: Table, rows: Sequence[Mapping[str, Any]]
+) -> None:
+    tx.execute(delete(table).where(old))
+    if rows:
+        tx.execute(insert(table), rows)
 
 
 def listed(ids: Iterable[str]) -> Select[tuple[str]]:

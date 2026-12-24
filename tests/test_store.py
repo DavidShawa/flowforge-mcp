@@ -617,6 +617,28 @@ def test_unknown_instances_and_tasks_are_not_found(store: Store) -> None:
             instance_of_task(tx, TaskId("T1"))
 
 
+def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> None:
+    first, second = pending("T1", MAYA, FIONA), pending("T2", FRANK, token="K2")
+    state = running("REQ-0001", first, second)
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), state)
+    execute(
+        path,
+        *(
+            f"CREATE TRIGGER {table}_{verb} BEFORE {verb} ON {table} WHEN {row}.{column} = 'T2' "
+            "BEGIN SELECT RAISE(ABORT, 'T2 was written'); END"
+            for table, column in (("tasks", "id"), ("task_candidates", "task_id"))
+            for verb, row in (("INSERT", "new"), ("UPDATE", "new"), ("DELETE", "old"))
+        ),
+    )
+    approved = replace(first, status="approved", acted_by=MAYA, candidates=frozenset({MAYA}))
+    with store.write() as tx:
+        save_instance(tx, replace(state, tasks=(approved, second)))
+        assert load_instance(tx, state.id).state.tasks == (approved, second)
+    with pytest.raises(IntegrityError, match="T2 was written"), store.write() as tx:
+        save_instance(tx, replace(state, tasks=(approved, replace(second, status="cancelled"))))
+
+
 def test_a_state_that_lost_a_task_is_refused(store: Store) -> None:
     state = running("REQ-0001", pending("T1", MAYA))
     with store.write() as tx:
