@@ -352,3 +352,91 @@ Each of the two long lists was asked for only 9 to 12 times in a run before, and
 
 - **The longest list alone:** 87% is inside SQLite. The first query looks up the status of all 65,904 tasks that this person ever had, to find the 1,405 that wait. That takes 18 to 19 ms, with or without the order and the reminders. The length of the list and the limit hardly matter: 19 ms for one task and 21 ms for 50. So the time still grows with the history of a person. An index of the pending tasks would help, and is not part of this unit.
 - **The p99 over HTTP:** not traced. In the direct load with a clock on the write lock, callers spent about 59% of their time waiting for it, and the longest wait was up to 2.4 s, while nobody held it for longer than about 0.04 s. Waiting callers retry and do not queue, as before.
+
+# After unit 1.6: the loose ends
+
+[after-1.6.json](after-1.6.json) was measured on commit `7d29bf8` with the same command, on the same machine, five runs each. [phase1.md](phase1.md) compares it with the baseline. This section says what changed since 1.5, and what each change costs.
+
+## Writers take turns
+
+SQLite does not queue the callers that wait for its write lock. Each one sleeps and tries again. Now the writers of one process queue in the `Store`, in the order in which they came, and only the first one asks SQLite for the lock. The old and the new code took turns, five runs of 10 seconds each on fresh copies of one dataset. Both sides had the new connection pool and the new queries.
+
+| 16 clients, 80% reads, median (range of the runs) | Without the queue, direct | With it, direct | Without the queue, HTTP | With it, HTTP |
+| --- | --- | --- | --- | --- |
+| Successful calls per second | 529 (520 to 533) | 535 (533 to 546) | 355 (345 to 367) | 366 (364 to 369) |
+| p99 | 283 ms (278 to 341) | 157 ms (155 to 161) | 469 ms (462 to 481) | 156 ms (153 to 161) |
+| Slowest call | 1,130 ms (1,010 to 1,537) | 216 ms (202 to 245) | 1,695 ms (1,500 to 2,059) | 225 ms (215 to 231) |
+| Median | 9 ms (9 to 10) | **23 ms (22 to 23)** | 18 ms (17 to 19) | **34 ms (34 to 35)** |
+
+**The median got worse.** Before, most callers passed the unlucky ones. Now everybody waits for about the same time.
+
+Two other costs were measured. Threads that never pause get about 5% fewer calls per second. A second process that writes to the same file did not wait longer than before: its slowest start took 48, 81 and 134 ms with the queue, and 159, 361 and 689 ms without it.
+
+A call can now wait for up to five seconds in the queue and for five more in SQLite, when another process holds the file that long.
+
+## The connection pool has no limit
+
+With at most 15 connections, one thread could wait for one until it gave up after 30 seconds. `bench/crowd.py` shows it, with threads that never pause. One run each:
+
+| 64 threads for 35 s | Before | After |
+| --- | --- | --- |
+| Calls: successful, `INTERNAL_ERROR` | 51,415, 49 | 48,427, 0 |
+| Slowest call | 35 s | 0.08 s |
+
+Without a limit and without the queue, the slowest call took 5.0 s in a run of 8 seconds, just at the limit for `BUSY`. So the pool alone would only have moved the problem. The number of connections is still bounded, because each thread uses one at a time and `serve-http` runs tools in at most 40 threads.
+
+The mixed load with 64 clients had no error before or after. One run of 40 seconds each: the slowest call went from 2.5 to 0.31 s direct, and from 2.4 to 0.71 s over HTTP.
+
+To repeat it on the old and the new code:
+
+```sh
+mkdir /tmp/flowforge-old && git archive 83ef6c1 src | tar -x -C /tmp/flowforge-old
+PYTHONPATH=/tmp/flowforge-old/src uv run python -m bench.crowd
+uv run python -m bench.crowd
+```
+
+## The pending list starts with what is pending
+
+Unit 1.3 left out an index on pending tasks, because SQLite does not use it beside `task_candidates_by_user`. That is still so when the query stays as it was. The query now hides the task id from that index, so SQLite starts with the pending tasks of all people and checks for each whether the person is a candidate.
+
+Medians of five runs of the old code, and of three of the new code, on copies of one dataset, direct:
+
+| One client | Before | After |
+| --- | --- | --- |
+| `list_pending_approvals`, finance approver with 65,904 tasks ever | 20.4 ms | 3.8 ms |
+| `list_pending_approvals`, department manager with 9,505 | 6.4 ms | 2.7 ms |
+| `list_pending_approvals`, someone who never had a task | 0.70 ms | 0.78 ms |
+| `search_requests` with `waiting_for_me`, finance approver | 41.7 ms | 25.2 ms |
+| `search_requests` with `waiting_for_me`, someone who never had a task | 0.65 ms | 0.73 ms |
+| `start_process_instance` | 1.01 ms | 1.07 ms |
+| `approve_request` with its preview | 2.62 ms | 2.68 ms |
+| `reject_request` with its preview | 2.39 ms | 2.49 ms |
+| `resubmit_request` with another form | 1.25 ms | 1.35 ms |
+
+The writes include the queue, the index and the trigger below. The index takes 0.2 MB. In this dataset, a person with a short history does not exist: 981 of 1,010 people never had a task, and all others had more than 1,500. For someone with only a few, the list would take about 1 ms longer than before.
+
+## Earlier decisions of a new step
+
+`get_comment_context` read the audit log from its end until it had five earlier decisions of the step. When there were none, it read all of it: 1,000,000 rows, whose events Python decodes. Now it first looks for up to 101 requests on which the step was decided. With 100 or fewer, it reads only their rows of the log.
+
+| The query for earlier decisions, median of three calls | Before | After |
+| --- | --- | --- |
+| No decision yet, admin | 2,737 ms | 14 ms |
+| No decision yet, finance approver | 1,408 ms | 13 ms |
+| No decision yet, department manager | 586 ms | 13 ms |
+| The step has the name of a step in another process, finance approver | 395 ms | 30 ms |
+| Many decisions, finance approver | 25 to 31 ms | 25 to 31 ms |
+
+- **No index was added.** The 13 ms are a scan of the `tasks` table, so they grow with it. An index on the step would take 6.4 MB and make them 0, but the case in the fourth row would still take 23 ms.
+- **What is left:** a step with many decisions, of which the person may see fewer than five. For someone with few requests that took up to 248 ms, as before. The same holds for a step that was decided often, but not lately.
+
+## Search text that older code left outdated
+
+A process that still runs code from before 1.4 changes the form of a request and not its text for the search. This was repeated with that code (commit `8596ab2`) on an upgraded file. The request was resubmitted with "Sextant" instead of "Astrolabe". The search still found it by the old word, and a restart did not change that.
+
+A trigger in the file now drops the text when a form changes, whichever code changes it. The new code writes the new text right after that. After older code, the text is missing until the next start of any new process, which adds it. Until then a text search does not find that request.
+
+## What was not changed
+
+- **`BUSY` still says "Another process is using the database".** That is text for agents. No call got it in any run of this unit.
+- **`search_requests` by a finance approver** takes 85 ms alone and is now the slowest call of the mixed load. It has to look up each of the 63,000 requests that this person can see.
