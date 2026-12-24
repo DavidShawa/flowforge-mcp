@@ -12,8 +12,18 @@ ROOT = Path(__file__).parent.parent
 STORED_SCHEMA = Path(__file__).parent / "stored_schema.json"
 
 CHINESE = re.compile(r"[\u3400-\u9fff]+")
-ENGLISH_ONLY = ["src/**/*", "tests/*.py", "README.md", "AGENTS.md", "docs/*.md", "Dockerfile"]
-TEXT_SUFFIXES = {".py", ".js", ".html", ".css", ".json", ".md", ".svg", ""}
+ENGLISH_ONLY = [
+    "src/**/*",
+    "bench/*.py",
+    "tests/*.py",
+    "scripts/*",
+    ".github/workflows/*.yml",
+    "README.md",
+    "AGENTS.md",
+    "docs/**/*.md",
+    "Dockerfile",
+]
+TEXT_SUFFIXES = {".py", ".js", ".html", ".css", ".json", ".md", ".svg", ".yml", ""}
 CHINESE_ON_PURPOSE = {
     "src/flowforge/web/static/index.html": {"这个页面需要"},
     "tests/test_usecases.py": {"审批"},

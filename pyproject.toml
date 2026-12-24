@@ -28,6 +28,7 @@ packages = ["src/flowforge"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # the tests of bench/, which is not installed
 
 [tool.ruff]
 line-length = 100
@@ -38,4 +39,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+files = ["src", "bench"]
