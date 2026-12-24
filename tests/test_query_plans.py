@@ -1,0 +1,177 @@
+"""No call that people repeat all day reads a whole table that grows with the requests."""
+
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from office import Office
+from sqlalchemy import Engine, event
+
+from flowforge.store import Store
+from flowforge.store.schema import metadata
+from flowforge.web.board import read_requests
+
+GROWING = (
+    "instances|tokens|tasks|task_candidates|task_handovers|notifications|reminders|"
+    "reminder_recipients|idempotency_keys|audit_log"
+)
+SCAN = re.compile(rf"SCAN ({GROWING})\b")
+
+
+@pytest.fixture
+def busy(countersigned: Office) -> Office:
+    """REQ-0001 by dana waits for fiona and frank, and three more for maya."""
+    for _ in range(3):
+        countersigned.buy()
+    return countersigned
+
+
+@contextmanager
+def statements() -> Iterator[list[tuple[str, Any]]]:
+    seen: list[tuple[str, Any]] = []
+
+    def note(_conn: Any, _cursor: Any, sql: str, parameters: Any, *_: Any) -> None:
+        seen.append((sql, parameters))
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+
+
+def plans(store: Store, call: Callable[[], object]) -> list[tuple[str, list[str]]]:
+    """Every statement that the call ran, with its plan. A plan does not depend on the number of
+    rows, because the product never runs ANALYZE."""
+    with statements() as seen:
+        call()
+    with store.read() as tx:
+        return [
+            (
+                sql,
+                [
+                    row[3]
+                    for row in tx.connection().exec_driver_sql(
+                        f"EXPLAIN QUERY PLAN {sql}", parameters
+                    )
+                ],
+            )
+            for sql, parameters in seen
+            # An INSERT shows a scan for its foreign keys. It only runs while one is violated.
+            if sql.startswith(("SELECT", "UPDATE", "DELETE"))
+        ]
+
+
+def scans(plan: tuple[str, list[str]]) -> bool:
+    sql, steps = plan
+    # The newest rows are read from the end of an index or of the log, and the reading stops there.
+    stops = "LIMIT" in sql and "WHERE" not in sql and not any("TEMP B-TREE" in s for s in steps)
+    return not stops and any(SCAN.match(step) for step in steps)
+
+
+def look(user: str, tool: str, /, **arguments: Any) -> Callable[[Office], object]:
+    return lambda office: office.ok(user, tool, **arguments)
+
+
+def search(user: str, **arguments: Any) -> Callable[[Office], object]:
+    return look(user, "search_requests", **arguments)
+
+
+def log(user: str, **arguments: Any) -> Callable[[Office], object]:
+    return look(user, "get_audit_log", **arguments)
+
+
+FORM = {"item": "Oscilloscope", "amount": 8000}
+CALLS: dict[str, Callable[[Office], object]] = {
+    "pending": look("fiona", "list_pending_approvals"),
+    "instance": look("dana", "get_instance", instance_id="REQ-0001"),
+    "instance, by a candidate": look("fiona", "get_instance", instance_id="REQ-0001"),
+    "search": search("fiona", text="scope"),
+    "search, own": search("dana", involvement="started_by_me"),
+    "search, waiting": search("fiona", involvement="waiting_for_me"),
+    "search, acted on": search("maya", involvement="acted_on_by_me"),
+    "search, of a process": search("dana", process_key="purchase_approval"),
+    "search, running": search("dana", status="running"),
+    "search, completed": search("dana", status="completed"),
+    "search, running, admin": search("alice", status="running"),
+    "log of a request": log("dana", instance_id="REQ-0001"),
+    "log of a request, by tool": log("dana", instance_id="REQ-0001", tool="get_instance"),
+    "log of a request, by outcome": log("dana", instance_id="REQ-0001", outcome="denied"),
+    "log of a request, by actor": log("dana", instance_id="REQ-0001", actor="maya"),
+    "log of a person": log("alice", actor="dana"),
+    "log of refused calls": log("alice", outcome="denied"),
+    "start": look(
+        "dana", "start_process_instance", process_key="purchase_approval", form=FORM,
+        idempotency_key="k1",
+    ),
+    "approve": lambda office: office.approve("maya", "REQ-0002"),
+    "reject": lambda office: office.reject("maya", "Too expensive", "REQ-0003"),
+    "transfer": lambda office: office.transfer("maya", "marcus", "REQ-0004"),
+    "remind": look("dana", "remind_approvers", instance_id="REQ-0002"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", CALLS)
+def test_a_call_does_not_read_a_whole_table(busy: Office, name: str) -> None:
+    seen = plans(busy.store, lambda: CALLS[name](busy))
+    assert seen
+    assert [plan for plan in seen if scans(plan)] == []
+
+
+def test_a_look_at_a_table_without_an_index_is_noticed(busy: Office) -> None:
+    [index] = [i for i in metadata.tables["tasks"].indexes if i.name == "tasks_by_instance"]
+    with busy.store.write() as tx:
+        index.drop(tx.connection())
+    seen = plans(busy.store, lambda: CALLS["pending"](busy))
+    assert any(scans(plan) for plan in seen)
+
+
+def test_every_index_is_there_for_a_call(busy: Office) -> None:
+    used = " ".join(
+        step
+        for call in CALLS.values()
+        for _, steps in plans(busy.store, lambda call=call: call(busy))  # type: ignore[misc]
+        for step in steps
+    )
+    names = {str(index.name) for table in metadata.tables.values() for index in table.indexes}
+    assert {name for name in names if not re.search(rf"\b{name}\b", used)} == set()
+
+
+@pytest.mark.parametrize(
+    ("name", "best"),
+    [
+        ("log of a request, by tool", "audit_log_by_target"),
+        ("log of a request, by outcome", "audit_log_by_target"),
+        ("log of a request, by actor", "audit_log_by_target"),
+        ("instance, by a candidate", "tasks_by_instance"),
+    ],
+)
+def test_the_index_with_the_fewest_rows_is_chosen(busy: Office, name: str, best: str) -> None:
+    """Without statistics, SQLite could as well look up every row of a person or an outcome."""
+    seen = [steps for _, steps in plans(busy.store, lambda: CALLS[name](busy))]
+    found = " ".join(step for steps in seen for step in steps)
+    assert best in found
+    others = {"audit_log_by_actor", "audit_log_not_ok", "task_candidates_by_user"}
+    assert {other for other in others if other in found} == set()
+
+
+def test_earlier_decisions_are_read_from_the_newest_on(busy: Office) -> None:
+    """The log is read until there are enough of them. Sorting would need every row first."""
+    task_id = busy.task("maya", "REQ-0002")
+    seen = plans(busy.store, lambda: busy.ok("maya", "get_comment_context", task_id=task_id))
+    [steps] = [steps for sql, steps in seen if "FROM audit_log JOIN" in sql]
+    assert steps[0] == "SCAN audit_log"
+    assert not any("ORDER BY" in step for step in steps)
+
+
+def test_the_live_page_reads_only_its_newest_requests(busy: Office) -> None:
+    def board() -> None:
+        with busy.store.read() as tx:
+            read_requests(tx)
+
+    whole = [sql for sql, steps in plans(busy.store, board) if scans((sql, steps))]
+    assert [" ".join(sql.split()) for sql in whole] == [
+        "SELECT count(*) AS count_1 FROM instances"  # from an index, in 0.1 ms for 100,000
+    ]

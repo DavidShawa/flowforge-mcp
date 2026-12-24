@@ -9,6 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import URL, Connection, ExceptionContext, create_engine, event, insert, select
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from flowforge.core.directory import Department, Directory, Role, User
 from flowforge.seed import DEPARTMENTS, USERS
@@ -125,7 +126,12 @@ def _begin(conn: Connection) -> None:
 
 
 def _create(conn: Connection) -> None:
-    metadata.create_all(conn)
+    # Not create_all(), which adds no index to a table that exists. The order of the indexes is the
+    # same in every file, because SQLite can choose between two equal ones by it.
+    for table in metadata.sorted_tables:
+        conn.execute(CreateTable(table, if_not_exists=True))
+        for index in sorted(table.indexes, key=lambda index: str(index.name)):
+            conn.execute(CreateIndex(index, if_not_exists=True))
     existing = set(conn.scalars(select(departments.c.id)))
     for department in DEPARTMENTS:
         if department.id not in existing:

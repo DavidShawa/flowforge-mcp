@@ -19,5 +19,18 @@
   "task_handovers": "CREATE TABLE task_handovers (\n\ttask_id VARCHAR NOT NULL, \n\tposition INTEGER NOT NULL, \n\tfrom_user VARCHAR NOT NULL, \n\tto_user VARCHAR NOT NULL, \n\tcomment VARCHAR, \n\tPRIMARY KEY (task_id, position), \n\tFOREIGN KEY(task_id) REFERENCES tasks (id), \n\tFOREIGN KEY(from_user) REFERENCES users (id), \n\tFOREIGN KEY(to_user) REFERENCES users (id)\n)",
   "tasks": "CREATE TABLE tasks (\n\tid VARCHAR NOT NULL, \n\tinstance_id VARCHAR NOT NULL, \n\tposition INTEGER NOT NULL, \n\ttoken_id VARCHAR NOT NULL, \n\tnode_id VARCHAR NOT NULL, \n\tround INTEGER NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tacted_by VARCHAR, \n\tcomment VARCHAR, \n\tcancelled_by VARCHAR, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id), \n\tFOREIGN KEY(acted_by) REFERENCES users (id), \n\tCONSTRAINT fk_task_cancelled_by FOREIGN KEY(cancelled_by) REFERENCES tasks (id) DEFERRABLE INITIALLY DEFERRED\n)",
   "tokens": "CREATE TABLE tokens (\n\tinstance_id VARCHAR NOT NULL, \n\tid VARCHAR NOT NULL, \n\tposition INTEGER NOT NULL, \n\tnode_id VARCHAR NOT NULL, \n\tarrived_via VARCHAR, \n\tPRIMARY KEY (instance_id, id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
-  "users": "CREATE TABLE users (\n\tid VARCHAR NOT NULL, \n\tname VARCHAR NOT NULL, \n\tdepartment_id VARCHAR NOT NULL, \n\troles JSON NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(department_id) REFERENCES departments (id)\n)"
+  "users": "CREATE TABLE users (\n\tid VARCHAR NOT NULL, \n\tname VARCHAR NOT NULL, \n\tdepartment_id VARCHAR NOT NULL, \n\troles JSON NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(department_id) REFERENCES departments (id)\n)",
+  "audit_log_by_actor": "CREATE INDEX audit_log_by_actor ON audit_log (actor_id)",
+  "audit_log_by_target": "CREATE INDEX audit_log_by_target ON audit_log (target_id)",
+  "audit_log_by_task": "CREATE INDEX audit_log_by_task ON audit_log (lower(target_id)) WHERE target_type = 'task'",
+  "audit_log_not_ok": "CREATE INDEX audit_log_not_ok ON audit_log (outcome) WHERE outcome != 'ok'",
+  "instances_by_age": "CREATE INDEX instances_by_age ON instances (length(id), id)",
+  "instances_by_applicant": "CREATE INDEX instances_by_applicant ON instances (applicant_id)",
+  "instances_open": "CREATE INDEX instances_open ON instances (status) WHERE status != 'completed'",
+  "notifications_by_instance": "CREATE INDEX notifications_by_instance ON notifications (instance_id)",
+  "reminders_by_instance": "CREATE INDEX reminders_by_instance ON reminders (instance_id)",
+  "task_candidates_by_user": "CREATE INDEX task_candidates_by_user ON task_candidates (user_id, task_id)",
+  "task_handovers_by_giver": "CREATE INDEX task_handovers_by_giver ON task_handovers (from_user)",
+  "tasks_by_actor": "CREATE INDEX tasks_by_actor ON tasks (acted_by)",
+  "tasks_by_instance": "CREATE INDEX tasks_by_instance ON tasks (instance_id)"
 }

@@ -668,7 +668,7 @@ README 写明了这两点。
 
 `completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。换 PostgreSQL 时把这一步换成对实例行加锁。
 

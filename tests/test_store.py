@@ -1,3 +1,4 @@
+import json
 import multiprocessing
 import sqlite3
 import threading
@@ -61,11 +62,13 @@ from flowforge.store import (
     publish_draft,
     replace_draft,
     save_instance,
+    search_audit,
 )
 
 ALICE, DANA, MAYA, FIONA, FRANK, IVAN, INES = map(
     UserId, ["alice", "dana", "maya", "fiona", "frank", "ivan", "ines"]
 )
+STORED_SCHEMA = Path(__file__).parent / "stored_schema.json"
 NOW = datetime(2026, 12, 21, 10, 15, 0, 123456, tzinfo=UTC)
 
 
@@ -174,11 +177,11 @@ def initialize_repeatedly(directory: Path, barrier: Barrier) -> None:
         raise
 
 
-def test_five_processes_initialize_one_missing_file_at_once(tmp_path: Path, path: Path) -> None:
+def initialize_from_five_processes(directory: Path) -> None:
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(5)
     workers = [
-        context.Process(target=initialize_repeatedly, args=(tmp_path, barrier)) for _ in range(5)
+        context.Process(target=initialize_repeatedly, args=(directory, barrier)) for _ in range(5)
     ]
     for worker in workers:
         worker.start()
@@ -186,6 +189,9 @@ def test_five_processes_initialize_one_missing_file_at_once(tmp_path: Path, path
         worker.join(timeout=60)
     assert [worker.exitcode for worker in workers] == [0] * 5
 
+
+def test_five_processes_initialize_one_missing_file_at_once(tmp_path: Path, path: Path) -> None:
+    initialize_from_five_processes(tmp_path)
     Store(path).initialize()
     once = dump(path)
     for number in range(INITIALIZE_ROUNDS):
@@ -238,6 +244,55 @@ def test_a_file_from_before_transfers_reminders_and_keys_gets_their_tables(
     assert sorted(dump(path)) != complete
     store.initialize()
     assert sorted(dump(path)) == complete
+
+
+def without_indexes(directory: Path, source: Path) -> Path:
+    """The same rows in a file with the schema from before the indexes for speed."""
+    directory.mkdir()
+    old = directory / "flowforge.db"
+    schema: dict[str, str] = json.loads(STORED_SCHEMA.read_text("utf-8"))
+    tables = [name for name, sql in schema.items() if sql.startswith("CREATE TABLE")]
+    with closing(sqlite3.connect(old)) as conn, conn:
+        conn.execute("ATTACH ? AS source", (str(source),))
+        for name in (*tables, "one_draft_per_process"):
+            conn.execute(schema[name])
+        for table in tables:
+            conn.execute(f"INSERT INTO main.{table} SELECT * FROM source.{table}")
+    return old
+
+
+def fill(store: Store) -> None:
+    with store.write() as tx:
+        handed = replace(pending("REQ-0001-T1", FRANK), handovers=(Handover(MAYA, FRANK),))
+        insert_instance(tx, publish(tx, purchase()), running("REQ-0001", handed))
+        insert_reminder(tx, InstanceId("REQ-0001"), NOW, [handed])
+        insert_audit(tx, AuditEntry(NOW, DANA, "start", "instance", "REQ-0001", "ok"))
+        insert_audit(tx, AuditEntry(NOW, DANA, "approve", "task", "REQ-0001-T1", "denied"))
+
+
+def test_a_file_from_before_the_indexes_gets_them_and_keeps_its_rows(
+    store: Store, path: Path, tmp_path: Path
+) -> None:
+    fill(store)
+    complete = sorted(dump(path))
+    old = without_indexes(tmp_path / "old", path)
+    missing = set(complete) - set(dump(old))
+    assert missing and all(line.startswith("CREATE INDEX") for line in missing)
+    for _ in range(2):
+        Store(old).initialize()
+        assert sorted(dump(old)) == complete
+
+
+def test_five_processes_add_the_indexes_to_one_old_file_at_once(
+    store: Store, path: Path, tmp_path: Path
+) -> None:
+    fill(store)
+    for number in range(INITIALIZE_ROUNDS):
+        without_indexes(tmp_path / f"race-{number}", path)
+    initialize_from_five_processes(tmp_path)
+    for number in range(INITIALIZE_ROUNDS):
+        upgraded = tmp_path / f"race-{number}" / "flowforge.db"
+        assert sorted(dump(upgraded)) == sorted(dump(path))
 
 
 def test_reset_works_on_a_missing_file(path: Path) -> None:
@@ -708,6 +763,36 @@ def test_audit_entries_come_back_whole_in_the_order_written(store: Store) -> Non
             insert_audit(tx, entry)
     with store.read() as tx:
         assert list_audit(tx) == entries
+
+
+@pytest.mark.parametrize(
+    ("instance_id", "of_it", "of_others"),
+    [
+        ("REQ-1", ["REQ-1-T1", "REQ-1-T12", "req-1-t2", "REQ-1-T", "REQ-1-T%"], ["REQ-1-S9"]),
+        ("REQ_1", ["REQ_1-T1", "req_1-T_"], ["REQ-1-T1", "REQX1-T1"]),
+        ("REQ%1", ["REQ%1-T1"], ["REQ-1-T1", "REQ-001-T1", "REQ1-T1"]),
+        ("REQ/1", ["REQ/1-T/"], ["REQ1-T1", "REQ//1-T1"]),
+    ],
+)
+def test_the_log_of_a_request_has_the_refused_calls_on_its_tasks(
+    store: Store, instance_id: str, of_it: list[str], of_others: list[str]
+) -> None:
+    longer = [f"{instance_id}0-T1", f"{instance_id}-U1", f"{instance_id}-", f"X{instance_id}-T1"]
+    with store.write() as tx:
+        for task_id in (*of_it, *of_others, *longer):
+            insert_audit(tx, AuditEntry(NOW, DANA, "approve", "task", task_id, "denied"))
+        for kind, target in (
+            ("instance", instance_id),
+            ("instance", f"{instance_id}-T1"),
+            ("process", instance_id),
+            ("process", f"{instance_id}-T1"),
+        ):
+            insert_audit(tx, AuditEntry(NOW, DANA, "look", kind, target, "ok"))
+        rows, total = search_audit(
+            tx, 50, instance_id=InstanceId(instance_id), actor=None, tool=None, outcome=None
+        )
+    assert [row.target_id for row in rows] == [instance_id, *reversed(of_it)]
+    assert total == len(rows)
 
 
 def test_datetimes_are_utc_on_the_way_out_and_never_naive_on_the_way_in(store: Store) -> None:

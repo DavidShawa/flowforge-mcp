@@ -10,7 +10,7 @@ from sqlalchemy import ColumnElement, and_, func, insert, or_, select
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
 from flowforge.store.database import Tx
-from flowforge.store.schema import audit_log
+from flowforge.store.schema import audit_log, is_not_ok, on_a_task, unindexed
 
 Outcome = Literal["ok", "denied", "failed", "confirmation_required", "declined"]
 TargetType = Literal["process", "instance", "task"]
@@ -62,15 +62,29 @@ def search_audit(
 ) -> tuple[list[AuditEntry], int]:
     """Newest first, and how many rows match in total."""
     where: list[ColumnElement[bool]] = []
+    found_by_index = instance_id is not None
     if instance_id is not None:
-        target, kind = audit_log.c.target_id, audit_log.c.target_type
-        # A refused call on a task has the task as its target.
-        on_a_task = target.startswith(f"{instance_id}-T", autoescape=True)
-        where.append(
-            or_(and_(kind == "instance", target == instance_id), and_(kind == "task", on_a_task))
+        target = audit_log.c.target_id
+        # A refused call on a task has the task as its target, as the caller typed it. So the case
+        # does not matter. U is the letter after T.
+        any_case = func.lower(target)
+        of_its_tasks = and_(
+            on_a_task,
+            any_case >= func.lower(f"{instance_id}-T"),
+            any_case < func.lower(f"{instance_id}-U"),
         )
-    wanted = {"actor_id": actor, "tool": tool, "outcome": outcome}
-    where += [audit_log.c[name] == value for name, value in wanted.items() if value is not None]
+        of_itself = and_(audit_log.c.target_type == "instance", target == instance_id)
+        where.append(or_(of_itself, of_its_tasks))
+    if tool is not None:
+        where.append(audit_log.c.tool == tool)
+    if outcome is not None:
+        where.append(audit_log.c.outcome == outcome)
+        if outcome != "ok" and not found_by_index:
+            where.append(is_not_ok)
+            found_by_index = True
+    if actor is not None:
+        by = audit_log.c.actor_id
+        where.append((unindexed(by) if found_by_index else by) == actor)
     rows = tx.execute(
         select(*_audit_columns).where(*where).order_by(audit_log.c.id.desc()).limit(limit)
     )

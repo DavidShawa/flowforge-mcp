@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     JSON,
     Column,
+    ColumnElement,
     DateTime,
     Dialect,
     ForeignKey,
@@ -15,6 +16,8 @@ from sqlalchemy import (
     Table,
     TypeDecorator,
     UniqueConstraint,
+    func,
+    literal_column,
 )
 
 
@@ -257,3 +260,34 @@ sign_in_events = Table(
     Column("client_name", String),
     Column("event", String, nullable=False),
 )
+
+# --- Indexes ---
+# SQLite has no statistics about these tables, so it takes any index on a column that a query
+# compares, even when nearly every row matches. That is slower than reading the table. So there is
+# none for the requests that are completed or for the calls that succeeded.
+
+
+def unindexed(column: Column[str]) -> ColumnElement[str]:
+    """The same values, but SQLite does not look them up in an index. For a condition that should
+    only filter what a better index has found."""
+    return column.concat("")
+
+
+# Literals, because SQLite uses a partial index only when the query repeats its condition as text.
+on_a_task = audit_log.c.target_type == literal_column("'task'")
+is_open = instances.c.status != literal_column("'completed'")
+is_not_ok = audit_log.c.outcome != literal_column("'ok'")
+
+Index("instances_by_age", func.length(instances.c.id), instances.c.id)
+Index("instances_by_applicant", instances.c.applicant_id)
+Index("instances_open", instances.c.status, sqlite_where=is_open)
+Index("tasks_by_instance", tasks.c.instance_id)
+Index("tasks_by_actor", tasks.c.acted_by)
+Index("task_candidates_by_user", task_candidates.c.user_id, task_candidates.c.task_id)
+Index("task_handovers_by_giver", task_handovers.c.from_user)
+Index("notifications_by_instance", notifications.c.instance_id)
+Index("reminders_by_instance", reminders.c.instance_id)
+Index("audit_log_by_target", audit_log.c.target_id)
+Index("audit_log_by_task", func.lower(audit_log.c.target_id), sqlite_where=on_a_task)
+Index("audit_log_by_actor", audit_log.c.actor_id)
+Index("audit_log_not_ok", audit_log.c.outcome, sqlite_where=is_not_ok)

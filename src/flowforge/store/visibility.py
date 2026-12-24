@@ -17,10 +17,12 @@ from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
     audit_log,
     instances,
+    is_open,
     process_versions,
     task_candidates,
     task_handovers,
     tasks,
+    unindexed,
 )
 
 Involvement = Literal["started_by_me", "waiting_for_me", "acted_on_by_me"]
@@ -35,17 +37,23 @@ class Decision:
     at: datetime
 
 
-def _visible_to(viewer: UserId | None) -> ColumnElement[bool]:
+def _visible_to(viewer: UserId | None, only: InstanceId | None = None) -> ColumnElement[bool]:
     """The one rule for who may see a request: its applicant and anyone who has or had a task on it.
 
-    The viewer is None for an admin, who sees every request.
+    The viewer is None for an admin, who sees every request. With `only`, the rule is for that
+    request alone, and looks at its few tasks instead of all that the viewer ever had.
     """
     if viewer is None:
         return true()
+    is_applicant = instances.c.applicant_id == viewer
+    candidate, giver = task_candidates.c.user_id, task_handovers.c.from_user
+    if only is None:
+        return or_(is_applicant, _has_task(candidate == viewer), _has_handover(giver == viewer))
+    of_it = tasks.c.instance_id == only
     return or_(
-        instances.c.applicant_id == viewer,
-        _has_task(task_candidates.c.user_id == viewer),
-        _transferred_by(viewer),
+        is_applicant,
+        _has_task(of_it, unindexed(candidate) == viewer),
+        _has_handover(of_it, unindexed(giver) == viewer),
     )
 
 
@@ -54,9 +62,9 @@ def _has_task(*where: ColumnElement[bool]) -> ColumnElement[bool]:
     return instances.c.id.in_(select(tasks.c.instance_id).join(task_candidates).where(*where))
 
 
-def _transferred_by(user_id: UserId) -> ColumnElement[bool]:
-    given_away = select(tasks.c.instance_id).join(task_handovers)
-    return instances.c.id.in_(given_away.where(task_handovers.c.from_user == user_id))
+def _has_handover(*where: ColumnElement[bool]) -> ColumnElement[bool]:
+    """Instances with a task that was transferred, with a handover for which this holds."""
+    return instances.c.id.in_(select(tasks.c.instance_id).join(task_handovers).where(*where))
 
 
 def _awaits(user_id: UserId) -> ColumnElement[bool]:
@@ -71,11 +79,14 @@ def _involves(user_id: UserId, involvement: Involvement) -> ColumnElement[bool]:
             return _awaits(user_id)
         case "acted_on_by_me":
             decided = select(tasks.c.instance_id).where(tasks.c.acted_by == user_id)
-            return or_(instances.c.id.in_(decided), _transferred_by(user_id))
+            return or_(
+                instances.c.id.in_(decided), _has_handover(task_handovers.c.from_user == user_id)
+            )
 
 
 def is_visible(tx: Tx, instance_id: InstanceId, viewer: UserId | None) -> bool:
-    found = select(instances.c.id).where(instances.c.id == instance_id, _visible_to(viewer))
+    visible = _visible_to(viewer, only=instance_id)
+    found = select(instances.c.id).where(instances.c.id == instance_id, visible)
     return tx.scalar(found) is not None
 
 
@@ -97,6 +108,8 @@ def find_instances(
     )
     if status is not None:
         query = query.where(instances.c.status == status)
+        if status != "completed":
+            query = query.where(is_open)  # for its index
     if process_key is not None:
         query = query.where(process_versions.c.process_key == process_key)
     if involvement is not None:
@@ -128,9 +141,12 @@ def recent_decisions(
 
     They come from the audit log, because only that knows when a task was decided.
     """
+    # With its index, SQLite would collect the rows of every visible request and sort them, instead
+    # of reading the log from its end until it has enough.
+    target = unindexed(audit_log.c.target_id)
     rows = tx.execute(
         select(instances.c.id, audit_log.c.at, audit_log.c.detail)
-        .join_from(audit_log, instances, audit_log.c.target_id == instances.c.id)
+        .join_from(audit_log, instances, target == instances.c.id)
         .join(process_versions)
         .where(
             audit_log.c.target_type == "instance",
