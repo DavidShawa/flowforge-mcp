@@ -179,7 +179,7 @@ This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the databa
 
 Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in front, Docker publishes the port to the network. Everyone there can then read every request and the whole audit log, and sign in as any user with the public password. Use `-p 127.0.0.1:8322:8322`.
 
-Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. No automated test builds the image.
+Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. `scripts/check-image` builds the image, starts it and asks for `/health`, and CI runs it on every pull request.
 
 ## REST
 
@@ -260,6 +260,19 @@ uv run ruff format --check
 ```
 
 `scripts/check` runs all four at once, with the tests in five groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
+
+## Load tests
+
+`bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number.
+
+```sh
+uv run python -m bench.baseline --out report.json                 # everything, about a quarter of an hour
+uv run python -m bench.baseline --out report.json --scale 0.01    # a quick try on a small dataset
+uv run python -m bench.load --mode http --clients 32 --reads 0.9 --seconds 20
+uv run python -m bench.race --mode http
+```
+
+A dataset is made in a new directory under the temp directory and deleted when the run ends, unless you add `--keep`. The full one takes about 0.4 GB. Before it is made, a sample of 1% tells how big it will get, and the tool refuses more than 5 GB (`--max-gb`) or 10% of the free space. The tools take no database that they did not make, and no place inside a git checkout.
 
 ## Known limits
 

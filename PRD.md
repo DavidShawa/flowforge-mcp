@@ -187,7 +187,7 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 - 数据：SQLite + SQLAlchemy，预留 PostgreSQL 切换
 - 校验与结构化输出：Pydantic 定义全部工具入参与出参，统一返回 `ok / data / error{code, message}`
 - 测试：pytest
-- 部署：Docker + docker-compose。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。没有自动测试去构建镜像
+- 部署：Docker + docker-compose。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`
 - 版本管理：本地 git，是否公开到 GitHub 由开发者决定
 
 ## 6. 工具清单
@@ -298,7 +298,7 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
   - simulate 干跑、幂等键，见 4.9。
   - Streamable HTTP：`flowforge serve-http`。一个进程，一个端口，默认 127.0.0.1:8322。MCP 在 `/mcp`，要登录。监听别人够得着的地址时，默认只有 `/mcp`、`/health` 和登录用的地址。远程客户端用的主机名或地址，用 `--allow-host` 加进来。只支持 IPv4。
   - REST：`/health`、`/api/processes`、`/api/requests`、`/api/requests/{id}`、`/api/audit`。只能读，和页面在同一个端口，不要登录，显示全部数据，所以默认只给本机用。监听别人够得着的地址时，要加 `--with-page` 才有页面和 `/api/*`。
-  - Docker 和 docker-compose 的文件。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。没有自动测试去构建镜像。
+  - Docker 和 docker-compose 的文件。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
   - 英文 README，带架构图、工具清单、快速开始、演示 GIF 和已知限制。
   - 上面每一项的 pytest。
 - 第三阶段，已写好：登录，见 3.2.1。包括登录页、token 的签发、续期和作废、登录记录、`--public-url`、对应的 pytest，以及 README 和演示文档里的 HTTP 部分。还没有证实的事见 ARCHITECTURE 第 11 节。

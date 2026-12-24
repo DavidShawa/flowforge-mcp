@@ -112,6 +112,9 @@ docs/demo.md             手动演示步骤，有测试照着跑
 .mcp.json                示例客户端配置：五个身份的 server 条目
 .env.example             固定 token 的写法，默认注释掉，都是公开的假值
 Dockerfile、docker-compose.yml
+bench/                   压测：造数据、压力、争抢、瓶颈。不打包，数据只放在临时目录
+docs/bench/baseline.json 改性能之前测到的基线
+.github/workflows/ci.yml 跑 scripts/check 和 scripts/check-image
 ```
 
 依赖只有一个方向，上面的表从下层写到上层：
@@ -720,7 +723,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **反向代理**：监听 127.0.0.1 时页面总是在的。前面放一个反向代理，页面也就跟着公开了，要由代理挡住除 `/mcp` 和登录地址以外的地址。设了 `--public-url` 时，启动输出会提醒这一点。
 - **停止**：收到信号后最多等 2 秒，不会被一直连着的客户端拖住。
 
-**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`、`--demo-passwords` 和 `--public-url http://127.0.0.1:8322`，对外由 compose 限制在 127.0.0.1。没有 `.env` 也能启动。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，谁都能用公开的密码登录，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。那是在加登录之前。没有自动测试去构建镜像。自动测试只验证启动命令和健康检查命令本身。
+**Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`、`--demo-passwords` 和 `--public-url http://127.0.0.1:8322`，对外由 compose 限制在 127.0.0.1。没有 `.env` 也能启动。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，谁都能用公开的密码登录，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。那是在加登录之前。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。自动测试只验证启动命令和健康检查命令本身。
 
 ## 8. 测试的五个接缝
 
@@ -766,7 +769,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 ## 11. 仍未证明的事
 
-- Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。之后改过启动命令，也让 compose 不再需要 `.env`，这两处没有在容器里试过。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。没有自动测试去构建镜像。
+- Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。之后改过启动命令，也让 compose 不再需要 `.env`，这两处没有在容器里试过。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
 - Claude Code 连 HTTP 只手动测过一次，五个固定 token 都用过。自动测试用的是 SDK 自己的客户端。
 - 登录没有用 Claude Code 试过。手动试过的是：SDK 的 OAuth 客户端配真的 Chrome，两个人各一个会话，员工发起、经理批准；以及 MCP Inspector 2.20 的命令行方式。
 - Claude Code 对同一个地址的两个条目，会不会共用一次登录。它的文档只说“按端点保存登录”。演示文档因此让两个人各开一个会话，并写明共用时要先退出。

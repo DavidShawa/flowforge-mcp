@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Builds the Docker image, starts a container from it and asks for its health. Exits 1 if that fails.
+set -eu
+cd "$(dirname "$0")/.."
+
+image=flowforge-mcp:check
+docker build --quiet --tag "$image" .
+# Docker picks a free port, on this machine only, because the page shows everything without a login.
+container=$(docker run --detach --publish 127.0.0.1::8322 "$image")
+trap 'docker rm --force --volumes "$container" >/dev/null' EXIT
+address=$(docker port "$container" 8322/tcp)
+
+expected='{"status": "ok"}'
+answer=
+for _ in $(seq 30); do
+    if answer=$(curl --silent --fail --max-time 3 "http://$address/health"); then
+        break
+    fi
+    sleep 1
+done
+
+same='import json, sys; sys.exit(json.loads(sys.argv[1] or "null") != json.loads(sys.argv[2]))'
+if python3 -c "$same" "$answer" "$expected"; then
+    echo "ok      GET /health: $answer"
+else
+    echo "FAILED  GET /health answered '$answer' and not '$expected'. The log of the container:"
+    docker logs "$container"
+    exit 1
+fi
