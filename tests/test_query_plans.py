@@ -9,7 +9,7 @@ import pytest
 from office import Office
 from sqlalchemy import Engine, event
 
-from flowforge.store import Store
+from flowforge.store import Store, visibility
 from flowforge.store.schema import metadata
 from flowforge.web.board import read_requests
 
@@ -182,13 +182,28 @@ def test_the_index_with_the_fewest_rows_is_chosen(busy: Office, name: str, best:
     assert {other for other in others if other in found} == set()
 
 
-def test_earlier_decisions_are_read_from_the_newest_on(busy: Office) -> None:
-    """The log is read until there are enough of them. Sorting would need every row first."""
+def log_of_earlier_decisions(busy: Office) -> list[str]:
+    """How the audit log is read to find them."""
     task_id = busy.task("maya", "REQ-0002")
     seen = plans(busy.store, lambda: busy.ok("maya", "get_comment_context", task_id=task_id))
     [steps] = [steps for sql, steps in seen if "FROM audit_log JOIN" in sql]
+    return steps
+
+
+def test_many_earlier_decisions_are_read_from_the_newest_on(
+    busy: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The log is read until there are enough of them. Sorting would need every row first."""
+    monkeypatch.setattr(visibility, "FEW", 0)
+    steps = log_of_earlier_decisions(busy)
     assert steps[0] == "SCAN audit_log"
     assert not any("ORDER BY" in step for step in steps)
+
+
+def test_few_earlier_decisions_are_looked_up_by_their_requests(busy: Office) -> None:
+    """There may be fewer than wanted, and then the search for more would read the whole log."""
+    steps = log_of_earlier_decisions(busy)
+    assert "SEARCH audit_log USING INDEX audit_log_by_target (target_id=?)" in steps
 
 
 def test_the_pending_list_starts_with_what_is_pending(busy: Office) -> None:

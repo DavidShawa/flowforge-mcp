@@ -1,5 +1,6 @@
 """Who may see which request, and every query that depends on it."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
@@ -27,6 +28,10 @@ from flowforge.store.schema import (
     unindexed,
 )
 from flowforge.store.texts import has_text
+
+# When a step was decided on no more requests than this, their rows are looked up in the audit log
+# one request at a time. Otherwise the end of the log soon has enough decisions.
+FEW = 100
 
 Involvement = Literal["started_by_me", "waiting_for_me", "acted_on_by_me"]
 
@@ -176,6 +181,21 @@ def tasks_awaiting(
     return [(row.instance_id, row.id) for row in rows], rows[0].total if rows else 0
 
 
+def _decided_on(tx: Tx, process_key: str, node_id: str, limit: int) -> Sequence[InstanceId]:
+    """Requests of the process on which this step was approved or rejected, whoever may see them."""
+    return tx.scalars(
+        select(tasks.c.instance_id)
+        .distinct()
+        .select_from(tasks.join(instances).join(process_versions))
+        .where(
+            process_versions.c.process_key == process_key,
+            tasks.c.node_id == node_id,
+            tasks.c.status.in_(["approved", "rejected"]),
+        )
+        .limit(limit)
+    ).all()
+
+
 def recent_decisions(
     tx: Tx,
     viewer: UserId | None,
@@ -189,14 +209,17 @@ def recent_decisions(
 
     They come from the audit log, because only that knows when a task was decided.
     """
+    decided = _decided_on(tx, process_key, node_id, FEW + 1)
     # With its index, SQLite would collect the rows of every visible request and sort them, instead
     # of reading the log from its end until it has enough.
     target = unindexed(audit_log.c.target_id)
+    from_log = audit_log.c.target_id.in_(decided) if len(decided) <= FEW else true()
     rows = tx.execute(
         select(instances.c.id, audit_log.c.at, audit_log.c.detail)
         .join_from(audit_log, instances, target == instances.c.id)
         .join(process_versions)
         .where(
+            from_log,
             audit_log.c.target_type == "instance",
             audit_log.c.outcome == "ok",
             process_versions.c.process_key == process_key,

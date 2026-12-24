@@ -6,6 +6,8 @@ import pytest
 from definitions import PURCHASE
 from office import Office
 
+from flowforge.store import visibility
+
 
 def current(view: Any) -> Any:
     [step] = view["current_nodes"]
@@ -336,6 +338,13 @@ def test_the_context_of_a_comment_has_the_request_and_what_was_said_before(
     ]
 
 
+@pytest.fixture(params=[0, 100], ids=["from the end of the log", "from their requests"])
+def few(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two ways to find earlier decisions, which have to agree."""
+    monkeypatch.setattr(visibility, "FEW", request.param)
+
+
+@pytest.mark.usefixtures("few")
 def test_the_precedents_are_the_five_newest_decisions_at_the_same_step(office: Office) -> None:
     for _ in range(7):
         office.approve("maya", office.buy(), comment="Boss")
@@ -359,6 +368,7 @@ def test_the_precedents_are_the_five_newest_decisions_at_the_same_step(office: O
     assert precedents[0]["decided_at"] > precedents[1]["decided_at"]
 
 
+@pytest.mark.usefixtures("few")
 def test_a_precedent_never_comes_from_a_request_that_the_approver_may_not_see(
     office: Office,
 ) -> None:
@@ -373,6 +383,7 @@ def test_a_precedent_never_comes_from_a_request_that_the_approver_may_not_see(
     assert [one["comment"] for one in precedents] == ["For engineering"]
 
 
+@pytest.mark.usefixtures("few")
 def test_a_decision_on_an_older_version_is_a_precedent_too(office: Office) -> None:
     office.buy(100)
     office.approve("maya", comment="Fine")
