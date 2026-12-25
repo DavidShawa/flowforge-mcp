@@ -1,4 +1,4 @@
-"""What only resources show. Nothing here writes."""
+"""What only resources show, and the completion of their arguments. Nothing here writes."""
 
 from collections import defaultdict
 from collections.abc import Mapping
@@ -24,6 +24,7 @@ from flowforge.store import (
     AuditEntry,
     InstanceRecord,
     Tx,
+    ids_starting_with,
     load_directory,
     load_version,
     newest_successes,
@@ -43,6 +44,7 @@ from flowforge.usecases.guards import (
 
 MAX_PROCESSES = 100
 MAX_EVENTS = 100
+MAX_COMPLETIONS = 100  # the protocol allows no more
 
 Action = Literal["started", "approved", "rejected", "transferred", "reminded", "resubmitted"]
 # The tools that move a request on, or tell its approvers to.
@@ -211,3 +213,24 @@ def get_inbox(tx: Tx, principal: Principal, user_id: str) -> Done[PendingApprova
         )
         inbox = inbox.model_copy(update={"note": note})
     return Done(inbox)
+
+
+def complete(
+    tx: Tx, principal: Principal, argument: str, prefix: str, filled: Mapping[str, str]
+) -> tuple[list[str], bool]:
+    """Values for an argument of this name, whatever has it, and whether there are more.
+
+    Only what the caller could also find with a tool. `filled` has the arguments already chosen.
+    """
+    found: list[str] = []
+    match argument:
+        case "instance_id":
+            found += ids_starting_with(tx, viewer_of(principal), prefix, MAX_COMPLETIONS + 1)
+        case "process_key":
+            found += visible_processes(tx, principal)
+        case "version_no":
+            key = filled.get("process_key", "")
+            if key in visible_processes(tx, principal):
+                found += [str(number) for number in visible_versions(tx, principal, key)]
+    fitting = [value for value in found if value.casefold().startswith(prefix.casefold())]
+    return fitting[:MAX_COMPLETIONS], len(fitting) > MAX_COMPLETIONS

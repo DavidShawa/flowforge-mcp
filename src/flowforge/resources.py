@@ -1,4 +1,4 @@
-"""Everything that an agent reads about the resources.
+"""Everything that an agent reads about the resources, and the completion of their arguments.
 
 The docstring of a resource is its description.
 """
@@ -6,11 +6,19 @@ The docstring of a resource is its description.
 from collections.abc import Callable, Mapping
 from inspect import cleandoc
 
+from anyio import to_thread
 from mcp.server.caching import CacheableMethod, CacheHint
 from mcp.server.mcpserver import MCPServer
+from mcp.types import (
+    Completion,
+    CompletionArgument,
+    CompletionContext,
+    PromptReference,
+    ResourceTemplateReference,
+)
 
 from flowforge import usecases
-from flowforge.calls import App, read
+from flowforge.calls import App, read, resolve_principal
 
 DEFINITION_SCHEMA = "flowforge://schema/definition"
 PROCESSES = "flowforge://processes"
@@ -125,3 +133,28 @@ def add_resources(server: MCPServer[App], app: App) -> None:
         """
         uri = USER_INBOX.format(user_id=user_id)
         return read(app, "list_pending_approvals", uri, usecases.get_inbox, user_id=user_id)
+
+
+def add_completion(server: MCPServer[App], app: App) -> None:
+    @server.completion()  # type: ignore[no-untyped-call, untyped-decorator]
+    async def complete(
+        _ref: PromptReference | ResourceTemplateReference,
+        argument: CompletionArgument,
+        context: CompletionContext | None,
+    ) -> Completion:
+        """Goes by the name of the argument, which means the same in every template and prompt.
+
+        It leaves no audit row. Clients ask with every key that is pressed, and the answer has only
+        ids that the caller can see anyway.
+        """
+        filled = (context.arguments if context else None) or {}
+
+        def look_up() -> Completion:
+            principal = resolve_principal(app)
+            with app.store.read() as tx:
+                values, more = usecases.complete(
+                    tx, principal, argument.name, argument.value, filled
+                )
+            return Completion(values=values, has_more=more)
+
+        return await to_thread.run_sync(look_up)

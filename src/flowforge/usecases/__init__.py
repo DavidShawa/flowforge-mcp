@@ -1,4 +1,4 @@
-"""One function per tool, and those that only resources need.
+"""One function per tool, those that only resources need, and the completion of their arguments.
 
 Each runs inside the caller's transaction and never commits.
 """
@@ -24,6 +24,7 @@ from flowforge.usecases.deciding import (
 from flowforge.usecases.done import Done
 from flowforge.usecases.reading import get_audit_log, get_instance, search_requests
 from flowforge.usecases.resources import (
+    complete,
     get_inbox,
     get_process_version,
     get_timeline,
@@ -35,6 +36,7 @@ from flowforge.usecases.starting import start_process_instance
 __all__ = [
     "Done",
     "approve_request",
+    "complete",
     "create_draft_from_published",
     "create_process",
     "get_audit_log",

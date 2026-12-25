@@ -23,7 +23,7 @@ flowchart LR
         http["http.py<br/>one port for everything"]
         server["server.py<br/>puts the MCP server together"]
         tools["tools.py<br/>the 19 tools, all that an agent reads about them"]
-        resources["resources.py<br/>what can be read by URI"]
+        resources["resources.py<br/>what can be read by URI, completion"]
         calls["calls.py<br/>role, transaction, audit row, envelope"]
         signin["signin/<br/>OAuth server, sign-in page, passwords"]
         identity["identity.py<br/>who a request acts for"]

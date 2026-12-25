@@ -119,6 +119,7 @@ CALLS: dict[str, Callable[[Office], object]] = {
     "log of a request, by actor": log("dana", instance_id="REQ-0001", actor="maya"),
     "timeline": resource(usecases.get_timeline, "dana", "REQ-0001"),
     "inbox": resource(usecases.get_inbox, "fiona", "fiona"),
+    "completion": resource(usecases.complete, "fiona", "instance_id", "REQ-", {}),
     "log of a person": log("alice", actor="dana"),
     "log of refused calls": log("alice", outcome="denied"),
     "start": look(

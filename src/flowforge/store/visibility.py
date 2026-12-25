@@ -113,6 +113,14 @@ def is_visible(tx: Tx, instance_id: InstanceId, viewer: UserId | None) -> bool:
     return tx.scalar(found) is not None
 
 
+def ids_starting_with(tx: Tx, viewer: UserId | None, prefix: str, limit: int) -> list[InstanceId]:
+    """Of the requests that the viewer may see, newest first. The case does not matter."""
+    query = select(instances.c.id).where(_visible_to(viewer))
+    if prefix:
+        query = query.where(instances.c.id.istartswith(prefix, autoescape=True))
+    return list(tx.scalars(query.order_by(*newest_first(instances.c.id)).limit(limit)))
+
+
 def find_instances(
     tx: Tx,
     user_id: UserId,

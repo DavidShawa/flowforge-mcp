@@ -113,6 +113,12 @@ async def refusal(client: Client, uri: str) -> types.ErrorData:
     return caught.value.error
 
 
+async def complete(client: Client, argument: str, value: str = "", **filled: str) -> list[str]:
+    ref = types.ResourceTemplateReference(type="ref/resource", uri="flowforge://requests/{id}")
+    given = {"name": argument, "value": value}
+    return list((await client.complete(ref, given, filled)).completion.values)
+
+
 def audit(store: Store) -> list[AuditEntry]:
     with store.read() as tx:
         return list_audit(tx)
@@ -353,3 +359,93 @@ async def test_nothing_is_shown_without_its_audit_row(filled: Office, path: Path
             failed = await refusal(one["dana"], uri)
             assert failed.code == types.INTERNAL_ERROR
             assert "The server failed unexpectedly" in failed.message
+
+
+# --- Completion ---
+
+
+@pytest.fixture
+def two_requests(filled: Office) -> Office:
+    """REQ-0002 by olivia waits for marcus, so neither dana nor maya can see it."""
+    filled.buy(user="olivia")
+    return filled
+
+
+@TRANSPORTS
+@MODES
+async def test_completion_has_only_what_the_user_can_see(
+    two_requests: Office, transport: str, mode: str
+) -> None:
+    store = two_requests.store
+    before = len(audit(store))
+    async with clients(store, transport, mode) as desk:
+        ids = {user: await complete(desk[user], "instance_id") for user in USERS}
+        keys = {user: await complete(desk[user], "process_key") for user in USERS}
+        versions = {
+            user: [
+                await complete(desk[user], "version_no", process_key=key)
+                for key in (PURCHASE, SECRET, "no_such_plan")
+            ]
+            for user in USERS
+        }
+    others = {APPLICANT, APPROVER, UNRELATED}
+    assert ids == {
+        APPLICANT: ["REQ-0001"],
+        APPROVER: ["REQ-0001"],
+        UNRELATED: [],
+        ADMIN: ["REQ-0002", "REQ-0001"],
+    }
+    assert keys == {user: [PURCHASE] for user in others} | {ADMIN: [PURCHASE, SECRET]}
+    assert versions == {user: [["1"], [], []] for user in others} | {ADMIN: [["2", "1"], ["1"], []]}
+    assert len(audit(store)) == before  # it leaves no row
+
+
+async def test_completion_goes_by_the_beginning_and_the_name_of_the_argument(
+    filled: Office,
+) -> None:
+    async with clients(filled.store, "in process", "auto", (ADMIN,)) as one:
+        alice = one[ADMIN]
+        assert await complete(alice, "instance_id", "req-00") == ["REQ-0001"]
+        for nothing in ("0001", "REQ-0002", "%", "REQ_"):
+            assert await complete(alice, "instance_id", nothing) == []
+        assert await complete(alice, "process_key", "Sec") == [SECRET]
+        assert await complete(alice, "version_no", "2", process_key=PURCHASE) == ["2"]
+        assert await complete(alice, "version_no") == []
+        assert await complete(alice, "user_id") == []
+
+        prompt = types.PromptReference(type="ref/prompt", name="any")
+        result = await alice.complete(prompt, {"name": "instance_id", "value": ""})
+        assert result.completion.values == ["REQ-0001"]
+
+
+@pytest.fixture
+def crowded(filled: Office) -> Office:
+    """150 more requests by dana and 150 more processes that have only a draft."""
+    count = "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 151) "
+    execute(
+        filled.path,
+        f"{count} INSERT INTO instances "
+        "(id, version_id, applicant_id, status, form, round, next_seq) "
+        "SELECT printf('REQ-%04d', i), version_id, applicant_id, 'completed', form, 1, 1 "
+        "FROM instances, n WHERE id = 'REQ-0001'",
+        f"{count} INSERT INTO processes (key, name) SELECT printf('plan_%03d', i), 'Plan' FROM n",
+    )
+    return filled
+
+
+async def test_no_list_is_longer_than_a_hundred(crowded: Office) -> None:
+    ref = types.PromptReference(type="ref/prompt", name="any")
+    async with clients(crowded.store, "in process", "auto", (APPLICANT, ADMIN)) as desk:
+        for user, argument, first in (
+            (APPLICANT, "instance_id", "REQ-0151"),
+            (ADMIN, "instance_id", "REQ-0151"),
+            (ADMIN, "process_key", "plan_002"),
+        ):
+            given = {"name": argument, "value": ""}
+            completion = (await desk[user].complete(ref, given)).completion
+            assert (len(completion.values), completion.values[0]) == (100, first)
+            assert completion.has_more and completion.total is None
+
+        processes = await read(desk[ADMIN], PROCESSES)
+        assert len(processes["processes"]) == 100
+        assert "Only the first 100 of 152 processes" in processes["note"]
