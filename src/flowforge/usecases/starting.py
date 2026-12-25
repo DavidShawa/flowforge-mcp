@@ -66,7 +66,10 @@ def start_process_instance(
     view = instance_view(tx, InstanceRecord(version, defn, state), directory)
     started = StartedView(**dict(view), is_replay=False, replay_note=None)
     detail = AuditDetail(
-        process_key=view.process_key, version_no=view.version_no, events=list(events)
+        form=parsed,
+        process_key=view.process_key,
+        version_no=view.version_no,
+        events=list(events),
     )
     return Done(started, "instance", state.id, detail)
 

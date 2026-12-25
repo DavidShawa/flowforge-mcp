@@ -60,6 +60,7 @@ class AuditDetail(BaseModel):
 
     task_id: str | None = None
     comment: str | None = None
+    form: dict[str, Scalar] | None = None  # as first submitted. Only for a start
     changes: dict[str, Change] | None = None  # to the form, by field. Only for a resubmission
     process_key: str | None = None
     version_no: int | None = None

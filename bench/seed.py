@@ -316,7 +316,7 @@ def stories(
             applicant,
             "start_process_instance",
             {"process_key": key, "form": raw, "idempotency_key": story.key},
-            story.done(story.detail(events)),
+            story.done(story.detail(events, form=form)),
             id_,
             notified=tuple(notified_in(events)),
         )
