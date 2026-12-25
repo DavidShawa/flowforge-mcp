@@ -25,6 +25,7 @@ from test_exploration import OLIVIA, SEEDS, Form, all_forms, made
 from test_replay import results
 from test_web import board
 
+from flowforge.__main__ import find_principal
 from flowforge.core.definition import ValidatedDefinition
 from flowforge.core.directory import UserId
 from flowforge.core.engine import apply, handovers_of, rest_of_path, standing_tasks, start
@@ -47,6 +48,7 @@ from flowforge.core.validation import validate
 from flowforge.examples import load_example
 from flowforge.tools import reject_request
 from flowforge.usecases.authoring import _sha256
+from flowforge.usecases.resources import get_timeline
 
 REROUTE = {"resubmission": "reroute"}
 CONTINUE = {"resubmission": "continue"}
@@ -54,6 +56,7 @@ BUYING = definition(purchase() | REROUTE)
 SIGNING = definition(purchase(countersigned=True) | REROUTE)
 SUPPLIER = load_example("supplier_onboarding")
 ONBOARDING = definition(SUPPLIER | REROUTE)
+OLIVIA_IS_TOLD = {"kind": "user", "user_id": "olivia"}
 PRIVACY = {"supplier": "Bluefen Optics", "category": "goods", "annual_spend": 900}
 
 
@@ -438,6 +441,42 @@ def test_the_description_of_a_rejection_is_true_for_both_settings() -> None:
     said = " ".join((reject_request.__doc__ or "").split())
     assert "asked again and approvals already given stay valid, or the request starts again" in said
     assert "which may not have these steps, and no earlier approval counts" in said
+
+
+def test_a_notification_that_is_passed_again_is_sent_and_shown_again(
+    empty_office: Office,
+) -> None:
+    """The people were told about other values, so they are told again."""
+    office = empty_office
+    raw = purchase() | REROUTE
+    raw["nodes"].append(
+        {"id": "announce", "type": "sendTask", "name": "Announce", "recipients": OLIVIA_IS_TOLD}
+    )
+    [first] = [flow for flow in raw["flows"] if flow["id"] == "to_manager"]
+    raw["flows"].append({"id": "to_announce", "source": first["source"], "target": "announce"})
+    first["source"] = "announce"
+    office.publish(raw)
+    office.buy(20_000)
+
+    def told() -> list[tuple[str, list[str], int]]:
+        return [
+            (one["node_id"], one["recipients"], one["times_notified"])
+            for one in office.show("dana")["notifications"]
+        ]
+
+    def told_by_the_timeline() -> int:
+        dana = find_principal(office.store, UserId("dana"))
+        with office.store.read() as tx:
+            events = get_timeline(tx, dana, "REQ-0001").data.events
+        return sum(one.step == "Announce" for event in events for one in event.then_notified)
+
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 1)], 1)
+    office.reject("maya", "Which one?")
+    office.resubmit(20_000)  # continues behind the step
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 1)], 1)
+    office.reject("maya", "Too expensive")
+    office.resubmit(500)
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 2)], 2)
 
 
 def test_a_request_that_continues_says_so_for_either_reason(office: Office) -> None:

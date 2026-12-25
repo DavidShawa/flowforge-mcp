@@ -553,6 +553,7 @@ def get_instance(ctx: Ctx, instance_id: InstanceKey) -> ToolResult[InstanceView]
     A resubmission can start all approvals again, and data.last_resubmission says whether the last
     one did. An approval counts only if the round of its task is data.approvals_count_from_round or
     later.
+    A request that starts again can notify the same people again, and times_notified counts that.
     data.reminders lists when the applicant reminded the approvers.
 
     Next: if a pending task lists the user you act for, call approve_request or reject_request with

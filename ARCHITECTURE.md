@@ -536,6 +536,7 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
 | `tasks[].transfers` | 在这个任务上，谁转给了谁，附言是什么，从早到晚 |
 | `tasks[].inherited_transfers` | 重新提交前，在它替换的旧任务上发生的转交，内容同上 |
+| `notifications[].times_notified` | 这个节点通知了几次。从头重走又经过它时会再通知一次，所以可能大于 1 |
 | `reminders` | 申请人每次催办的时间和催了谁，从早到晚 |
 
 ### 6.3 返回信封与错误码

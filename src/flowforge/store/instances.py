@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -76,6 +76,13 @@ class Reminder:
     at: datetime
     task_ids: frozenset[TaskId]
     recipients: frozenset[UserId]
+
+
+@dataclass(frozen=True)
+class NotifiedSoFar(Notified):
+    """A request that begins again at the start event can pass a step again, and notifies again."""
+
+    times: int  # the most that any one of the recipients was notified
 
 
 @dataclass(frozen=True)
@@ -367,16 +374,19 @@ def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notif
 
 def load_notifications(
     tx: Tx, ids: Sequence[InstanceId]
-) -> Mapping[InstanceId, Sequence[Notified]]:
+) -> Mapping[InstanceId, Sequence[NotifiedSoFar]]:
     """Of each request, in the order in which its steps first notified someone."""
-    recipients: dict[InstanceId, defaultdict[str, set[UserId]]] = {
-        id_: defaultdict(set) for id_ in ids
+    recipients: dict[InstanceId, defaultdict[str, Counter[UserId]]] = {
+        id_: defaultdict(Counter) for id_ in ids
     }
     sent = select(notifications).where(notifications.c.instance_id.in_(_given))
     for row in tx.execute(sent.order_by(notifications.c.id), _ids(ids)):
-        recipients[row.instance_id][row.node_id].add(UserId(row.recipient_id))
+        recipients[row.instance_id][row.node_id][UserId(row.recipient_id)] += 1
     return {
-        id_: [Notified(node_id, frozenset(people)) for node_id, people in by_node.items()]
+        id_: [
+            NotifiedSoFar(node_id, frozenset(people), max(people.values()))
+            for node_id, people in by_node.items()
+        ]
         for id_, by_node in recipients.items()
     }
 

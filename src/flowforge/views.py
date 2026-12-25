@@ -78,6 +78,7 @@ class NotificationView(BaseModel):
     node_id: str
     node_name: str
     recipients: list[str]
+    times_notified: int  # above 1 when the request started again and passed the step again
 
 
 class ReminderView(BaseModel):
@@ -137,6 +138,7 @@ def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Insta
                 node_id=sent.node_id,
                 node_name=nodes[sent.node_id].name,
                 recipients=sorted(sent.recipients),
+                times_notified=sent.times,
             )
             for sent in load_notifications(tx, [state.id])[state.id]
         ],
