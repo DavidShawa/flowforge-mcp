@@ -237,10 +237,14 @@ def _last_resubmission(record: InstanceRecord) -> str:
         if definition.resubmission == "reroute"
         else ""
     )
-    since = f"since round {state.path_from_round}" if state.path_from_round > 1 else "already"
+    valid = (
+        f"Approvals given since round {state.path_from_round}"
+        if state.path_from_round > 1
+        else "Approvals already given"
+    )
     return (
         f"The approvals did not start again. The request continued where it was rejected{why}. "
-        f"Approvals given {since} stay valid, and the path already taken was not chosen again."
+        f"{valid} stay valid, and the path already taken was not chosen again."
     )
 
 

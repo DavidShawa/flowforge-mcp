@@ -418,6 +418,7 @@ def test_the_applicant_learns_before_and_after_whether_the_approvals_start_again
     assert same["approvals_count_from_round"] == 1
     assert same["last_resubmission"].startswith("The approvals did not start again.")
     assert "because no value that decides the path was changed" in same["last_resubmission"]
+    assert "Approvals already given stay valid" in same["last_resubmission"]
 
     office.reject("fiona", "Still too expensive")
     lower = office.resubmit(500)
@@ -426,6 +427,9 @@ def test_the_applicant_learns_before_and_after_whether_the_approvals_start_again
     assert 'decides the path: "amount"' in lower["last_resubmission"]
     assert [step["waiting_for"] for step in lower["current_nodes"]] == [["maya"]]
     assert office.show("maya")["last_resubmission"] == lower["last_resubmission"]
+
+    office.reject("maya", "Which one?")
+    assert "Approvals given since round 3 stay valid" in office.resubmit(500)["last_resubmission"]
 
 
 def test_a_request_that_continues_says_so_for_either_reason(office: Office) -> None:
