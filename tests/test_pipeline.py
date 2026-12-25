@@ -1,0 +1,217 @@
+"""What the page shows of how each call went."""
+
+from collections.abc import Iterator
+from typing import Any, get_args
+
+import pytest
+from definitions import PURCHASE
+from fastapi.testclient import TestClient
+from mcp import Client, MCPError, types
+from mcp.server.mcpserver import MCPServer
+from office import Office, agree, execute
+from test_stages import BusyOnce
+
+from flowforge import web
+from flowforge.__main__ import find_principal
+from flowforge.calls import App
+from flowforge.core.directory import UserId
+from flowforge.server import build_server
+from flowforge.stages import Conclusion, StageName
+from flowforge.store import Store
+from flowforge.web.pipeline import PASSED, STAGES
+
+pytestmark = pytest.mark.anyio
+
+TASK = {"task_id": "REQ-0001-T2"}
+
+
+@pytest.fixture
+def site(office: Office) -> Iterator[TestClient]:
+    """REQ-0001 by dana waits for maya."""
+    office.buy()
+    app = web.create_app(office.store, stopping=lambda: True)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        yield client
+
+
+def newest(site: TestClient, limit: int = 1) -> list[dict[str, Any]]:
+    answer = site.get("/api/pipeline", params={"limit": limit})
+    assert answer.status_code == 200
+    return list(answer.json())
+
+
+def server(store: Store, user: str) -> MCPServer[App]:
+    return build_server(App(store, find_principal(store, UserId(user))))
+
+
+def stages(call: dict[str, Any]) -> dict[str, tuple[str, str | None]]:
+    """What became of each, in order. The audit is always written."""
+    found = {s["name"]: (s["status"], s["conclusion"]) for s in call["pipeline"]["stages"]}
+    assert tuple(found) == STAGES
+    assert found.pop("identity") == ("passed", "process")
+    return found
+
+
+def fingerprint(call: dict[str, Any], name: str) -> str | None:
+    [found] = [s["fingerprint"] for s in call["pipeline"]["stages"] if s["name"] == name]
+    return None if found is None else str(found)
+
+
+ALLOWED = {"policy": ("passed", "allowed")}
+NOT_CONFIRMED = {"rehearsal": ("not_needed", None), "confirmation": ("not_needed", None)}
+READ = ALLOWED | NOT_CONFIRMED | {"execution": ("passed", "read"), "audit": ("passed", "written")}
+
+
+async def test_a_look_up(office: Office, site: TestClient) -> None:
+    info = types.Implementation(name="<b>Brightwater</b> desk", version="1")
+    async with Client(server(office.store, "maya"), client_info=info) as maya:
+        await maya.call_tool("get_instance", {"instance_id": "REQ-0001"})
+        version = maya.protocol_version
+    [call] = newest(site)
+    assert call.keys() == {
+        "id", "at", "kind", "name", "actor_id", "outcome", "error_code", "is_error", "pipeline",
+    }  # fmt: skip
+    assert (call["kind"], call["name"], call["actor_id"]) == ("tool", "get_instance", "maya")
+    assert (call["outcome"], call["error_code"], call["is_error"]) == ("ok", None, False)
+    pipeline = call["pipeline"]
+    assert pipeline.keys() == {
+        "protocol_version", "transport", "client_name", "result_bytes", "total_ms", "stages",
+    }  # fmt: skip
+    assert (pipeline["protocol_version"], pipeline["transport"]) == (version, "stdio")
+    assert pipeline["client_name"] == "<b>Brightwater</b> desk"  # as it is. The page escapes it
+    assert pipeline["result_bytes"] > 0
+    assert stages(call) == READ
+    spent = [stage["ms"] for stage in pipeline["stages"]]
+    assert [ms is None for ms in spent] == [False, False, True, True, False, False]
+    assert pipeline["total_ms"] == pytest.approx(sum(ms or 0 for ms in spent), abs=0.001)
+
+
+async def test_a_refused_call_shows_where_it_was_stopped(office: Office, site: TestClient) -> None:
+    async with Client(server(office.store, "dana")) as dana:
+        refused = await dana.call_tool("publish_process", {"process_key": PURCHASE})
+    [call] = newest(site)
+    assert (call["outcome"], call["error_code"]) == ("denied", "PERMISSION_DENIED")
+    assert call["is_error"] is refused.is_error is True
+    assert stages(call) == {
+        "policy": ("stopped", "denied"),
+        "rehearsal": ("not_reached", None),
+        "confirmation": ("not_reached", None),
+        "execution": ("not_reached", None),
+        "audit": ("passed", "written"),
+    }
+
+    async with Client(server(office.store, "dana")) as dana:
+        await dana.call_tool("approve_request", TASK)
+    [call] = newest(site)
+    assert call["error_code"] == "NOT_ASSIGNEE"
+    assert stages(call)["rehearsal"] == ("stopped", "refused")
+    assert stages(call)["confirmation"] == stages(call)["execution"] == ("not_reached", None)
+
+
+async def test_a_confirmed_change_has_both_fingerprints(office: Office, site: TestClient) -> None:
+    async with Client(server(office.store, "maya")) as maya:
+        asked = await maya.call_tool("approve_request", TASK)
+        assert asked.structured_content is not None
+        token = asked.structured_content["error"]["details"]["confirmation_token"]
+        await maya.call_tool("approve_request", TASK | {"confirmation_token": token})
+    done, question = newest(site, 2)
+
+    assert question["outcome"] == "confirmation_required"
+    assert question["is_error"] is bool(asked.is_error) is False
+    assert stages(question)["confirmation"] == ("stopped", "token_issued")
+    assert stages(question)["execution"] == ("not_reached", None)
+    assert fingerprint(question, "execution") is None
+
+    assert done["outcome"] == "ok"
+    assert stages(done) == ALLOWED | {
+        "rehearsal": ("passed", "ok"),
+        "confirmation": ("passed", "token_accepted"),
+        "execution": ("passed", "write_matched"),
+        "audit": ("passed", "written"),
+    }
+    rehearsed = fingerprint(done, "rehearsal")
+    assert rehearsed is not None and len(rehearsed) == 12
+    assert fingerprint(done, "execution") == rehearsed == fingerprint(question, "rehearsal")
+
+
+async def test_a_change_that_differs_from_what_was_confirmed(
+    office: Office, site: TestClient
+) -> None:
+    async def meanwhile(context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
+        execute(office.path, 'UPDATE instances SET form = \'{"item": "Desk", "amount": 8000}\'')
+        return await agree(context, params)
+
+    maya = server(office.store, "maya")
+    async with Client(maya, mode="legacy", elicitation_callback=meanwhile) as client:
+        await client.call_tool("approve_request", TASK)
+    [call] = newest(site)
+    assert stages(call)["execution"] == ("stopped", "write_mismatched")
+    assert fingerprint(call, "rehearsal") != fingerprint(call, "execution") is not None
+
+
+async def test_a_resource_and_a_prompt(office: Office, site: TestClient) -> None:
+    """A prompt has no row of its own, only one for each resource that it shows."""
+    request = "flowforge://requests/REQ-0001"
+    async with Client(server(office.store, "maya")) as maya:
+        await maya.read_resource(request)
+        [call] = newest(site)
+        assert (call["kind"], call["name"], call["is_error"]) == ("resource", request, False)
+        assert stages(call) == READ
+
+        with pytest.raises(MCPError):
+            await maya.read_resource("flowforge://requests/REQ-0777")
+        [call] = newest(site)
+        assert (call["kind"], call["is_error"]) == ("resource", True)
+        assert stages(call)["execution"] == ("stopped", "refused")
+
+        await maya.get_prompt("explain_request", {"instance_id": "REQ-0001"})
+    calls = newest(site, 2)
+    assert [(call["kind"], call["name"]) for call in calls] == [
+        ("resource", f"{request}/timeline"),
+        ("resource", request),
+    ]
+    assert [stages(call) for call in calls] == [READ, READ]
+
+
+async def test_a_look_up_whose_row_could_not_be_written_stopped_at_the_audit(
+    office: Office, site: TestClient
+) -> None:
+    async with Client(server(BusyOnce(office.path, "write"), "maya")) as maya:
+        await maya.call_tool("get_instance", {"instance_id": "REQ-0001"})
+    [call] = newest(site)
+    assert call["error_code"] == "BUSY"
+    assert stages(call) == READ | {"audit": ("stopped", "written")}
+
+
+def test_a_call_from_before_the_stages_were_measured(office: Office, site: TestClient) -> None:
+    execute(office.path, "DELETE FROM audit_log_stats")
+    office.show("dana")
+    calls = newest(site, 100)
+    assert [call["pipeline"] is None for call in calls] == [False, True, True, True]
+    assert calls[1]["name"] == "start_process_instance"
+
+
+def test_the_list_is_bounded_and_starts_with_the_newest(office: Office, site: TestClient) -> None:
+    for _ in range(100):
+        office.show("dana")
+    ids = [call["id"] for call in site.get("/api/pipeline").json()]
+    assert len(ids) == 100
+    assert ids == sorted(ids, reverse=True)
+    assert [call["id"] for call in newest(site, 2)] == ids[:2]
+    for limit in ("0", "-1", "201", "all"):
+        assert site.get(f"/api/pipeline?limit={limit}").status_code == 422
+
+
+async def test_no_argument_is_shown(office: Office, site: TestClient) -> None:
+    secret = "hunter2-XYZZY"
+    async with Client(server(office.store, "maya")) as maya:
+        await maya.call_tool("search_requests", {"text": secret})
+        await maya.call_tool("get_instance", {"instance_id": secret})
+        await maya.call_tool("reject_request", TASK | {"comment": secret})
+    assert len(newest(site, 100)) == 6
+    assert secret not in site.get("/api/pipeline").text
+
+
+def test_the_stages_and_conclusions_are_those_that_a_call_stores() -> None:
+    assert get_args(StageName) == STAGES
+    assert set(get_args(Conclusion)) > PASSED

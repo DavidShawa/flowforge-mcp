@@ -51,6 +51,7 @@ def insert_call_stats(tx: Tx, audit_id: int, stats: CallStats) -> None:
 
 
 _audit_columns = [audit_log.c[field.name] for field in fields(AuditEntry)]
+_stats_columns = [audit_log_stats.c[field.name] for field in fields(CallStats)]
 
 
 def list_audit(tx: Tx, *where: ColumnElement[bool]) -> list[AuditEntry]:
@@ -134,6 +135,22 @@ def newest_audit(tx: Tx, limit: int) -> list[tuple[int, AuditEntry]]:
         select(audit_log.c.id, *_audit_columns).order_by(audit_log.c.id.desc()).limit(limit)
     )
     return [(row.id, AuditEntry(*row[1:])) for row in rows]
+
+
+def newest_calls(tx: Tx, limit: int) -> list[tuple[int, AuditEntry, CallStats | None]]:
+    """Ids, entries and how each call went, newest first. Older code wrote rows without stats."""
+    stats = audit_log_stats.c
+    rows = tx.execute(
+        select(audit_log.c.id, *_audit_columns, *_stats_columns)
+        .join_from(audit_log, audit_log_stats, stats.audit_id == audit_log.c.id, isouter=True)
+        .order_by(audit_log.c.id.desc())
+        .limit(limit)
+    )
+    end = 1 + len(_audit_columns)
+    return [
+        (row.id, AuditEntry(*row[1:end]), None if row.transport is None else CallStats(*row[end:]))
+        for row in rows
+    ]
 
 
 def newest_audit_id(tx: Tx) -> int:

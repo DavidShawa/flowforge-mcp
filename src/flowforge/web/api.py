@@ -16,6 +16,7 @@ from flowforge.web.board import (
     read_request,
     read_requests,
 )
+from flowforge.web.pipeline import Call, read_calls
 
 
 class Health(BaseModel):
@@ -74,5 +75,11 @@ def create_api(store: Store) -> APIRouter:
                 tx, limit, instance_id=None, actor=None, tool=None, outcome=None
             )
         return AuditLog(rows=[audit_row(entry) for entry in entries], total=total)
+
+    @api.get("/api/pipeline")
+    def pipeline(limit: Annotated[int, Query(ge=1, le=MAX_AUDIT_ROWS)] = 100) -> list[Call]:
+        """Newest first. There is no total, because counting would read the whole log."""
+        with store.read() as tx:
+            return read_calls(tx, limit)
 
     return api

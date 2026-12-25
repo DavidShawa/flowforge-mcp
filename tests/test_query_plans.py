@@ -17,6 +17,7 @@ from flowforge.store import Store, visibility
 from flowforge.store.schema import metadata
 from flowforge.usecases.changes import changes_after
 from flowforge.web.board import read_requests
+from flowforge.web.pipeline import read_calls
 
 GROWING = (
     "instances|instance_texts|tokens|tasks|task_candidates|task_handovers|notifications|reminders|"
@@ -278,4 +279,18 @@ def test_the_live_page_reads_only_its_newest_requests(busy: Office) -> None:
     whole = [sql for sql, steps in plans(busy.store, board) if scans((sql, steps))]
     assert [" ".join(sql.split()) for sql in whole] == [
         "SELECT count(*) AS count_1 FROM instances"  # from an index, in 0.1 ms for 100,000
+    ]
+
+
+def test_the_pipeline_reads_only_its_newest_calls(busy: Office) -> None:
+    def pipeline() -> None:
+        with busy.store.read() as tx:
+            assert len(read_calls(tx, 2)) == 2
+
+    [(sql, steps)] = plans(busy.store, pipeline)
+    assert "LIMIT" in sql
+    # From the end of the log, without sorting it, and then one look-up for each row.
+    assert steps == [
+        "SCAN audit_log",
+        "SEARCH audit_log_stats USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
     ]

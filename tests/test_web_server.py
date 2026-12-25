@@ -292,12 +292,28 @@ async def test_rest_returns_what_the_store_holds(url: str) -> None:
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 def test_rest_refuses_writes(empty_url: str, method: str) -> None:
-    addresses = ("health", "api/processes", "api/requests", "api/requests/REQ-0001", "api/audit")
+    addresses = (
+        "health",
+        "api/processes",
+        "api/requests",
+        "api/requests/REQ-0001",
+        "api/audit",
+        "api/pipeline",
+    )
     for address in addresses:
         assert fetch(f"{empty_url}/{address}", method=method, data=b"{}")[0] == 405
 
 
-PAGE = ("", "index.html", "app.js", "events", "api/processes", "api/requests", "api/audit")
+PAGE = (
+    "",
+    "index.html",
+    "app.js",
+    "events",
+    "api/processes",
+    "api/requests",
+    "api/audit",
+    "api/pipeline",
+)
 OPEN_TO_ALL = ("--host", "0.0.0.0")
 DANA = {"Authorization": "Bearer fake-demo-token-dana"}
 
