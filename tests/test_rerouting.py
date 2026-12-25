@@ -45,6 +45,7 @@ from flowforge.core.state import (
 )
 from flowforge.core.validation import validate
 from flowforge.examples import load_example
+from flowforge.tools import reject_request
 from flowforge.usecases.authoring import _sha256
 
 REROUTE = {"resubmission": "reroute"}
@@ -430,6 +431,13 @@ def test_the_applicant_learns_before_and_after_whether_the_approvals_start_again
 
     office.reject("maya", "Which one?")
     assert "Approvals given since round 3 stay valid" in office.resubmit(500)["last_resubmission"]
+
+
+def test_the_description_of_a_rejection_is_true_for_both_settings() -> None:
+    """After a restart, the new path may not have the rejected step at all."""
+    said = " ".join((reject_request.__doc__ or "").split())
+    assert "asked again and approvals already given stay valid, or the request starts again" in said
+    assert "which may not have these steps, and no earlier approval counts" in said
 
 
 def test_a_request_that_continues_says_so_for_either_reason(office: Office) -> None:

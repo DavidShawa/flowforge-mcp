@@ -438,10 +438,12 @@ def reject_request(
     """Reject one task of a request, which sends the whole request back to its applicant.
 
     One rejection is enough. Every other task that is still pending on the request is cancelled.
-    The applicant can correct the form and resubmit it, and then this task and the cancelled ones
-    are asked again. data.instance.returned.on_resubmission says whether approvals already given
-    stay valid then. Only an assignee of the task can reject it. Others who can see the request get
-    NOT_ASSIGNEE, and everyone else gets NOT_FOUND. A rejection cannot be taken back.
+    The applicant can correct the form and resubmit it. Then either this task and the cancelled ones
+    are asked again and approvals already given stay valid, or the request starts again on the path
+    that its new values choose, which may not have these steps, and no earlier approval counts.
+    data.instance.returned.on_resubmission says when each happens. Only an assignee of the task can
+    reject it. Others who can see the request get NOT_ASSIGNEE, and everyone else gets NOT_FOUND. A
+    rejection cannot be taken back.
 
     Once the user wants this and has given a reason, call it without asking them again, because
     nothing changes until they confirm. Either the client asks them directly, or this answers with
