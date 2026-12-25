@@ -449,3 +449,17 @@ async def test_no_list_is_longer_than_a_hundred(crowded: Office) -> None:
         processes = await read(desk[ADMIN], PROCESSES)
         assert len(processes["processes"]) == 100
         assert "Only the first 100 of 152 processes" in processes["note"]
+
+
+def test_the_instructions_name_every_template_for_a_client_that_cannot_list_them() -> None:
+    """One real client lists only the resources without arguments, and guessed a wrong address."""
+    from flowforge import resources
+    from flowforge.tools import INSTRUCTIONS
+
+    for template in (
+        resources.PROCESS_VERSION,
+        resources.REQUEST,
+        resources.REQUEST_TIMELINE,
+        resources.USER_INBOX,
+    ):
+        assert template in INSTRUCTIONS

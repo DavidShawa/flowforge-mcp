@@ -44,6 +44,9 @@ Every tool answers with {ok, data, error}. When ok is false, error.code says why
 says what to do about it.
 To find a process, call get_process with your best guess of its key. If there is no such process,
 the error lists those you can see. To find a request without its id, call search_requests.
+A client that reads resources finds the same as the tools give, for the ids that it knows, at
+flowforge://requests/{instance_id}, flowforge://requests/{instance_id}/timeline,
+flowforge://users/{user_id}/inbox and flowforge://processes/{process_key}/versions/{version_no}.
 """
 
 
