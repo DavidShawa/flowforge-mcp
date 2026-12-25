@@ -178,6 +178,41 @@ def test_a_request_of_an_older_version_meets_the_two_versions_of_today(office: O
     assert len(report["examples"][0]["published_refuses"]) == 1
 
 
+def requiring(*names: str) -> dict[str, Any]:
+    definition = purchase()
+    definition["form_fields"] += [{"name": name, "type": "string"} for name in names]
+    return definition
+
+
+def test_what_only_the_draft_asks_for_is_shown_when_both_versions_refuse(office: Office) -> None:
+    """A request of version 1 has neither field. That it lacks the second is due to the draft."""
+    office.buy(8000)
+    redraft(office, requiring("field_a"))
+    office.ok("alice", "publish_process", process_key=PURCHASE)
+    first, second = (f'Field "{name}": This field is required.' for name in ("field_a", "field_b"))
+
+    for asked_for, by_draft in (("field_b",), [second]), (("field_a", "field_b"), [first, second]):
+        redraft(office, requiring(*asked_for))
+        report = backtest(office)
+        assert report["requests"] == requests(1, both_refuse=1)
+        assert report["draft_refusals"] == [{"reason": second, "requests": 1}]
+        [example] = report["examples"]
+        assert (example["draft_refuses"], example["published_refuses"]) == (by_draft, [first])
+
+
+def test_a_step_with_another_name_that_nobody_can_approve_is_no_new_reason(office: Office) -> None:
+    office.buy(8000)
+    both = purchase()
+    node(both, "finance_review")["assignee"] = {"kind": "user", "user_id": "dana"}
+    redraft(office, both)
+    office.ok("alice", "publish_process", process_key=PURCHASE)
+    node(both, "finance_review")["name"] = "Budget review"
+    redraft(office, both)
+    report = backtest(office)
+    assert report["requests"] == requests(1, both_refuse=1)
+    assert report["draft_refusals"] == report["examples"] == []
+
+
 def test_a_value_for_a_field_that_the_draft_drops_refuses_nothing(office: Office) -> None:
     form = {"item": "Desk", "amount": 100, "justification": "Old one broke"}
     office.ok("dana", "start_process_instance", process_key=PURCHASE, form=form)

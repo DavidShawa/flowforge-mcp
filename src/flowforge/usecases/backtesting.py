@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel
@@ -64,7 +64,7 @@ class StepCount(BaseModel):
 
 
 class RefusalCount(BaseModel):
-    reason: str
+    reason: str  # the draft gives it and the published version does not
     requests: int
 
 
@@ -99,12 +99,15 @@ class _Step:
     completion: Completion | None  # None for a notification
 
 
+_Problem = tuple[str, ...]  # the same in both versions, also when a step has another name
+
+
 @dataclass(frozen=True)
 class _Walk:
     """What one version does with one form: the steps by node id, or why it refuses."""
 
     steps: Mapping[str, _Step]
-    refusals: tuple[str, ...] = ()
+    refusals: Mapping[_Problem, str] = field(default_factory=dict)  # in words
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,12 @@ class _Difference:
     changed: tuple[str, ...] = ()
     draft_refuses: tuple[str, ...] = ()
     published_refuses: tuple[str, ...] = ()
+    new_refusals: tuple[str, ...] = ()  # those of draft_refuses that the draft alone gives
+
+    @property
+    def is_shown(self) -> bool:
+        """Whether an admin has to know it before publishing the draft."""
+        return bool(self.new_refusals) or self.outcome not in ("same_path", "both_refuse")
 
     @property
     def outcome(self) -> str:
@@ -185,7 +194,7 @@ def backtest_draft(
             (added, difference.added),
             (removed, difference.removed),
             (changed, difference.changed),
-            (refusals, () if difference.published_refuses else difference.draft_refuses),
+            (refusals, difference.new_refusals),
         ):
             counter.update(dict.fromkeys(found, requests))
     view = BacktestReport(
@@ -203,7 +212,7 @@ def backtest_draft(
         examples=[
             _example(newest[difference], forms, difference, requests, (before, after))
             for difference, requests in counts.most_common()
-            if difference.outcome not in ("same_path", "both_refuse")
+            if difference.is_shown
         ][:MAX_EXAMPLES],
         note=_note(limit, total, unknown, cut=max(map(len, (added, removed, changed, refusals)))),
     )
@@ -276,17 +285,28 @@ def _walk(
     return _Walk(steps)
 
 
-def _reasons(defn: ValidatedDefinition, error: DomainError) -> tuple[str, ...]:
+def _reasons(defn: ValidatedDefinition, error: DomainError) -> Mapping[_Problem, str]:
     details = error.details or {}
     if error.code == ErrorCode.NO_ASSIGNEE:
-        name = defn.nodes[details["node_id"]].name
-        return (f"Nobody other than the applicant can approve {literal(name)}.",)
-    return tuple(f"Field {literal(i['path'])}: {i['message']}" for i in details["issues"])
+        node = defn.nodes[details["node_id"]]
+        return {(node.id,): f"Nobody other than the applicant can approve {literal(node.name)}."}
+    return {
+        (i["path"], i["message"]): f"Field {literal(i['path'])}: {i['message']}"
+        for i in details["issues"]
+    }
 
 
 def _compare(published: _Walk, draft: _Walk) -> _Difference:
     if published.refusals or draft.refusals:
-        return _Difference(draft_refuses=draft.refusals, published_refuses=published.refusals)
+        return _Difference(
+            draft_refuses=tuple(draft.refusals.values()),
+            published_refuses=tuple(published.refusals.values()),
+            new_refusals=tuple(
+                reason
+                for problem, reason in draft.refusals.items()
+                if problem not in published.refusals
+            ),
+        )
     before, after = published.steps, draft.steps
     return _Difference(
         added=tuple(sorted(after.keys() - before.keys())),

@@ -322,10 +322,12 @@ def backtest_draft(
     really happened. Rejections, corrections and transfers are not repeated.
 
     data.requests says how many were tried, and the other counts there add up to that. same_path:
-    both versions ask the same people at the same steps and notify the same people. Their order is
-    not compared. other_path: they do not. only_draft_refuses: the request could no longer be
-    started, and data.draft_refusals says why. When the published version refuses one too, which
-    happens to requests of older versions, the draft is not the cause.
+    both versions ask the same people at the same steps with the same completion, and notify the
+    same people. Their order is not compared. other_path: they do not. only_draft_refuses: the
+    request could no longer be started. both_refuse: the published version cannot start it either,
+    which happens to requests of older versions. data.draft_refusals counts the reasons that only
+    the draft gives, also for requests that both refuse. A reason that both give is left out,
+    because the draft is not its cause.
 
     added_steps are only on the path of the draft, removed_steps only on that of the published
     version. changed_steps are on both, with other people or another completion. requests is the
