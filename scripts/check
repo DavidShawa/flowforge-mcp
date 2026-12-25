@@ -9,7 +9,7 @@ for file in tests/test_*.py; do
         test_sign_in.py) group_5+=("$file") ;;
         test_c*) group_1+=("$file") ;;
         test_s* | test_u*) group_2+=("$file") ;;
-        test_b* | test_d* | test_e* | test_f*) group_3+=("$file") ;;
+        test_b* | test_d* | test_e* | test_f* | test_r*) group_3+=("$file") ;;
         *) group_4+=("$file") ;;
     esac
 done

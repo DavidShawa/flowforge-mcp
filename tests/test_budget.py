@@ -15,6 +15,7 @@ from flowforge.server import build_server
 # About 5% above what was measured on 2026-12-25.
 CEILINGS = {
     "tools/list": 91_500,
+    "resources/list and resources/templates/list": 4_250,
     "list_pending_approvals": 17_800,
     "search_requests": 13_000,
     "get_audit_log": 43_100,
@@ -46,6 +47,9 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> dict[str, int]:
             app = App(store, principal, lambda: seed.FIRST_DAY + seed.SPAN)
             async with Client(build_server(app)) as client:
                 sizes["tools/list"] = size(await client.list_tools())
+                sizes["resources/list and resources/templates/list"] = size(
+                    await client.list_resources()
+                ) + size(await client.list_resource_templates())
                 answer = await client.call_tool(tool, {})
             assert answer.structured_content is not None
             assert len(answer.structured_content["data"][name]) == limit, "the page is not full"
