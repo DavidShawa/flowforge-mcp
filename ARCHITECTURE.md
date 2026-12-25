@@ -524,6 +524,8 @@ class ToolResult(BaseModel, Generic[T]):
 
 内核和用例只抛 `DomainError(code, message, details)`。`calls.py` 里的包装函数 `run()` 把它转成信封。工具函数自己不写 `try`。
 
+协议里的 `isError` 由 `server.py` 的 `Server.call_tool()` 按信封统一设置，规则在 `calls.is_failure()`：`ok` 为假时是 `true`，只有 `CONFIRMATION_REQUIRED` 例外，因为它是两步确认里正常的第一步，客户端把它当成错误就可能放弃。信封本身和工具的输出 schema 不受影响（实测）。
+
 | 错误码 | 含义 |
 | --- | --- |
 | `PERMISSION_DENIED` | 角色不允许调用这个工具，重新提交或催办的人不是申请人，或者不是管理员却要干跑草稿、查全部审计 |

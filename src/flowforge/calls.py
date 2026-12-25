@@ -69,6 +69,16 @@ def resolve_principal(app: App) -> Principal:
 
 # --- One call: policy, transaction, audit row, envelope ---
 
+
+def is_failure(envelope: Mapping[str, Any]) -> bool:
+    """Whether the protocol calls this answer an error. Takes a ToolResult as JSON.
+
+    CONFIRMATION_REQUIRED is the normal first step of a confirmation, and a client that sees an
+    error there may give up.
+    """
+    return not envelope["ok"] and envelope["error"]["code"] != ErrorCode.CONFIRMATION_REQUIRED
+
+
 AUDIT_OUTCOMES: Mapping[str, Outcome] = {
     ErrorCode.PERMISSION_DENIED: "denied",
     ErrorCode.NOT_ASSIGNEE: "denied",

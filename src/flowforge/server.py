@@ -4,12 +4,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from inspect import cleandoc
+from typing import Any
 
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import CallToolResult, InputRequiredResult
 from pydantic import AnyHttpUrl
 
-from flowforge.calls import App
+from flowforge.calls import App, is_failure
 from flowforge.identity import FixedTokens
 from flowforge.signin import SignIn
 from flowforge.tools import INSTRUCTIONS, TOOLS
@@ -32,6 +34,17 @@ def oauth(sign_in: SignIn) -> AuthSettings:
     )
 
 
+class Server(MCPServer[App]):
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[App, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        """Sets isError from the envelope, which the SDK would send as a success every time."""
+        result = await super().call_tool(name, arguments, context)
+        if isinstance(result, CallToolResult) and result.structured_content is not None:
+            return result.model_copy(update={"is_error": is_failure(result.structured_content)})
+        return result
+
+
 def build_server(app: App) -> MCPServer[App]:
     @asynccontextmanager
     async def lifespan(_: MCPServer[App]) -> AsyncIterator[App]:
@@ -39,7 +52,7 @@ def build_server(app: App) -> MCPServer[App]:
 
     sign_in = app.caller if isinstance(app.caller, SignIn) else None
     tokens = app.caller if isinstance(app.caller, FixedTokens) else None
-    server = MCPServer(
+    server = Server(
         "flowforge",
         version=version("flowforge-mcp"),
         instructions=cleandoc(INSTRUCTIONS),

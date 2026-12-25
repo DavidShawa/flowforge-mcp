@@ -208,7 +208,7 @@ The live page draws these values and works out none of them.
 
 ## Tools
 
-There are 19. Every one answers with `{ok, data, error}`, and `error.message` says what to do next. Everyone can see every tool. The server refuses a call that the user may not make.
+There are 19. Every one answers with `{ok, data, error}`, and `error.message` says what to do next. A failed call also has `isError` set in the protocol. `CONFIRMATION_REQUIRED` does not, because it only asks for the next step. Everyone can see every tool. The server refuses a call that the user may not make.
 
 Build a process. The tools marked "admin" are only for admins.
 
