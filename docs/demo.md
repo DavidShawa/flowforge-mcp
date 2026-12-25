@@ -303,7 +303,7 @@ The automated tests sign in this way with the client of the MCP Python SDK. This
 
 ## What was recorded
 
-Every tool call above left one row, including the refused and declined ones. The row of a resubmission also has the old and new value of every field that changed. The live page lists the newest 200 rows under Activity, look-ups included when you tick the box. Under Calls, it shows how the server handled each of the newest 100: open an approval to see its rehearsal, its confirmation and the two fingerprints, or a refused call to see where it was stopped. `get_audit_log` reads them through the server. This reads the table directly, and it works while the servers run and after they have stopped:
+Every tool call above left one row, including the refused and declined ones. The row of a resubmission also has the old and new value of every field that changed. The live page lists the newest 200 calls under Activity, look-ups included when you tick the box. Under Calls, it shows how the server handled each of the newest 100: open an approval to see its rehearsal, its confirmation and the two fingerprints, or a refused call to see where it was stopped. `get_audit_log` reads them through the server. This reads the table directly, and it works while the servers run and after they have stopped:
 
 ```sh
 sqlite3 flowforge.db \
