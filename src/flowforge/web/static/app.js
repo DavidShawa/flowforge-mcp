@@ -581,6 +581,11 @@ function drawRequest(request, process, version) {
     request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, roundName(no))) : null,
     ...tasks.flatMap(row),
   ]);
+  // A restart onto a path without approvals has no task that could carry the heading of its round.
+  const restart = request.path_from_round;
+  if (restart > 1 && !request.tasks.some((task) => task.round === restart)) {
+    rounds.push(h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, roundName(restart))));
+  }
   render(
     $("details"),
     h("h2", {}, t.approvals),
