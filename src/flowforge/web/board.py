@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
+from operator import itemgetter
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -37,15 +38,19 @@ from flowforge.store import (
     TASK_ID,
     AuditEntry,
     InstanceRecord,
+    LogPlace,
     Reminder,
     Tx,
     VersionRecord,
+    audit_after,
     load_directory,
     load_instances,
     load_notifications,
     load_process,
     load_reminders_of,
+    load_version,
     newest_audit,
+    newest_audit_except,
     newest_instances,
     process_names,
     successes_on_instances,
@@ -72,6 +77,8 @@ LOOKUPS = (
     "get_audit_log",
     "get_comment_context",
 )
+CHANGES_NOTHING = (*LOOKUPS, "simulate_request")
+LOOK_BACK = 10_000  # calls, in search of MAX_ACTIVITY that are not look-ups
 
 
 class Person(BaseModel):
@@ -181,7 +188,18 @@ class Board(BaseModel):
     processes: list[ProcessBoard]
     requests: list[RequestBoard]  # newest first
     older_requests: int
-    activity: list[Activity]  # newest first
+    # Newest first: the newest MAX_ACTIVITY, and the newest MAX_ACTIVITY that are not look-ups.
+    activity: list[Activity]
+
+
+class Delta(BaseModel):
+    """What the calls since one of them have changed. The people never change."""
+
+    after: datetime  # when that call was. Another time means that the database was reset
+    processes: list[ProcessBoard]  # those that changed, each with only the versions that changed
+    requests: list[RequestBoard]  # those that changed and are among the newest, newest first
+    older_requests: int
+    activity: list[Activity]  # every call since then, newest first
 
 
 def read_board(tx: Tx) -> Board:
@@ -196,13 +214,51 @@ def read_board(tx: Tx) -> Board:
         processes=read_processes(tx, directory),
         requests=requests,
         older_requests=older_requests,
-        activity=[_activity(id_, entry) for id_, entry in newest_audit(tx, MAX_ACTIVITY)],
+        activity=[_activity(id_, entry) for id_, entry in _newest_activity(tx)],
+    )
+
+
+def _newest_activity(tx: Tx) -> list[tuple[int, AuditEntry]]:
+    rows = dict(newest_audit(tx, MAX_ACTIVITY))
+    rows |= newest_audit_except(tx, LOOKUPS, MAX_ACTIVITY, LOOK_BACK)
+    return sorted(rows.items(), reverse=True, key=itemgetter(0))
+
+
+def read_delta(tx: Tx, after: LogPlace) -> Delta | None:
+    """None when it would not be shorter than the board, or when the database was reset."""
+    rows = audit_after(tx, after, MAX_ACTIVITY + 1)
+    if rows is None or len(rows) > MAX_ACTIVITY:
+        return None
+    activity = [_activity(id_, entry) for id_, entry in reversed(rows)]
+    versions: defaultdict[str, set[int]] = defaultdict(set)
+    changed = set()
+    for call in activity:
+        if call.outcome != "ok" or call.is_replay or call.tool in CHANGES_NOTHING:
+            continue
+        if call.request_id is not None:
+            changed.add(call.request_id)
+        elif call.process_key is not None and call.version_no is not None:
+            versions[call.process_key].add(call.version_no)
+    newest, total = newest_instances(tx, MAX_REQUESTS)
+    directory = load_directory(tx)
+    return Delta(
+        after=after.at,
+        processes=[
+            _process(tx, key, [load_version(tx, key, no) for no in sorted(numbers)], directory)
+            for key, numbers in sorted(versions.items())
+        ],
+        requests=_requests(tx, [id_ for id_ in newest if id_ in changed]),
+        older_requests=total - len(newest),
+        activity=activity,
     )
 
 
 def read_processes(tx: Tx, directory: Directory) -> list[ProcessBoard]:
     """In the order of their keys, those that only have a draft included."""
-    return [_process(tx, key, directory) for key in process_names(tx, unpublished=True)]
+    return [
+        _process(tx, key, versions_of(tx, key), directory)
+        for key in process_names(tx, unpublished=True)
+    ]
 
 
 def read_requests(tx: Tx) -> tuple[list[RequestBoard], int]:
@@ -229,13 +285,15 @@ def _requests(tx: Tx, ids: Sequence[InstanceId]) -> list[RequestBoard]:
     ]
 
 
-def _process(tx: Tx, key: str, directory: Directory) -> ProcessBoard:
+def _process(
+    tx: Tx, key: str, versions: Sequence[VersionRecord], directory: Directory
+) -> ProcessBoard:
     process = load_process(tx, key)
     return ProcessBoard(
         key=key,
         name=process.name,
         current_version=process.current.version_no if process.current else None,
-        versions=[_version(version, directory) for version in versions_of(tx, key)],
+        versions=[_version(version, directory) for version in versions],
     )
 
 

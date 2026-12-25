@@ -147,6 +147,21 @@ def newest_audit(tx: Tx, limit: int) -> list[tuple[int, AuditEntry]]:
     return [(row.id, AuditEntry(*row[1:])) for row in rows]
 
 
+def newest_audit_except(
+    tx: Tx, tools: Collection[str], limit: int, reach: int
+) -> list[tuple[int, AuditEntry]]:
+    """As newest_audit, without the calls of these tools. It looks at the newest `reach` rows only,
+    or a log with nothing else in it would be read to its start."""
+    start = select(func.max(audit_log.c.id) - reach).scalar_subquery()
+    rows = tx.execute(
+        select(audit_log.c.id, *_audit_columns)
+        .where(audit_log.c.id > start, audit_log.c.tool.not_in(tools))
+        .order_by(audit_log.c.id.desc())
+        .limit(limit)
+    )
+    return [(row.id, AuditEntry(*row[1:])) for row in rows]
+
+
 def newest_calls(tx: Tx, limit: int) -> list[tuple[int, AuditEntry, CallStats | None]]:
     """Ids, entries and how each call went, newest first. Older code wrote rows without stats."""
     stats = audit_log_stats.c
@@ -174,6 +189,28 @@ def newest_place(tx: Tx) -> LogPlace | None:
     return None if row is None else LogPlace(row.id, row.at)
 
 
+def place_of(tx: Tx, id_: int) -> LogPlace | None:
+    """None when there is no such row."""
+    at = tx.scalar(select(audit_log.c.at).where(audit_log.c.id == id_))
+    return None if at is None else LogPlace(id_, at)
+
+
+def audit_after(tx: Tx, last: LogPlace, limit: int) -> list[tuple[int, AuditEntry]] | None:
+    """Ids and entries of at most `limit` calls since that row, oldest first.
+
+    Returns None when that row is not there any more, because the database was reset.
+    """
+    if place_of(tx, last.id) != last:
+        return None
+    rows = tx.execute(
+        select(audit_log.c.id, *_audit_columns)
+        .where(audit_log.c.id > last.id)
+        .order_by(audit_log.c.id)
+        .limit(limit)
+    )
+    return [(row.id, AuditEntry(*row[1:])) for row in rows]
+
+
 def successes_after(
     tx: Tx, last: LogPlace | None, tools: Collection[str]
 ) -> Sequence[AuditEntry] | None:
@@ -181,7 +218,7 @@ def successes_after(
 
     Returns None when that row is not there any more, because the database was reset.
     """
-    if last and tx.scalar(select(audit_log.c.at).where(audit_log.c.id == last.id)) != last.at:
+    if last and place_of(tx, last.id) != last:
         return None
     return list_audit(
         tx,

@@ -1,3 +1,4 @@
+import { listed } from "./board.js";
 import { refreshCalls, translateCalls } from "./calls.js";
 import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
@@ -636,7 +637,7 @@ function describe(entry) {
 }
 
 function drawActivity() {
-  const entries = board.activity.filter((entry) => $("lookups").checked || !entry.lookup);
+  const entries = listed(board.activity, $("lookups").checked);
   render(
     $("activity"),
     entries.length

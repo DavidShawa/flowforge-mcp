@@ -1,14 +1,13 @@
 """The live view: a read-only page that shows every change to the database as it happens."""
 
-import asyncio
 import socket
 from collections.abc import AsyncIterator, Callable, Sequence
 from functools import partial
 from pathlib import Path
+from typing import Annotated
 
 import uvicorn
-from fastapi import FastAPI
-from fastapi.concurrency import run_in_threadpool
+from fastapi import Depends, FastAPI, Header
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from starlette.applications import Starlette
@@ -16,11 +15,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from flowforge.store import Store
 from flowforge.web.api import create_api, create_health
-from flowforge.web.board import read_board
+from flowforge.web.stream import BoardStream
 
 HOST = "127.0.0.1"  # the page shows everything to whoever opens it, so nobody else may reach it
 LOCAL_NAMES = (HOST, "localhost")
-POLL_SECONDS = 0.25
 SECONDS_TO_FINISH = 2
 
 
@@ -42,19 +40,21 @@ def create_app(
     if not with_page:
         return app
 
-    def board() -> str:
-        with store.read() as tx:
-            return read_board(tx).model_dump_json()
+    stream = BoardStream(store)
 
-    @app.get("/events", response_class=EventSourceResponse)
-    async def events() -> AsyncIterator[ServerSentEvent]:
-        """The whole board, now and after every commit by any process."""
-        with store.watch() as changed:
-            while not stopping():
-                # Look for a change before reading, so a commit in between is sent twice, not lost.
-                if await run_in_threadpool(changed):
-                    yield ServerSentEvent(raw_data=await run_in_threadpool(board))
-                await asyncio.sleep(POLL_SECONDS)
+    async def follow() -> AsyncIterator[None]:
+        async with stream.followed():
+            yield
+
+    # FastAPI ends a dependency after the response, and in the task that began it. The generator has
+    # neither promise, so it cannot hold the task that looks for changes.
+    @app.get("/events", response_class=EventSourceResponse, dependencies=[Depends(follow)])
+    async def events(
+        last_event_id: Annotated[str | None, Header()] = None,
+    ) -> AsyncIterator[ServerSentEvent]:
+        """The board, and then what changes on it, whichever process commits it."""
+        async for event in stream.events(last_event_id, stopping):
+            yield event
 
     app.include_router(create_api(store))
     app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))

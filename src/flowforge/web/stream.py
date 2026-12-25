@@ -1,0 +1,106 @@
+"""The board as a stream: a snapshot, and then deltas with only what has changed."""
+
+import re
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+import anyio
+from anyio import to_thread
+from fastapi.sse import ServerSentEvent
+
+from flowforge.store import LogPlace, Store, Watcher, place_of
+from flowforge.web.board import read_board, read_delta
+
+STOP_SECONDS = 0.25  # how often a stream with no news asks whether the server is stopping
+
+
+@dataclass(frozen=True)
+class _Frame:
+    place: LogPlace | None  # the newest call that it includes. None when there is none yet
+    event: ServerSentEvent
+
+
+class BoardStream:
+    """One read of the database serves every connection that has got equally far.
+
+    The watcher finds a change at most four times a second. What was committed in between is merged
+    into one frame, and so is what a slow connection could not take in time.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._watcher = Watcher(store, self._look)
+        self._followers = 0
+        self._reading = anyio.Lock()  # for whoever changes the next three
+        self._newest: LogPlace | None = None
+        self._frames: dict[LogPlace | None, _Frame] = {}  # up to the newest, by where they start
+        self._moved = anyio.Event()
+
+    @asynccontextmanager
+    async def followed(self) -> AsyncIterator[None]:
+        """Has to be open around `events`."""
+        self._followers += 1
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._watcher.look)
+                yield
+                tasks.cancel_scope.cancel()
+        finally:
+            self._followers -= 1
+            if not self._followers:
+                self._frames.clear()  # from now on, nobody notices that they are outdated
+
+    async def events(
+        self, last_event_id: str | None, stopping: Callable[[], bool]
+    ) -> AsyncIterator[ServerSentEvent]:
+        """A connection that was lost goes on after the id. It gets a delta even when it missed
+        nothing, so that the page can tell whether that id is still the same call."""
+        place = None
+        if last_event_id and re.fullmatch("[0-9]{1,18}", last_event_id):
+            place = await to_thread.run_sync(self._place_of, int(last_event_id))
+        while not stopping():
+            frame = await self._frame_after(place)
+            yield frame.event
+            place = frame.place
+            while place == self._newest and not stopping():
+                with anyio.move_on_after(STOP_SECONDS):
+                    await self._moved.wait()
+
+    def _place_of(self, id_: int) -> LogPlace | None:
+        with self._store.read() as tx:
+            return place_of(tx, id_)
+
+    async def _frame_after(self, place: LogPlace | None) -> _Frame:
+        async with self._reading:
+            if place not in self._frames:
+                self._keep(place, await to_thread.run_sync(self._read, place))
+            return self._frames[place]
+
+    async def _look(self) -> None:
+        async with self._reading:
+            frame = await to_thread.run_sync(self._read, self._newest)
+            if frame.place != self._newest:  # or the commit was none that the page shows
+                self._keep(self._newest, frame)
+
+    def _keep(self, start: LogPlace | None, frame: _Frame) -> None:
+        if frame.place != self._newest:
+            self._newest = frame.place
+            self._frames.clear()
+            self._moved.set()
+            self._moved = anyio.Event()
+        self._frames[start] = frame
+
+    def _read(self, after: LogPlace | None) -> _Frame:
+        with self._store.read() as tx:
+            delta = read_delta(tx, after) if after else None
+            board = delta or read_board(tx)
+        place = after if delta else None  # unless there are calls
+        if board.activity:
+            place = LogPlace(board.activity[0].id, board.activity[0].at)
+        event = ServerSentEvent(
+            event="delta" if delta else "snapshot",
+            id=str(place.id if place else 0),
+            raw_data=board.model_dump_json(),
+        )
+        return _Frame(place, event)
