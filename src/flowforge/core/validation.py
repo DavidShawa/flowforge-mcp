@@ -1,14 +1,17 @@
 import reprlib
+import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import chain
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from flowforge.core.definition import (
     ApplicantManager,
+    Condition,
     EndEvent,
     ExclusiveGateway,
     FormField,
@@ -32,6 +35,7 @@ from flowforge.core.state import FlowTaken, Token, TokenId
 MAX_MOVES = 100_000  # over all paths together, because a path costs what its tokens do
 # Two tokens on one node already prove a defect. Without a cap they can double at every fork.
 MAX_VISITS_PER_NODE = 4
+MAX_REPORTED_RUNS = 256
 
 
 class IssueCode(StrEnum):
@@ -97,38 +101,129 @@ OPERATORS: Mapping[str, frozenset[str]] = {
 MEETING_POINT = "a task, or an exclusiveGateway whose only outgoing flow is its default_flow"
 
 
-@dataclass(frozen=True)
-class Run:
-    """One walk through the process with every exclusive gateway fixed to one branch."""
+class Choice(BaseModel):
+    gateway: str
+    flow: str
 
+
+class Run(BaseModel):
+    """One path through the process, with every exclusive gateway on it fixed to one branch."""
+
+    choices: list[Choice]  # in the order the gateways were reached
+    entered: list[str]  # node ids after the start event, once per token that entered
+    waiting_at: list[str]  # joins that still wait for a token when nothing else can move
+    ends_reached: int  # how many tokens arrived at an end event. More than one is a defect
+    outcome: Literal["completed", "starved", "ended_twice"]  # starved, if it is both
+
+
+LevelName = Literal["references", "graph", "pairing", "conditions_and_people"]
+
+
+class Level(BaseModel):
+    name: LevelName
+    outcome: Literal["passed", "failed", "skipped"]  # skipped, if an earlier level has to pass
+    duration_ms: float
+    issues: list[Issue]
+
+
+class ExplorationReport(BaseModel):
+    """What the checks before publishing did. Only the durations differ between two calls."""
+
+    levels: list[Level]
+    runs: list[Run]  # the first MAX_REPORTED_RUNS
+    runs_explored: int
+    branches_ruled_out: int  # times a branch was left out because no form could take it there
+    all_explored: bool
+    moves_used: int
+    max_moves: int = MAX_MOVES
+
+
+@dataclass(frozen=True)
+class _Walk:
     choices: tuple[SequenceFlow, ...]  # in the order the gateways were reached
+    untried: tuple[tuple[SequenceFlow, ...], ...]  # choices that begin the paths beside this one
+    ruled_out: int
     entered: tuple[str, ...]  # node ids, once per token that entered
     waiting: tuple[Token, ...]  # left at joins when nothing else can move
     moves: int
 
 
-def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]:
-    """Each tier assumes the one before it holds, so one mistake is not reported many times."""
-    if broken := [*_duplicate_ids(defn), *_dangling_flows(defn)]:
-        return broken
+@dataclass(frozen=True)
+class _Paths:
+    issues: list[Issue]
+    runs: list[Run]
+    explored: int
+    ruled_out: int
+    all_explored: bool
+    moves: int
 
+
+NO_PATHS = _Paths([], [], 0, 0, False, 0)
+
+
+def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]:
+    levels = explore(defn, directory).levels
+    return [issue for level in levels for issue in level.issues] or ValidatedDefinition(defn)
+
+
+def explore(defn: ProcessDefinition, directory: Directory) -> ExplorationReport:
+    """Run every check. A level that needs an earlier one to hold is skipped when that one failed,
+    so one mistake is not reported many times."""
     graph = ValidatedDefinition(defn)
-    issues = [
-        *_event_counts(defn),
+    paths = NO_PATHS
+
+    def pairing() -> list[Issue]:
+        nonlocal paths
+        paths = _every_path(graph)
+        return paths.issues
+
+    references = _level("references", lambda: [*_duplicate_ids(defn), *_dangling_flows(defn)])
+    connected = not references.issues
+    shape = _level("graph", lambda: _graph_issues(graph), connected)
+    levels = [
+        references,
+        shape,
+        _level("pairing", pairing, connected and not shape.issues),
+        _level("conditions_and_people", lambda: _rule_issues(graph, directory), connected),
+    ]
+    return ExplorationReport(
+        levels=levels,
+        runs=paths.runs,
+        runs_explored=paths.explored,
+        branches_ruled_out=paths.ruled_out,
+        all_explored=paths.all_explored,
+        moves_used=paths.moves,
+    )
+
+
+def _level(name: LevelName, check: Callable[[], list[Issue]], can_run: bool = True) -> Level:
+    if not can_run:
+        return Level(name=name, outcome="skipped", duration_ms=0, issues=[])
+    began = time.perf_counter()
+    issues = check()
+    spent = (time.perf_counter() - began) * 1000
+    return Level(
+        name=name, outcome="failed" if issues else "passed", duration_ms=spent, issues=issues
+    )
+
+
+def _graph_issues(graph: ValidatedDefinition) -> list[Issue]:
+    return [
+        *_event_counts(graph.definition),
         *_unconnected_nodes(graph),
         *_flow_counts(graph),
         *_cycles(graph),
         *_mixed_parallel_gateways(graph),
     ]
-    if not issues:
-        issues += _pairing(graph)
-    issues += [
+
+
+def _rule_issues(graph: ValidatedDefinition, directory: Directory) -> list[Issue]:
+    return [
         *_default_flows(graph),
         *_unexpected_conditions(graph),
-        *_condition_operands(defn),
-        *_people(defn, directory),
+        *_condition_operands(graph.definition),
+        *_people(graph.definition, directory),
     ]
-    return issues or graph
 
 
 def _duplicate_ids(defn: ProcessDefinition) -> Iterator[Issue]:
@@ -459,39 +554,148 @@ def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
                 )
 
 
-def _pairing(graph: ValidatedDefinition) -> Iterator[Issue]:
-    """Walk every combination of exclusive branches. Gateways count as independent even when they
-    test the same field, so a combination no form can produce is still checked."""
-    if not any(isinstance(node, ParallelGateway) for node in graph.nodes.values()):
-        return
-    graph = _with_stops_at_send_tasks(graph)
-    seen: set[tuple[IssueCode, str | None]] = set()
-    unexplored: list[tuple[SequenceFlow, ...]] = [()]
-    moves = 0
-    while unexplored and moves < MAX_MOVES:
-        prefix = unexplored.pop()
-        run = _walk(graph, prefix)
-        moves += run.moves
-        for i in range(len(prefix), len(run.choices)):
-            siblings = graph.outgoing[run.choices[i].source][1:]
-            unexplored += [(*run.choices[:i], other) for other in siblings]
-        for issue in chain(_starved_joins(graph, run), _extra_tokens(graph, run)):
-            if (issue.code, issue.element_id) not in seen:
-                seen.add((issue.code, issue.element_id))
-                yield issue
-    if unexplored:
-        yield Issue(
-            code=IssueCode.TOO_MANY_PATHS,
-            element_id=None,
-            message="The exclusive gateways combine into too many paths to check on each that "
-            "forks and joins pair up.",
-            hint="Use fewer exclusive gateways, or split the process in two.",
+@dataclass(frozen=True)
+class _FieldDomain:
+    """The values that a form field can still have, once the answers of some gateways are known.
+
+    Numbers and dates are taken as dense, so there is always a value between two others. For dates
+    that keeps a branch that no date can take, and never drops one that a date can.
+    """
+
+    only: frozenset[Scalar] | None = None  # None: any value. A set makes the rest superfluous
+    excluded: frozenset[Scalar] = frozenset()
+    # The number beside a bound says whether it belongs to the interval. It is chosen so that the
+    # larger lower bound, and the smaller upper one, is always the stricter.
+    low: tuple[Any, Literal[0, 1]] | None = None  # 0: included, 1: not
+    high: tuple[Any, Literal[0, 1]] | None = None  # 1: included, 0: not
+
+    @classmethod
+    def of(cls, field: FormField) -> "_FieldDomain":
+        if field.type == "enum":
+            return cls(only=frozenset(field.options or []))
+        if field.type == "boolean":
+            return cls(only=frozenset({True, False}))
+        return cls(low=None if field.min is None else (field.min, 0))
+
+    @classmethod
+    def where(cls, condition: Condition, holds: bool) -> "_FieldDomain":
+        op, value = condition.op, condition.value
+        if op in DISCRETE:
+            values = frozenset(value if isinstance(value, list) else [value])
+            return cls(only=values) if (op != "ne") == holds else cls(excluded=values)
+        included = (op in ("gte", "lte")) == holds
+        if (op in ("gt", "gte")) == holds:
+            return cls(low=(value, 0 if included else 1))
+        return cls(high=(value, 1 if included else 0))
+
+    def __and__(self, other: "_FieldDomain") -> "_FieldDomain":
+        lows = [each.low for each in (self, other) if each.low is not None]
+        highs = [each.high for each in (self, other) if each.high is not None]
+        either = _FieldDomain(low=max(lows, default=None), high=min(highs, default=None))
+        if either.is_empty:
+            return _FieldDomain(only=frozenset())
+        sets = [each.only for each in (self, other) if each.only is not None]
+        if not sets:
+            return replace(either, excluded=self.excluded | other.excluded)
+        # The set alone says it all, and stays short where many exclusions add up.
+        left = frozenset.intersection(*sets) - self.excluded - other.excluded
+        return _FieldDomain(only=frozenset(value for value in left if either._spans(value)))
+
+    @property
+    def is_empty(self) -> bool:
+        if self.only is not None:
+            return not self.only
+        if self.low is None or self.high is None or self.low[0] < self.high[0]:
+            return False
+        return not self._spans(self.low[0]) or self.low[0] in self.excluded
+
+    def _spans(self, value: Any) -> bool:
+        above = self.low is None or self.low <= (value, 0)
+        return above and (self.high is None or (value, 1) <= self.high)
+
+
+_Form = Mapping[str, _FieldDomain]  # by field name. A field that is not in it can have any value
+
+
+def _both(one: _Form, other: _Form) -> _Form:
+    shared = {name: one[name] & other[name] for name in one.keys() & other.keys()}
+    return {**one, **other, **shared}
+
+
+def _forms_by_branch(graph: ValidatedDefinition) -> Mapping[str, _Form]:
+    """What a form is like that takes a branch: it meets the condition and none before it. A
+    condition that is itself a mistake tells nothing, because its correction may mean anything."""
+    fields = {field.name: field for field in graph.definition.form_fields}
+    wrong = {issue.element_id for issue in _condition_operands(graph.definition)}
+    forms: dict[str, _Form] = {flow.id: {} for flow in graph.definition.flows}
+    for gateway in graph.nodes.values():
+        if not isinstance(gateway, ExclusiveGateway):
+            continue
+        branches = {flow.id: flow.condition for flow in graph.outgoing[gateway.id]}
+        if gateway.default_flow not in branches:
+            continue
+        del branches[gateway.default_flow]
+        so_far: _Form = {}
+        for flow_id, condition in branches.items():
+            forms[flow_id] = so_far
+            if condition is not None and flow_id not in wrong:
+                name = condition.field
+                before = so_far.get(name, _FieldDomain.of(fields[name]))
+                forms[flow_id] = {**so_far, name: before & _FieldDomain.where(condition, True)}
+                so_far = {**so_far, name: before & _FieldDomain.where(condition, False)}
+        forms[gateway.default_flow] = so_far
+    return forms
+
+
+def _every_path(graph: ValidatedDefinition) -> _Paths:
+    """Walk every combination of exclusive branches that a request can take."""
+    # With a single token nothing can go wrong, so there the walks only serve the report.
+    has_forks = any(isinstance(node, ParallelGateway) for node in graph.nodes.values())
+    walker = _Walker(graph)
+    issues: dict[tuple[IssueCode, str | None], Issue] = {}
+    runs: list[Run] = []
+    untried: list[tuple[SequenceFlow, ...]] = [()]
+    explored = ruled_out = moves = 0
+    while untried and moves < MAX_MOVES and (has_forks or explored < MAX_REPORTED_RUNS):
+        walk = walker.walk(untried.pop())
+        explored += 1
+        ruled_out += walk.ruled_out
+        # A branch left out costs one move. To walk it cost more, so what was within the limit is.
+        moves += walk.moves + walk.ruled_out
+        untried += walk.untried
+        if explored <= MAX_REPORTED_RUNS:
+            runs.append(_run(graph, walk))
+        for issue in chain(_starved_joins(graph, walk), _extra_tokens(graph, walk)):
+            issues.setdefault((issue.code, issue.element_id), issue)
+    found = list(issues.values())
+    if untried and has_forks:
+        found.append(
+            Issue(
+                code=IssueCode.TOO_MANY_PATHS,
+                element_id=None,
+                message="The exclusive gateways combine into too many paths to check on each that "
+                "forks and joins pair up.",
+                hint="Use fewer exclusive gateways, or split the process in two.",
+            )
         )
+    return _Paths(found, runs, explored, ruled_out, not untried, moves)
+
+
+def _run(graph: ValidatedDefinition, walk: _Walk) -> Run:
+    ends = len(_ends(graph, walk))
+    return Run(
+        choices=[Choice(gateway=flow.source, flow=flow.id) for flow in walk.choices],
+        entered=list(walk.entered),
+        waiting_at=list(dict.fromkeys(token.node_id for token in walk.waiting)),
+        ends_reached=ends,
+        outcome="starved" if walk.waiting else "ended_twice" if ends > 1 else "completed",
+    )
 
 
 def _with_stops_at_send_tasks(graph: ValidatedDefinition) -> ValidatedDefinition:
     """Tokens pass send tasks inside one `advance()` call. With unjoined forks in a row they double
-    at each one, so stop them there, where `_walk` can cap them. It never looks at who approves."""
+    at each one, so stop them there, where `_Walker` can cap them. Who approves makes no
+    difference to it."""
     anyone = ApplicantManager(kind="applicant_manager")
     nodes = [
         UserTask(type="userTask", id=node.id, name=node.name, assignee=anyone)
@@ -502,49 +706,114 @@ def _with_stops_at_send_tasks(graph: ValidatedDefinition) -> ValidatedDefinition
     return ValidatedDefinition(graph.definition.model_copy(update={"nodes": nodes}))
 
 
-def _walk(graph: ValidatedDefinition, prefix: tuple[SequenceFlow, ...]) -> Run:
-    """Follow `prefix`, then the first branch of every gateway reached after it."""
-    start = next(n.id for n in graph.nodes.values() if isinstance(n, StartEvent))
-    end = next(n.id for n in graph.nodes.values() if isinstance(n, EndEvent))
-    choices = {flow.source: flow for flow in prefix}
-    visits: Counter[str] = Counter()
-    entered: list[str] = []
+class _Walker:
+    """Walks one path at a time, and leaves out the branches that no request can take.
 
-    def has_room(node_id: str) -> bool:
-        visits[node_id] += 1
-        return visits[node_id] <= MAX_VISITS_PER_NODE
+    A form is fixed only from one approval to the next, because a request that is rejected can come
+    back with another form, and gateways already passed are not decided again. So a branch is left
+    out only when it contradicts what a gateway on the same stretch has answered. A stretch is what
+    one token passes between two approvals, with the tokens it forks into.
+    """
 
-    def decide(gateway: ExclusiveGateway, _: Token) -> SequenceFlow:
-        chosen = choices.setdefault(gateway.id, graph.outgoing[gateway.id][0])
-        if has_room(gateway.id):
-            return chosen
-        # advance() cannot be stopped midway, so take the surplus token out through an end event.
-        return SequenceFlow(id="surplus", source=gateway.id, target=end)
+    def __init__(self, graph: ValidatedDefinition) -> None:
+        self._forms = _forms_by_branch(graph)
+        self._source: Mapping[str | None, str] = {f.id: f.source for f in graph.definition.flows}
+        self._send_tasks = {n.id for n in graph.nodes.values() if isinstance(n, SendTask)}
+        self._graph = _with_stops_at_send_tasks(graph)
+        self._start = next(n.id for n in graph.nodes.values() if isinstance(n, StartEvent))
+        self._end = next(n.id for n in graph.nodes.values() if isinstance(n, EndEvent))
 
-    tokens: tuple[Token, ...] = (Token(TokenId("K0"), start, None),)
-    released: frozenset[TokenId] = frozenset()
-    next_seq = 1
-    moves = 0
-    while True:
-        step = advance(graph, tokens, decide, next_seq, released)
-        next_seq = step.next_seq
-        moves += len(tokens) + len(step.events)
-        entered += [event.target for event in step.events if isinstance(event, FlowTaken)]
-        at_tasks = [t for t in step.tokens if isinstance(graph.nodes[t.node_id], UserTask)]
-        at_joins = tuple(t for t in step.tokens if not isinstance(graph.nodes[t.node_id], UserTask))
-        if not at_tasks:
-            return Run(tuple(choices.values()), tuple(entered), at_joins, moves)
-        leaving = tuple(t for t in at_tasks if has_room(t.node_id))
-        released = frozenset(t.id for t in leaving)
-        tokens = at_joins + leaving
+    def walk(self, prefix: tuple[SequenceFlow, ...]) -> _Walk:
+        """Follow `prefix`, then the first possible branch of every gateway reached after it."""
+        graph = self._graph
+        choices = {flow.source: flow for flow in prefix}
+        untried: list[tuple[SequenceFlow, ...]] = []
+        ruled_out = 0
+        visits: Counter[str] = Counter()
+        entered: list[str] = []
+        stretches: dict[str, str] = {}  # by node, named after the node where the stretch begins
+        forms: dict[str, _Form] = {}  # by stretch
+
+        def has_room(node_id: str) -> bool:
+            visits[node_id] += 1
+            return visits[node_id] <= MAX_VISITS_PER_NODE
+
+        def stretch_along(flow_id: str | None) -> str:
+            node_id = self._source[flow_id]
+            if node_id not in stretches:
+                stretches[node_id] = node_id
+                if isinstance(graph.nodes[node_id], ParallelGateway):
+                    # Whichever token arrives last at a join takes the others along. If they come
+                    # from different stretches, that can be any of them.
+                    before = {stretch_along(flow.id) for flow in graph.incoming[node_id]}
+                    if len(before) == 1:
+                        stretches[node_id] = before.pop()
+            return stretches[node_id]
+
+        def choose(gateway: ExclusiveGateway, token: Token) -> None:
+            nonlocal ruled_out
+            stretch = stretches[gateway.id] = stretch_along(token.arrived_via)
+            known = forms.get(stretch, {})
+            if gateway.id not in choices:
+                outgoing = graph.outgoing[gateway.id]
+                first, *others = [f for f in outgoing if self._is_possible(known, f)]
+                ruled_out += len(outgoing) - len(others) - 1
+                untried.extend((*choices.values(), other) for other in others)
+                choices[gateway.id] = first
+            forms[stretch] = _both(known, self._forms[choices[gateway.id].id])
+
+        def decide(gateway: ExclusiveGateway, token: Token) -> SequenceFlow:
+            # A second token at a gateway is a defect already, so it only follows the first.
+            if gateway.id not in visits:
+                choose(gateway, token)
+            if has_room(gateway.id):
+                return choices[gateway.id]
+            # advance() cannot be stopped midway, so take the surplus token out through an end event
+            return SequenceFlow(id="surplus", source=gateway.id, target=self._end)
+
+        tokens: tuple[Token, ...] = (Token(TokenId("K0"), self._start, None),)
+        released: frozenset[TokenId] = frozenset()
+        next_seq = 1
+        moves = 0
+        while True:
+            step = advance(graph, tokens, decide, next_seq, released)
+            next_seq = step.next_seq
+            moves += len(tokens) + len(step.events)
+            entered += [event.target for event in step.events if isinstance(event, FlowTaken)]
+            at_tasks = [t for t in step.tokens if isinstance(graph.nodes[t.node_id], UserTask)]
+            at_joins = tuple(
+                t for t in step.tokens if not isinstance(graph.nodes[t.node_id], UserTask)
+            )
+            if not at_tasks:
+                return _Walk(
+                    tuple(choices.values()),
+                    tuple(untried),
+                    ruled_out,
+                    tuple(entered),
+                    at_joins,
+                    moves,
+                )
+            for token in at_tasks:
+                if token.node_id in self._send_tasks:
+                    stretches.setdefault(token.node_id, stretch_along(token.arrived_via))
+            leaving = tuple(t for t in at_tasks if has_room(t.node_id))
+            released = frozenset(t.id for t in leaving)
+            tokens = at_joins + leaving
+
+    def _is_possible(self, known: _Form, flow: SequenceFlow) -> bool:
+        branch = self._forms[flow.id]
+        return not any(
+            (known[name] & domain if name in known else domain).is_empty
+            for name, domain in branch.items()
+        )
 
 
-def _when(run: Run) -> str:
+def _when(run: _Walk) -> str:
     taken = listed(f"{flow.source} takes {flow.id}" for flow in run.choices)
     return f"when {taken}" if run.choices else "every time"
 
 
-def _starved_joins(graph: ValidatedDefinition, run: Run) -> Iterator[Issue]:
+def _starved_joins(graph: ValidatedDefinition, run: _Walk) -> Iterator[Issue]:
     for join_id in dict.fromkeys(token.node_id for token in run.waiting):
         arrived = {token.arrived_via for token in run.waiting if token.node_id == join_id}
         missing = [flow.id for flow in graph.incoming[join_id] if flow.id not in arrived]
@@ -565,10 +834,14 @@ def _starved_joins(graph: ValidatedDefinition, run: Run) -> Iterator[Issue]:
         )
 
 
-def _extra_tokens(graph: ValidatedDefinition, run: Run) -> Iterator[Issue]:
+def _ends(graph: ValidatedDefinition, run: _Walk) -> list[str]:
+    return [node_id for node_id in run.entered if isinstance(graph.nodes[node_id], EndEvent)]
+
+
+def _extra_tokens(graph: ValidatedDefinition, run: _Walk) -> Iterator[Issue]:
     """Blames the first node that a second token enters, because that is where the join is missing.
     Branches that never meet are blamed on the end event reached second."""
-    ends = [node_id for node_id in run.entered if isinstance(graph.nodes[node_id], EndEvent)]
+    ends = _ends(graph, run)
     if len(ends) < 2:
         return
     entered: set[str] = set()

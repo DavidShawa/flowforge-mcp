@@ -10,14 +10,10 @@ from flowforge.core.definition import (
     MAX_FORM_FIELDS,
     MAX_NODES,
     MAX_TEXT_LENGTH,
-    ExclusiveGateway,
-    SequenceFlow,
     ValidatedDefinition,
     parse_definition,
 )
 from flowforge.core.directory import Department, DepartmentId, Directory, Role, User, UserId
-from flowforge.core.engine import advance
-from flowforge.core.state import Token, TokenId
 from flowforge.core.validation import IssueCode, validate
 from flowforge.examples import load_example
 
@@ -729,9 +725,15 @@ def test_a_type_that_cannot_carry_the_operator_is_the_first_thing_to_change(purc
         assert (issue.hint or "").startswith("Change the type of 'amountUSD' to number")
 
 
+def yes(name: str) -> Raw:
+    return {"field": name, "op": "eq", "value": True}
+
+
 def exclusive_chain(length: int) -> Raw:
-    """Exclusive gateways in a row, each with two branches, in front of the equipment example."""
+    """Exclusive gateways in a row, each with two branches and a question of its own, in front of
+    the equipment example."""
     raw = load_example("equipment_request")
+    raw["form_fields"] += [{"name": f"g{i}", "type": "boolean"} for i in range(length)]
     names = [f"g{i}" for i in range(length)]
     for name, following in zip(names, [*names[1:], "gathered"], strict=True):
         raw["nodes"] += [
@@ -740,7 +742,7 @@ def exclusive_chain(length: int) -> Raw:
         ]
         raw["flows"] += [
             flow(name, following),
-            flow(name, f"{name}_extra", COSTLY),
+            flow(name, f"{name}_extra", yes(name)),
             flow(f"{name}_extra", following),
         ]
     raw["nodes"].append(node("userTask", "gathered"))
@@ -797,7 +799,7 @@ def test_a_costly_walk_is_cut_short() -> None:
     flows = [
         flow("start", "g0"),
         *(flow(a, b) for a, b in zip(names, names[1:], strict=False)),
-        *({**flow(a, b, COSTLY), "id": f"{a}!"} for a, b in zip(names, names[1:], strict=False)),
+        *({**flow(a, b, yes(a)), "id": f"{a}!"} for a, b in zip(names, names[1:], strict=False)),
         flow("ready", "double"),
         *({**flow("double", "meet"), "id": f"again{i}"} for i in range(4)),
         flow("meet", "fork"),
@@ -807,8 +809,10 @@ def test_a_costly_walk_is_cut_short() -> None:
         flow("join", "end"),
     ]
     flows += [{**flow("fork", "join"), "id": f"wide{i}"} for i in range(MAX_FLOWS - len(flows))]
+    raw = with_graph(nodes, flows)
+    raw["form_fields"] += [{"name": name, "type": "boolean"} for name in names]
     started = time.perf_counter()
-    assert ("TOO_MANY_PATHS", None) in issues_of(with_graph(nodes, flows))
+    assert ("TOO_MANY_PATHS", None) in issues_of(raw)
     assert time.perf_counter() - started < 3
 
 
@@ -846,44 +850,3 @@ def test_a_report_does_not_repeat_long_lists(purchase: Raw, broken: str) -> None
     assert isinstance(result, list)
     assert len(result) >= MAX_NODES
     assert max(len(issue.model_dump_json()) for issue in result) < 3_000
-
-
-def test_gateways_that_test_the_same_field_are_treated_as_independent() -> None:
-    """Known to be too strict. Both gateways ask the same question, so real data always sends both
-    branches to the same join, yet the mixed combinations are checked and refused."""
-    raw = with_graph(
-        [
-            node("startEvent", "start"),
-            node("parallelGateway", "fork"),
-            node("exclusiveGateway", "it_cost", default_flow="it_cost>cheap"),
-            node("exclusiveGateway", "finance_cost", default_flow="finance_cost>cheap"),
-            node("parallelGateway", "costly"),
-            node("parallelGateway", "cheap"),
-            node("endEvent", "end"),
-        ],
-        [
-            flow("start", "fork"),
-            flow("fork", "it_cost"),
-            flow("fork", "finance_cost"),
-            flow("it_cost", "costly", COSTLY),
-            flow("it_cost", "cheap"),
-            flow("finance_cost", "costly", COSTLY),
-            flow("finance_cost", "cheap"),
-            flow("costly", "end"),
-            flow("cheap", "end"),
-        ],
-    )
-    assert issues_of(raw) == [
-        ("PARALLEL_JOIN_STARVED", "cheap"),
-        ("PARALLEL_JOIN_STARVED", "costly"),
-    ]
-
-    graph = ValidatedDefinition(parse_definition(raw))
-    for is_costly in (True, False):
-
-        def decide(gateway: ExclusiveGateway, _: Token, costly: bool = is_costly) -> SequenceFlow:
-            return next(
-                f for f in graph.outgoing[gateway.id] if (f.condition is not None) == costly
-            )
-
-        assert advance(graph, (Token(TokenId("K0"), "start", None),), decide, 1).tokens == ()
