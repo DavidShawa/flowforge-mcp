@@ -238,6 +238,7 @@ async def test_who_may_no_longer_read_a_request_is_not_told_that_it_changes(
 def signing_in(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
     path = tmp_path_factory.mktemp("signing-in") / "flowforge.db"
     with serving(path) as (url, _):
+        Office(path).publish(purchase())
         yield url, path
 
 
@@ -265,6 +266,44 @@ async def test_a_subscription_ends_with_the_sign_in_that_opened_it(
                 await next_uri(subscription)
     assert isinstance(lost.value.__cause__, MCPError)
     assert "Subscribe again with a new token" in lost.value.__cause__.error.message
+
+
+@pytest.mark.parametrize("is_signed_in", [True, False])
+@pytest.mark.parametrize("may_read", [True, False])
+async def test_a_change_of_something_hidden_is_not_told_whatever_became_of_the_token(
+    signing_in: tuple[str, Path], may_read: bool, is_signed_in: bool
+) -> None:
+    """Not by a notice, and not by the error that ends a subscription either."""
+    url, path = signing_in
+    office = await to_thread.run_sync(Office, path)
+    request = REQUEST.replace("REQ-0001", await act(office.buy))
+    execute(path, f"UPDATE users SET roles = '[\"admin\"]' WHERE id = '{UNRELATED}'")
+    visitor = await to_thread.run_sync(Visitor, url)
+    ines, dana = [
+        (await to_thread.run_sync(visitor.sign_in, user))["access_token"]
+        for user in (UNRELATED, APPLICANT)
+    ]
+    async with (
+        signed_in(f"{url}/mcp", ines) as client,
+        signed_in(f"{url}/mcp", dana) as witness,
+        following(client, request) as subscription,
+        following(witness, request) as seen_by_dana,
+    ):
+        assert subscription.honored.resource_subscriptions == [request]
+        if not may_read:
+            execute(path, f"UPDATE users SET roles = '[\"it\"]' WHERE id = '{UNRELATED}'")
+        if not is_signed_in:
+            expire(path, UNRELATED, "access")
+        await act(office.ok, "dana", "remind_approvers", instance_id=request.split("/")[-1])
+        assert await next_uri(seen_by_dana) == request
+        if not may_read:
+            with pytest.raises(TimeoutError), anyio.fail_after(0.3):
+                await anext(subscription)
+        elif is_signed_in:
+            assert await next_uri(subscription) == request
+        else:
+            with pytest.raises(SubscriptionLost):
+                await next_uri(subscription)
 
 
 # --- How changes are found ---

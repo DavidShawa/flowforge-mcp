@@ -189,8 +189,14 @@ class Subscriptions(MethodMiddleware):
     async def _check_delivery(
         self, message: MCPMessage[ServerRequestContext[Any]], call_next: SendNext
     ) -> Any:
-        """The stream may have been opened hours ago, by someone who has lost a role since."""
+        """The stream may have been opened hours ago, by someone who has lost a role since.
+
+        The right to read comes first. The error tells of a change too, so whoever may not know of
+        one gets neither, whatever became of their sign-in.
+        """
         if message.method == "notifications/resources/updated":
+            if not await to_thread.run_sync(self._may_read_now, message.params["uri"]):
+                return None
             if not await is_still_signed_in(self._app):
                 raise MCPError(
                     INVALID_REQUEST,
@@ -198,8 +204,6 @@ class Subscriptions(MethodMiddleware):
                     "Subscribe again with a new token, and read what you follow, because it has "
                     "changed.",
                 )
-            if not await to_thread.run_sync(self._may_read_now, message.params["uri"]):
-                return None
         return await call_next(message)
 
     def _may_read_now(self, uri: str) -> bool:
