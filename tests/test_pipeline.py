@@ -100,6 +100,16 @@ async def test_a_look_up(office: Office, site: TestClient) -> None:
         ("evil\x00\x1b[31m\r\n\u202eclient", "evil [31m client"),
         ("\x00" * 100 + "desk", "desk"),
         ("n" * 5000, "n" * 100),
+        ("\u0301", None),  # combining marks, with nothing to stand on
+        ("\u0301" * 100, None),
+        ("\u093e\u20dd \u0301", None),
+        ("\u0301desk \u0301two", "desk two"),
+        ("e" + "\u0301" * 100 + "vil", "e" + "\u0301" * 5 + "vil"),
+        ("Zoe\u0308 Vie\u0323\u0302t", "Zoe\u0308 Vie\u0323\u0302t"),
+        ("हिन्दी क्षेत्र", "हिन्दी क्षेत्र"),
+        ("মুর্শিদাবাদ", "মুর্শিদাবাদ"),
+        ("র\u200d\u09cdযাম", "র\u09cdযাম"),  # a joiner stands inside a word
+        ("ကြွှုံ့", "ကြွှုံ့"),  # five marks above and below one letter
     ],
 )
 async def test_the_name_of_a_client_is_stored_as_people_can_read_it(

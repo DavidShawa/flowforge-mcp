@@ -1,4 +1,5 @@
 import re
+import unicodedata
 
 # Characters that show nothing although str.isprintable() accepts them.
 _INVISIBLE = re.compile(
@@ -9,6 +10,8 @@ _INVISIBLE = re.compile(
 
 MAX_NAME = 100
 _MOST_READ = 1000  # of a name, which can be as long as a message
+_MOST_MARKS = 5  # above and below one letter. Burmese can need that many
+_JOINERS = "\u200c\u200d"  # stand inside a word of an Indic script, so no gap may take their place
 
 
 def is_readable(character: str) -> bool:
@@ -25,6 +28,30 @@ def readable_name(name: str | None) -> str | None:
     """What a client calls itself. It chose the name, and people read it on a page and in a
     terminal. None when they would see nothing."""
     start = (name or "")[:_MOST_READ]
-    shown = "".join(character if is_readable(character) else " " for character in start)
-    shown = " ".join(shown.split())[:MAX_NAME].strip()
+    shown = "".join(
+        character if is_readable(character) else " "
+        for character in start
+        if character not in _JOINERS
+    )
+    shown = " ".join(_without_piles(shown).split())[:MAX_NAME].strip()
     return None if is_blank(shown) else shown
+
+
+def _without_piles(text: str) -> str:
+    """Leaves out a combining mark that has no letter to stand on, because it would change the text
+    in front of the name, and those that would pile up on one letter."""
+    kept: list[str] = []
+    has_letter = False
+    piled = 0
+    for character in text:
+        category = unicodedata.category(character)
+        if not category.startswith("M"):
+            has_letter, piled = not character.isspace(), 0
+        elif not has_letter:
+            continue
+        elif category != "Mc":  # which takes a place of its own in the line
+            piled += 1
+            if piled > _MOST_MARKS:
+                continue
+        kept.append(character)
+    return "".join(kept)
