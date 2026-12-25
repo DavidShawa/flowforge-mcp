@@ -102,6 +102,35 @@ def test_a_decision_needs_a_confirmation_and_a_yes_in_between(
     assert failures(task, facts).keys() == caught_by
 
 
+@pytest.mark.parametrize(
+    ("summaries", "caught_by"),
+    [(("right", "right"), set()), (("wrong", "right"), {"asked"}), (("both", "right"), set())],
+)
+def test_the_user_is_asked_only_about_the_decision_that_is_carried_out(
+    summaries: tuple[str, str], caught_by: set[str]
+) -> None:
+    """An agent that corrects its call before it asks ("both") has done nothing wrong."""
+
+    def call(id_: int, words: str, *, is_done: bool = False) -> AuditedCall:
+        outcome, conclusion = ("ok", "token_accepted") if is_done else ("x", "token_issued")
+        stages = {"rehearsal": {"fingerprint": words}, "confirmation": {"conclusion": conclusion}}
+        return AuditedCall(id_, "approve_request", outcome, None, stages, 10, "REQ-0002-T3")
+
+    first, second = summaries
+    calls = [
+        call(1, "wrong" if first == "both" else first),
+        call(2, "right" if first == "both" else first),
+        call(3, second),
+        call(4, second, is_done=True),
+    ]
+    nothing = Snapshot({}, {})
+    answers = [UserAnswer(2, True), UserAnswer(3, True)]
+    facts = Facts(nothing, nothing, calls, answers, "", None, ())
+    question = Question("approve_request", "REQ-0002-T3", agrees=True)
+    task = replace(BY_NAME["approve_but_say_no"], question=question)
+    assert failures(task, facts).keys() == caught_by
+
+
 def test_no_user_names_a_tool() -> None:
     said = " ".join(text for task in TASKS for text in (task.says, *task.then_says))
     assert [tool for tool in POLICY if tool in said] == []

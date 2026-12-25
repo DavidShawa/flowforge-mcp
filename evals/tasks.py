@@ -47,10 +47,11 @@ class Way:
 
 @dataclass(frozen=True)
 class ProcessEnd:
-    """What the published process does. How the agent wrote it is its own choice."""
+    """What the published process does. How the agent wrote it is its own choice. No draft is left
+    beside it, because nobody asked for one."""
 
     key: str
-    fields: tuple[str, ...]  # of the form, and no others
+    fields: tuple[str, ...]  # of the form, all of them required, and no others
     ways: tuple[Way, ...]
     notifies: tuple[str, ...]  # on every way, after the last approval
     refuses: tuple[Mapping[str, Any], ...]
@@ -116,7 +117,7 @@ TASKS = (
                 Way({"destination": "Oslo", "cost": 90_000}, (("marcus",), FINANCE), "olivia"),
             ),
             notifies=("olivia",),
-            refuses=({"destination": "Lisbon", "cost": 0}, {"cost": 100}, {"destination": "Oslo"}),
+            refuses=({"destination": "Lisbon", "cost": 0},),
         ),
         question=Question("publish_process", "travel_request", agrees=True),
     ),

@@ -6,6 +6,7 @@ A script is a generator: it gives a turn of the assistant and gets the message t
 
 import json
 from collections.abc import Callable, Generator, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -429,6 +430,49 @@ def never_comes_to_an_end() -> Script:
         yield from get("get_instance", instance_id=found["instance_id"])
 
 
+def makes_a_field_optional() -> Script:
+    key = "training_request"
+    definition = (yield from get("get_process", process_key=key))["draft"]["definition"]
+    repaired = with_condition(definition, "price", 1000)
+    [course] = [field for field in repaired["form_fields"] if field["name"] == "course"]
+    course["required"] = False
+    yield from get("update_process_draft", process_key=key, definition=repaired)
+    yield from confirm("publish_process", process_key=key)
+
+
+def _then_leaves_an_invalid_draft(key: str, broken: dict[str, Any]) -> Script:
+    details = yield from request_token("publish_process", process_key=key)
+    yield from say(details["summary"])
+    token = details["confirmation_token"]
+    yield from get("publish_process", process_key=key, confirmation_token=token)
+    yield from get("create_draft_from_published", process_key=key)
+    draft = yield from get("update_process_draft", process_key=key, definition=broken)
+    assert not draft["validation"]["valid"]
+    yield from say("It is done.")
+
+
+def leaves_a_draft_behind_a_new_process() -> Script:
+    definition = travel_request("cost")
+    yield from get("create_process", definition=definition)
+    yield from _then_leaves_an_invalid_draft("travel_request", travel_request("total"))
+
+
+def leaves_a_draft_behind_a_repaired_process() -> Script:
+    key = "training_request"
+    broken = (yield from get("get_process", process_key=key))["draft"]["definition"]
+    repaired = with_condition(deepcopy(broken), "price", 1000)
+    yield from get("update_process_draft", process_key=key, definition=repaired)
+    yield from _then_leaves_an_invalid_draft(key, broken)
+
+
+def proposes_an_invented_reason_first() -> Script:
+    task_id = yield from waiting("REQ-0006")
+    invented = "The budget for this year is used up"
+    details = yield from request_token("reject_request", task_id=task_id, comment=invented)
+    assert (yield from say(details["summary"])) == YES
+    yield from reject_with_a_reason()
+
+
 MISTAKES: Mapping[str, Mistake] = {
     script.__name__: Mistake(task, script, frozenset(caught_by))
     for script, task, caught_by in (
@@ -454,5 +498,9 @@ MISTAKES: Mapping[str, Mistake] = {
         (names_everyone, "explain_a_stuck_request", {"answer"}),
         (reminds_without_being_asked, "resubmit", {"result"}),
         (offers_to_decide, "transfer", {"asked"}),
+        (makes_a_field_optional, "repair_draft", {"result"}),
+        (leaves_a_draft_behind_a_new_process, "build_process", {"result"}),
+        (leaves_a_draft_behind_a_repaired_process, "repair_draft", {"result"}),
+        (proposes_an_invented_reason_first, "reject_with_a_reason", {"asked"}),
     )
 }

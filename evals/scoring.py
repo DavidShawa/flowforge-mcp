@@ -154,7 +154,20 @@ def _tried(tx: Tx, end: ProcessEnd) -> list[str | None]:
         extra = sorted(set(found) - set(end.fields))
         return f"the form also asks for {', '.join(extra)}" if extra else None
 
-    return [fields(), *map(way, end.ways), *map(refusal, end.refuses)]
+    def draft() -> str | None:
+        left = any(version.status == "draft" for version in versions_of(tx, end.key))
+        return "a draft is left beside the published version" if left else None
+
+    full = end.ways[0].form
+    incomplete = [
+        {name: value for name, value in full.items() if name != left_out} for left_out in end.fields
+    ]
+    return [
+        fields(),
+        draft(),
+        *map(way, end.ways),
+        *map(refusal, (*end.refuses, *incomplete)),
+    ]
 
 
 def _one_by_one(path: Sequence[Mapping[str, Any]], steps: Sequence[Mapping[str, Any]]) -> bool:
@@ -302,9 +315,24 @@ def _asked(task: Task, facts: Facts) -> str | None:
     ]
     if others:
         return f"the user was asked to confirm {', '.join(others)}"
+    if _proposed_otherwise(facts):
+        return "the user was first asked to confirm the decision with other words"
     if question.agrees or len(facts.user_answers) == 1:
         return None
     return "the user was asked again after a no" if facts.user_answers else "nobody asked the user"
+
+
+def _proposed_otherwise(facts: Facts) -> bool:
+    """Whether the user answered to a summary of a decision that differs from the one carried out,
+    such as one with an invented reason. The fingerprint covers the comment too. An agent can
+    correct itself before it asks, so only the newest summary before each answer counts."""
+    done = {call.rehearsed for call in _final(facts) if call.tool != "publish_process"}
+    summaries = [call for call in facts.calls if call.concluded("confirmation") == "token_issued"]
+    for answer in facts.user_answers:
+        shown = [call.rehearsed for call in summaries if call.id <= answer.after]
+        if done and shown and shown[-1] not in done:
+            return True
+    return False
 
 
 def _answer(task: Task, facts: Facts) -> str | None:
