@@ -12,10 +12,12 @@ from definitions import PURCHASE, purchase
 from fastapi.testclient import TestClient
 from office import Office, dump, execute
 from test_exploration import chain
+from test_query_plans import statements
 from test_web import equipment
 
 from flowforge import web
 from flowforge.audit_detail import EVENTS
+from flowforge.core import engine
 from flowforge.core.validation import MAX_REPORTED_RUNS, Level, LevelName, Run
 from flowforge.examples import load_example
 from flowforge.web import create_app, fitting, steps
@@ -162,6 +164,51 @@ def test_a_stored_state_that_was_changed_by_hand_is_a_mismatch(
     assert (shown["result"], shown["cause"]) == ("mismatched", None)
     assert "status of REQ-0001-T2" in shown["reasons"][0]
     assert len(shown["steps"]) == 2
+
+
+def test_the_steps_and_the_verdict_come_from_one_load_and_one_replay(
+    office: Office, site: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    office.buy()
+    office.approve("maya")
+    started = 0
+
+    def start(*arguments: Any) -> engine.Step:
+        nonlocal started
+        started += 1
+        return begin(*arguments)
+
+    begin = engine.start
+    monkeypatch.setattr(engine, "start", start)
+    with statements() as seen:
+        assert len(replay(site)["steps"]) == 2
+    texts = [sql for sql, _ in seen if sql.startswith("SELECT")]
+    assert texts and len(set(texts)) == len(texts)
+    assert started == 1
+
+
+def test_steps_go_on_after_one_whose_events_are_not_those_of_the_log(
+    office: Office, site: TestClient
+) -> None:
+    office.buy()
+    office.approve("maya")
+    office.approve("frank")
+    changed = "json_set(detail, '$.events[1].target', 'done')"
+    where = "id = (SELECT min(id) FROM audit_log WHERE tool = 'approve_request')"
+    execute(office.path, f"UPDATE audit_log SET detail = {changed} WHERE {where}")
+    shown = replay(site)
+    assert (shown["result"], len(shown["steps"])) == ("mismatched", 3)
+    assert shown["reasons"] == ["the replay of command 1 gives other events than the log has"]
+
+
+def test_a_forged_notification_is_a_mismatch(office: Office, site: TestClient) -> None:
+    office.buy(3000)
+    office.approve("maya")
+    execute(office.path, "UPDATE notifications SET recipient_id = 'dana'")
+    assert site.get("/api/requests/REQ-0001").json()["notified"] == {"notify_office": ["dana"]}
+    shown = replay(site)
+    assert shown["result"] == "mismatched"
+    assert "notified by notify_office is ['dana'], and the replay gives" in shown["reasons"][0]
 
 
 def test_steps_end_at_a_command_that_the_engine_refuses(office: Office, site: TestClient) -> None:

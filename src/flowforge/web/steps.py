@@ -1,7 +1,6 @@
 """One request, replayed from its audit log step by step. Read-only."""
 
 from collections import deque
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -10,7 +9,6 @@ from pydantic import BaseModel
 
 from flowforge.audit_detail import Change, StoredEvent
 from flowforge.core.definition import Scalar
-from flowforge.core.errors import DomainError
 from flowforge.core.replay import ReplayFrame, Start
 from flowforge.core.state import (
     Approve,
@@ -25,18 +23,14 @@ from flowforge.core.state import (
     Resubmit,
     Token,
     Transfer,
+    notified_in,
 )
 from flowforge.store import (
-    History,
     InstanceRecord,
     Tx,
     Unverifiable,
     Verdict,
-    frames,
-    load_directory,
-    load_histories,
-    load_instance,
-    verify_instances,
+    verify_instance,
 )
 from flowforge.store.history import NO_START, OTHER_COMPANY, UNREADABLE
 from flowforge.web.board import StepBoard, steps_of
@@ -111,16 +105,34 @@ class _Moment:
     notified: tuple[Notified, ...]
 
 
+class _Moments:
+    """Collects the frames of a replay, and what the request had gone through by then."""
+
+    def __init__(self) -> None:
+        self.newest: deque[_Moment] = deque(maxlen=MAX_STEPS)
+        self._no = 0
+        self._taken: tuple[FlowTaken, ...] = ()
+        self._before: tuple[FlowTaken, ...] = ()
+        self._notified: tuple[Notified, ...] = ()
+
+    def add(self, at: datetime, frame: ReplayFrame) -> None:
+        if any(isinstance(event, InstanceRerouted) for event in frame.events):
+            self._taken, self._before = (), self._taken
+        self._no += 1
+        self._taken += tuple(event for event in frame.events if isinstance(event, FlowTaken))
+        self._notified += tuple(notified_in(frame.events))
+        self.newest.append(_Moment(self._no, at, frame, self._taken, self._before, self._notified))
+
+
 def read_steps(tx: Tx, instance_id: InstanceId) -> Replay:
-    """Raises NOT_FOUND."""
-    record = load_instance(tx, instance_id)
-    [verdict] = verify_instances(tx, [instance_id])
-    history = load_histories(tx, [instance_id])[instance_id]
-    if isinstance(history, Unverifiable):
-        return _replay(verdict, 0, [])
-    newest = deque(_moments(tx, record, history), maxlen=MAX_STEPS)
-    steps = list(those_that_fit(_step(record, moment) for moment in reversed(newest)))
-    return _replay(verdict, len(history.at), steps[::-1])
+    """From one replay, which also gives the verdict. Raises NOT_FOUND."""
+    moments = _Moments()
+    checked = verify_instance(tx, instance_id, moments.add)
+    if isinstance(checked.history, Unverifiable):
+        return _replay(checked.verdict, 0, [])
+    newest = reversed(moments.newest)
+    steps = list(those_that_fit(_step(checked.record, moment) for moment in newest))
+    return _replay(checked.verdict, len(checked.history.at), steps[::-1])
 
 
 def _replay(verdict: Verdict, total: int, steps: list[Step]) -> Replay:
@@ -134,24 +146,6 @@ def _replay(verdict: Verdict, total: int, steps: list[Step]) -> Replay:
         total_steps=total,
         steps=steps,
     )
-
-
-def _moments(tx: Tx, record: InstanceRecord, history: History) -> Iterator[_Moment]:
-    """Up to the first command that the engine refuses. The verdict says which one that is."""
-    taken: tuple[FlowTaken, ...] = ()
-    before: tuple[FlowTaken, ...] = ()
-    notified: tuple[Notified, ...] = ()
-    replaying = frames(record, history, load_directory(tx))
-    for no, at in enumerate(history.at, 1):
-        try:
-            frame = next(replaying)
-        except DomainError:
-            return
-        if any(isinstance(event, InstanceRerouted) for event in frame.events):
-            taken, before = (), taken
-        taken += tuple(event for event in frame.events if isinstance(event, FlowTaken))
-        notified += tuple(event for event in frame.events if isinstance(event, Notified))
-        yield _Moment(no, at, frame, taken, before, notified)
 
 
 def _step(record: InstanceRecord, moment: _Moment) -> Step:
