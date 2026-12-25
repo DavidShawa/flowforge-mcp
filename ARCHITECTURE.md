@@ -798,7 +798,7 @@ README 写明了这两点。
 
 `completion`、`min` 和 `resubmission` 存在定义的 JSON 里，没有加列。以前发布的版本没有这几项，读出来就是 `any`、没有最小值和 `continue`。`resubmission` 是默认值时也不写进去，所以旧代码仍能读这样的定义。含 `reroute` 的定义旧代码读不了，升级后要重启所有进程。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。`flowforge verify` 只读，不能建表，就用临时的空表代替缺的 `task_handovers` 和 `instance_routes`。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 
