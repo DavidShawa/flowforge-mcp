@@ -1,6 +1,8 @@
 """What the page shows of how each call went."""
 
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, get_args
 
 import pytest
@@ -17,11 +19,12 @@ from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.server import build_server
 from flowforge.stages import Conclusion, StageName
-from flowforge.store import Store
-from flowforge.web.pipeline import PASSED, STAGES
+from flowforge.store import Outcome, Store
+from flowforge.web.pipeline import PASSED, STAGES, StageStatus
 
 pytestmark = pytest.mark.anyio
 
+WORDS = (Path(web.__file__).parent / "static/words.js").read_text("utf-8")
 TASK = {"task_id": "REQ-0001-T2"}
 
 
@@ -215,3 +218,19 @@ async def test_no_argument_is_shown(office: Office, site: TestClient) -> None:
 def test_the_stages_and_conclusions_are_those_that_a_call_stores() -> None:
     assert get_args(StageName) == STAGES
     assert set(get_args(Conclusion)) > PASSED
+
+
+@pytest.mark.parametrize(
+    ("group", "codes"),
+    [
+        ("stageNames", get_args(StageName)),
+        ("conclusions", get_args(Conclusion)),
+        ("callOutcomes", get_args(Outcome)),
+        ("unreached", [status for status in get_args(StageStatus) if status.startswith("not_")]),
+    ],
+)
+def test_every_code_has_words_in_both_languages(group: str, codes: list[str]) -> None:
+    found = re.findall(rf"^  {group}: {{(.*?)^  }},$", WORDS, re.M | re.S)
+    assert len(found) == 2
+    for words in found:
+        assert set(re.findall(r"^    (\w+): ", words, re.M)) >= set(codes)

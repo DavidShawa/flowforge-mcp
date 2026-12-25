@@ -1,9 +1,12 @@
+import { refreshCalls, translateCalls } from "./calls.js";
 import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
+import { follow, showConnection } from "./feed.js";
+import { clock, moment, number } from "./format.js";
+import { isView, onCalls, openView, writeAddress } from "./views.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
-const clock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" });
 
 let board = null;
 let selected = null; // {kind: "process", key, version} or {kind: "request", id}
@@ -11,27 +14,7 @@ let drawn = { key: null, nodes: new Set() };
 let drawing = 0; // counts drawings, so that an older one can tell it has been replaced
 const unseen = new Set();
 
-// --- Changes from the server ---
-
-const MOST_WAITING = 2; // when an agent is faster than the diagram, catch up instead of playing
-let waiting = 0;
-let changes = Promise.resolve();
-const source = new EventSource("events");
-source.onopen = () => connection("live");
-source.onerror = () => connection("lost");
-source.onmessage = ({ data }) => {
-  const next = JSON.parse(data);
-  waiting += 1;
-  changes = changes
-    .then(() => receive(next))
-    .catch(console.error)
-    .finally(() => (waiting -= 1));
-};
-
-function connection(state) {
-  $("connection").dataset.state = state;
-  $("connection").textContent = t[state];
-}
+// --- The page around both views ---
 
 /** The words that are always on the page. The rest is written when it is drawn. */
 function writeShell() {
@@ -41,27 +24,33 @@ function writeShell() {
   }
   $("nav").setAttribute("aria-label", t.lists);
   $("jump").setAttribute("aria-label", t.show);
+  $("views").setAttribute("aria-label", t.views);
   [$("language").textContent, $("language").lang] = t.other;
-  connection($("connection").dataset.state);
+  showConnection();
 }
 
 writeShell();
+openView();
 $("language").addEventListener("click", () => {
   switchLanguage();
   writeShell();
+  openView();
+  translateCalls();
   if (!board) return;
   drawLists();
   drawStage();
 });
 
-async function receive(next) {
+follow(receive);
+
+async function receive(next, isBehind) {
   const previous = board;
   board = next;
   const news = previous ? newsSince(previous) : [];
   if (!news) {
     unseen.clear(); // the database was reset
     selected = null;
-    history.replaceState(null, "", location.pathname);
+    writeAddress(location.pathname);
   }
   const subjects = (news ?? []).map((entry) => [entry, subjectOf(entry)]);
   const shown = subjects.filter(([entry, subject]) => subject && !entry.lookup);
@@ -77,7 +66,7 @@ async function receive(next) {
     .flatMap(([entry]) => entry.route);
 
   drawLists(news ?? []);
-  await drawStage(waiting > MOST_WAITING ? [] : route);
+  await drawStage(isBehind() ? [] : route);
 }
 
 /** Entries that were not there before, oldest first. Null when the history is not the same one. */
@@ -143,15 +132,20 @@ function latest() {
 function select(subject, { quietly = false } = {}) {
   selected = subject;
   unseen.delete(address(subject));
-  if (quietly) history.replaceState(null, "", address(subject));
+  if (quietly) writeAddress(address(subject));
 }
 
 /** A link was followed, so stop moving the page away from what was asked for. */
 addEventListener("hashchange", () => {
   const subject = board && fromAddress();
-  if (!subject) return;
-  $("follow").checked = false;
-  select(subject);
+  if (!subject && !isView()) return;
+  openView();
+  if (!board) return;
+  // The link back to the stage has the address of what is on it already.
+  if (subject && address(subject) !== address(selected)) {
+    $("follow").checked = false;
+    select(subject);
+  }
   drawLists();
   drawStage();
 });
@@ -168,7 +162,7 @@ $("jump").addEventListener("change", ({ target }) => (location.hash = target.val
 
 let width = 0;
 new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === width) return;
+  if (!entry.contentRect.width || entry.contentRect.width === width) return; // or it is not shown
   width = entry.contentRect.width;
   if (board) drawStage();
 }).observe($("canvas"));
@@ -256,6 +250,7 @@ function drawNavigation() {
     ),
   );
   $("jump").disabled = !board.processes.length;
+  $("view-board").href = address(selected);
 }
 
 /** The version that is open, so that its process stays marked in the lists. */
@@ -265,7 +260,7 @@ function shownVersion(process) {
 }
 
 function railLink(subject, isNew, ...content) {
-  const here = address(subject) === address(selected);
+  const here = !onCalls() && address(subject) === address(selected);
   return h(
     "li",
     {},
@@ -327,6 +322,7 @@ function standing(request) {
 
 async function drawStage(route = []) {
   const mine = ++drawing;
+  if (onCalls()) return refreshCalls(nameOf);
   const canvas = $("canvas");
   canvas.removeAttribute("aria-busy");
   $("stage").classList.toggle("empty", !selected);
@@ -703,12 +699,6 @@ function activityRow(entry) {
 
 // --- Words ---
 
-/** The time, and the day as well unless it is today. */
-const moment = (at) => {
-  const day = new Intl.DateTimeFormat(t.language, { dateStyle: "medium" }).format(at);
-  return at.toDateString() === new Date().toDateString() ? clock.format(at) : `${day} ${clock.format(at)}`;
-};
-const number = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
 const words = (name) => name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " ");
 
 function text(value) {

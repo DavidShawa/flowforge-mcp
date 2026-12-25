@@ -10,7 +10,7 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <a class="skip" href="#stage" data-text="skip"></a>
+    <a class="skip" href="#main" data-text="skip"></a>
 
     <header class="rail">
       <p class="brand">
@@ -22,6 +22,10 @@
         </svg>
         Flowforge
       </p>
+      <nav id="views" class="views">
+        <a id="view-board" href="#" data-text="workflow"></a>
+        <a id="view-calls" href="#calls" data-text="calls"></a>
+      </nav>
       <nav id="nav"></nav>
       <label class="jump">
         <span data-text="show"></span>
@@ -33,28 +37,36 @@
       </div>
     </header>
 
-    <main id="stage" tabindex="-1">
-      <div class="title">
-        <div id="heading"></div>
-        <div class="aside">
-          <label class="switch">
-            <input id="follow" type="checkbox" role="switch" checked />
-            <span data-text="follow"></span>
-          </label>
-          <p id="notice" class="notice"></p>
+    <main id="main" tabindex="-1">
+      <div id="stage">
+        <div class="title">
+          <div id="heading"></div>
+          <div class="aside">
+            <label class="switch">
+              <input id="follow" type="checkbox" role="switch" checked />
+              <span data-text="follow"></span>
+            </label>
+            <p id="notice" class="notice"></p>
+          </div>
+        </div>
+        <div id="canvas" class="canvas" aria-busy="true"></div>
+        <div class="deck">
+          <section id="details"></section>
+          <section class="activity" aria-labelledby="activity-title">
+            <div class="section-head">
+              <h2 id="activity-title" data-text="activity"></h2>
+              <label class="check"><input id="lookups" type="checkbox" /> <span data-text="lookups"></span></label>
+            </div>
+            <ol id="activity"></ol>
+          </section>
         </div>
       </div>
-      <div id="canvas" class="canvas" aria-busy="true"></div>
-      <div class="deck">
-        <section id="details"></section>
-        <section class="activity" aria-labelledby="activity-title">
-          <div class="section-head">
-            <h2 id="activity-title" data-text="activity"></h2>
-            <label class="check"><input id="lookups" type="checkbox" /> <span data-text="lookups"></span></label>
-          </div>
-          <ol id="activity"></ol>
-        </section>
-      </div>
+      <section id="calls" aria-labelledby="calls-title" hidden>
+        <h1 id="calls-title" data-text="calls"></h1>
+        <p data-text="callsLead"></p>
+        <div id="calls-note"></div>
+        <ol id="calls-list"></ol>
+      </section>
       <p id="announce" class="unseen" role="status"></p>
     </main>
     <noscript>这个页面需要 JavaScript。This page needs JavaScript.</noscript>
