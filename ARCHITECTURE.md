@@ -62,7 +62,7 @@ flowchart LR
 src/flowforge/
 	core/                纯函数。不 import sqlalchemy，不 import mcp
 		definition.py    流程定义的 Pydantic 模型、parse_definition()、ValidatedDefinition
-		validation.py    validate()、Issue
+		validation.py    validate()、explore()、Issue
 		describe.py      把定义写成人能读的文字：每个字段一行，每条连线一行
 		form.py          parse_form()、条件求值
 		state.py         一笔单的状态、命令和事件，只有类型
@@ -218,7 +218,10 @@ class Issue(BaseModel):
 
 def parse_definition(raw: Mapping) -> ProcessDefinition      # 结构不对时抛 INVALID_INPUT
 def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefinition | list[Issue]
+def explore(defn: ProcessDefinition, directory: Directory) -> ExplorationReport
 ```
+
+`explore()` 做全部检查，并报告过程：四级检查各自的结果和耗时、走过的路径（最多列 256 条）、排除了多少条分支、用了多少步。`validate()` 只取其中的错误，所以两者不会不一致。
 
 `ValidatedDefinition` 放在 `definition.py`，因为 `engine` 和 `validation` 都要用它，而 `validation` 又要调 `engine.advance()`。它是冻结的包装，带好按节点索引的出入连线。引擎只接受这个类型，所以引擎内部不再检查定义是否合法。它只有两个来源：`validate()` 的返回值，以及 `store.published_definition()`。后者只接受已发布的版本：发布时校验过，之后不会再变，所以已发布就是证明。干跑草稿用的是校验返回的那个值。有一条测试检查别处没有自己构造它。
 
@@ -238,11 +241,11 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
 | 任何分支选择下都不会卡在汇合点，也不会有多余令牌 | `PARALLEL_JOIN_STARVED`、`PARALLEL_EXTRA_TOKEN` |
 | 穷举的总步数在上限以内 | `TOO_MANY_PATHS` |
 
-最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，跳过这一步。组合数随排他网关数量指数增长，令牌移动总步数超过 `MAX_MOVES` 时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。定义本身也有大小上限（节点 200、连线 400、字段 100、文本 100 字符），超限是 `INVALID_INPUT`。
+最后一条是 PRD 里“分叉与汇合必须配对”的实际含义。实现方式是穷举：把每个排他网关的每条出线都走一遍，用 `advance()` 推到静止，看结局。图无环，所以穷举一定结束。没有并行网关的定义只有一个令牌，不会出错，所以只为报告走前 256 条，也不报 `TOO_MANY_PATHS`。组合数随排他网关数量指数增长，令牌移动总步数超过 `MAX_MOVES` 时报 `TOO_MANY_PATHS`，不让一份定义卡住 server。定义本身也有大小上限（节点 200、连线 400、字段 100、文本 100 字符），超限是 `INVALID_INPUT`。
 
 `hint` 会被 agent 逐字照做，所以它必须在当前这份定义上是对的。测试把提示应用到定义上再校验一遍。
 
-**已知的保守之处**：两个网关用同一个字段判断时，有些分支组合在真实数据下不会同时出现，穷举仍会检查它们并报错。`tests/test_validation.py` 里有一个构造出来的例子（实测）。演示用的两条流程不受影响。
+**排除走不到的分支**：同一字段上互相矛盾的条件，不会被同一份表单同时满足，这样的分支不走。但只在两次审批之间成立：单据被拒后可以换一份表单重新提交，已经过的网关不重新判断，所以隔着审批的两个网关可以给出矛盾的答案。汇合点等来的令牌若来自不同的审批，之后也按未知处理。`tests/test_exploration.py` 用 1,000 个种子让真实引擎走单据（含拒绝和重新提交），检查走过的路径都在穷举之内。仍然保守的地方：日期当作连续的，相邻两天之间也算有值；不同审批来的令牌汇合之后，个别组合实际走不到。
 
 ### 5.3 引擎状态
 
@@ -320,7 +323,7 @@ def rest_of_path(defn: ValidatedDefinition, directory: Directory,
                  ahead: InstanceState) -> tuple[Event, ...]   # 假设人人批准，走到底会发生什么
 def handovers_of(state: InstanceState, task: Task) -> Handovers   # 哪些转交是自己的，哪些是带过来的
 def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
-            decide: Callable[[ExclusiveGateway], SequenceFlow],
+            decide: Callable[[ExclusiveGateway, Token], SequenceFlow],
             next_seq: int, released: frozenset[TokenId]) -> Advance   # tokens, events, next_seq
 ```
 
@@ -911,7 +914,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 原来的两条设计前提都已实测：
 
-- 两个网关判断同一字段时，穷举校验确实会误报。见 5.2 节和 `tests/test_validation.py`。
+- 两个网关判断同一字段时，穷举校验曾经会误报。现在排除了走不到的分支，见 5.2 节。
 - 新协议下，摘要文本变化时 SDK 丢弃旧答复并重新提问。它只比较文本，所以摘要要带指纹短码。
 
 各个客户端怎么呈现 elicitation 请求，不在这个项目的验证范围内。

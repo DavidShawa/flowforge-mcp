@@ -66,14 +66,15 @@ class Advance:
 def advance(
     defn: ValidatedDefinition,
     tokens: tuple[Token, ...],
-    decide: Callable[[ExclusiveGateway], SequenceFlow],
+    decide: Callable[[ExclusiveGateway, Token], SequenceFlow],
     next_seq: int,
     released: frozenset[TokenId] = frozenset(),
 ) -> Advance:
     """Push every token until it rests on a user task or an incomplete join, or is consumed.
 
     `released` names tokens whose user task is finished, so they leave it first. The function
-    knows nothing about forms or people: the caller picks exclusive branches through `decide`.
+    knows nothing about forms or people: the caller picks each token's exclusive branches through
+    `decide`.
     """
     moving: deque[Token] = deque()
     resting: list[Token] = []
@@ -100,7 +101,7 @@ def advance(
             case EndEvent():
                 pass
             case ExclusiveGateway():
-                send(token, decide(node))
+                send(token, decide(node, token))
             case ParallelGateway():
                 arrived = at_joins[node.id]
                 arrived[token.arrived_via] = token
@@ -416,7 +417,7 @@ def _proceed(
 ) -> Step:
     """Advance the tokens, then create the tasks of each one that reached a new user task."""
 
-    def decide(gateway: ExclusiveGateway) -> SequenceFlow:
+    def decide(gateway: ExclusiveGateway, _: Token) -> SequenceFlow:
         flows = {flow.id: flow for flow in defn.outgoing[gateway.id]}
         default = flows.pop(gateway.default_flow)
         matching = (f for f in flows.values() if f.condition and holds(f.condition, state.form))
