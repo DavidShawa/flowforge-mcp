@@ -72,9 +72,8 @@ COMMENTS = [None, "  Fine by me. ", "\u200b", 'It\'s 100% "ok"\n\u00e9']
 def random_call(rng: Random, office: Office, state: InstanceState, key: str) -> tuple[Any, ...]:
     """A call that someone could make next. A few of them are refused, and those must not count."""
     if state.status == "returned":
-        return state.applicant, "resubmit_request", {
-            "instance_id": state.id, "form": PROCESSES[key][1](rng),
-        }  # fmt: skip
+        form = rng.choice([PROCESSES[key][1](rng), PROCESSES[key][1](rng), dict(state.form)])
+        return state.applicant, "resubmit_request", {"instance_id": state.id, "form": form}
     task = rng.choice([task for task in state.tasks if task.status == "pending"])
     actor = rng.choice(sorted(task.candidates))
     comment = rng.choice(COMMENTS)
@@ -92,17 +91,19 @@ def random_call(rng: Random, office: Office, state: InstanceState, key: str) -> 
             return state.applicant, "approve_request", {"task_id": task.id, "comment": None}
 
 
+@pytest.mark.parametrize("resubmission", ["continue", "reroute"])
 def test_after_every_step_of_any_sequence_the_stored_state_is_what_the_log_gives(
-    empty_office: Office,
+    empty_office: Office, resubmission: str
 ) -> None:
     office = empty_office
-    office.publish(purchase(countersigned=True))
+    office.publish(purchase(countersigned=True) | {"resubmission": resubmission})
     for key in ("equipment_request", "supplier_onboarding"):
-        office.publish(load_example(key))
+        office.publish(load_example(key) | {"resubmission": resubmission})
     with office.store.read() as tx:
         directory = load_directory(tx)
 
     done: Counter[str] = Counter()
+    resubmitted: Counter[bool] = Counter()  # by whether the request started again
     for seed in range(60):
         rng = Random(seed)
         key = rng.choice(list(PROCESSES))
@@ -122,6 +123,8 @@ def test_after_every_step_of_any_sequence_the_stored_state_is_what_the_log_gives
             assert steps, result.error
 
             now = stored(office, id_)
+            if tool == "resubmit_request" and result.ok:
+                resubmitted[now.path_from_round == now.round] += 1
             replay = replayed(office, id_)
             assert len(replay) == steps, (seed, tool)
             assert replay[-1].after_state == now, (seed, tool)
@@ -132,6 +135,7 @@ def test_after_every_step_of_any_sequence_the_stored_state_is_what_the_log_gives
 
     assert set(results(office).values()) == {"matched"}
     assert min(done.values()) >= 10 and len(done) == 6, done
+    assert resubmitted[False] >= 10 and (resubmitted[True] >= 10) == (resubmission == "reroute")
 
 
 def test_a_frame_has_the_command_the_tokens_before_it_and_what_it_led_to(office: Office) -> None:

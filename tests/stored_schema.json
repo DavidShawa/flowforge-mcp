@@ -36,5 +36,6 @@
   "instance_texts": "CREATE TABLE instance_texts (\n\tinstance_id VARCHAR NOT NULL, \n\tfolded VARCHAR NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
   "drop_outdated_text": "CREATE TRIGGER drop_outdated_text AFTER UPDATE OF form ON instances WHEN new.form IS NOT old.form BEGIN DELETE FROM instance_texts WHERE instance_id = new.id; END",
   "tasks_pending": "CREATE INDEX tasks_pending ON tasks (status, id) WHERE status = 'pending'",
-  "audit_log_stats": "CREATE TABLE audit_log_stats (\n\taudit_id INTEGER NOT NULL, \n\tstages JSON NOT NULL, \n\tprotocol_version VARCHAR, \n\ttransport VARCHAR NOT NULL, \n\tclient_name VARCHAR, \n\tresult_bytes INTEGER NOT NULL, \n\tPRIMARY KEY (audit_id), \n\tFOREIGN KEY(audit_id) REFERENCES audit_log (id)\n)"
+  "audit_log_stats": "CREATE TABLE audit_log_stats (\n\taudit_id INTEGER NOT NULL, \n\tstages JSON NOT NULL, \n\tprotocol_version VARCHAR, \n\ttransport VARCHAR NOT NULL, \n\tclient_name VARCHAR, \n\tresult_bytes INTEGER NOT NULL, \n\tPRIMARY KEY (audit_id), \n\tFOREIGN KEY(audit_id) REFERENCES audit_log (id)\n)",
+  "instance_routes": "CREATE TABLE instance_routes (\n\tinstance_id VARCHAR NOT NULL, \n\tpath_from_round INTEGER NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)"
 }

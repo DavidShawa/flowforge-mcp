@@ -713,9 +713,13 @@ class _Walker:
     back with another form, and gateways already passed are not decided again. So a branch is left
     out only when it contradicts what a gateway on the same stretch has answered. A stretch is what
     one token passes between two approvals, with the tokens it forks into.
+
+    With the resubmission "reroute", the whole path is one stretch. A form with another value in a
+    field that a gateway reads begins a new path, so all gateways of one path read the same values.
     """
 
     def __init__(self, graph: ValidatedDefinition) -> None:
+        self._one_form = graph.definition.resubmission == "reroute"
         self._forms = _forms_by_branch(graph)
         self._source: Mapping[str | None, str] = {f.id: f.source for f in graph.definition.flows}
         self._send_tasks = {n.id for n in graph.nodes.values() if isinstance(n, SendTask)}
@@ -739,6 +743,8 @@ class _Walker:
             return visits[node_id] <= MAX_VISITS_PER_NODE
 
         def stretch_along(flow_id: str | None) -> str:
+            if self._one_form:
+                return self._start
             node_id = self._source[flow_id]
             if node_id not in stretches:
                 stretches[node_id] = node_id

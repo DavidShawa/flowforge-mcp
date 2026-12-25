@@ -438,10 +438,10 @@ def reject_request(
     """Reject one task of a request, which sends the whole request back to its applicant.
 
     One rejection is enough. Every other task that is still pending on the request is cancelled.
-    Approvals already given stay valid. The applicant can correct the form and resubmit it, and then
-    this task and the cancelled ones are asked again. Only an assignee of the task can reject it.
-    Others who can see the request get NOT_ASSIGNEE, and everyone else gets NOT_FOUND. A rejection
-    cannot be taken back.
+    The applicant can correct the form and resubmit it, and then this task and the cancelled ones
+    are asked again. data.instance.returned.on_resubmission says whether approvals already given
+    stay valid then. Only an assignee of the task can reject it. Others who can see the request get
+    NOT_ASSIGNEE, and everyone else gets NOT_FOUND. A rejection cannot be taken back.
 
     Once the user wants this and has given a reason, call it without asking them again, because
     nothing changes until they confirm. Either the client asks them directly, or this answers with
@@ -523,10 +523,15 @@ def resubmit_request(
     data.returned.comment says what the approver wants fixed. Take the new values from the user.
     Wrong or missing values are refused with INVALID_INPUT, which lists every problem.
 
-    The request continues where it was rejected. Approvals already given stay valid, and the path it
-    has already taken is not chosen again, even when a changed value would now lead elsewhere.
+    Before you call this, tell the user whether the approvals start again. That depends on the
+    process, and data.returned.on_resubmission of get_instance says it. In one kind of process, the
+    request always continues where it was rejected, and approvals already given stay valid. In the
+    other kind, a change to a value that decides the path starts it again from the beginning. Then
+    the new values choose the path, and every step on it asks the people that the process names,
+    also those who had approved or transferred their task before.
 
-    Next: data.current_nodes shows who has to approve now. Follow it with get_instance.
+    Next: tell the user what happened. data.last_resubmission says whether the approvals started
+    again, and why. data.current_nodes shows who has to approve now. Follow it with get_instance.
     """
     return run(ctx, usecases.resubmit_request, instance_id=instance_id, form=form)
 
@@ -543,6 +548,9 @@ def get_instance(ctx: Ctx, instance_id: InstanceKey) -> ToolResult[InstanceView]
     When data.status is returned, an approver has rejected the request, and data.returned says who,
     why, and what the applicant does next. The transfers of a task say who handed it to whom,
     and its inherited_transfers are those from before the request was resubmitted.
+    A resubmission can start all approvals again, and data.last_resubmission says whether the last
+    one did. An approval counts only if the round of its task is data.approvals_count_from_round or
+    later.
     data.reminders lists when the applicant reminded the approvers.
 
     Next: if a pending task lists the user you act for, call approve_request or reject_request with

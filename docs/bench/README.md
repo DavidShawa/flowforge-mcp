@@ -8,6 +8,7 @@ uv run python -m bench.baseline --out report.json
 
 - **Machine:** Apple M6 with 12 cores and 16 GB, macOS (Darwin 27.3.0), Python 3.11.17, SQLite 3.53.1. Other programs were running, with a load average of 2 to 4.
 - **Dataset, at full scale:** 100,000 requests, 1,000,000 audit rows, 1,010 people. 93,947 requests are completed, 4,030 are running and 2,023 are returned. It takes 414 MB on disk. The sample of 1% had projected 418 MB.
+- **The same seed gives other requests today.** Since the example `supplier_onboarding` has `resubmission` set to `reroute`, some of its requests take more steps. At full scale, 93,928 are completed, 4,029 are running and 2,043 are returned.
 - **How the data is made:** the engine of the product moves every request, one command at a time, and the rows are then written in batches. A test replays the calls of a small dataset through the real tools and compares every table.
 
 ## One client

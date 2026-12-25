@@ -22,7 +22,7 @@ CEILINGS = {
     "prompts/list": 1_120,
     "design_process": 1_850,
     "review_inbox": 10_700,
-    "explain_request": 15_000,
+    "explain_request": 19_400,
     "list_pending_approvals": 17_800,
     "search_requests": 13_000,
     "get_audit_log": 43_100,

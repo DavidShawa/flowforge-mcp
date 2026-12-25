@@ -290,12 +290,12 @@ The request's data as a row of printed boxes.
 ### Tables and Activity
 - **Style:** No containers. Rows are separated by 1px rules.
 - **Decision:** An icon and a word. A check is approved, a person is waiting, a cross is rejected and a dash is cancelled. The cancelled one is Soft Ink.
-- **Rounds:** From the second round on, a small Soft Ink heading separates the rounds of the approvals table.
+- **Rounds:** From the second round on, a small Soft Ink heading separates the rounds of the approvals table. The round in which the request last started again from the beginning says so, and that earlier approvals no longer count.
 - **Countersign line:** A sentence above the approvals table for each countersign step that is open: who has approved, and who is still awaited.
 - **Reminder line:** A sentence above the approvals table: how many reminders the applicant sent, and to whom and when the last one went. It gives the day as well unless that is today.
 - **Transfer row:** A sentence across the table, below the task and without a rule between them: who transferred it to whom, with the note in quotes. The receiver is at 700. A later round does not repeat the transfers of an earlier one.
 - **Swatch:** A 12px square with a thin translucent Ink border, before a person or department.
-- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700. A repeated start and a dry run have a second line that says nothing was created, and they leave no changed dot in the rail.
+- **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700, and says when all approvals started again. A repeated start and a dry run have a second line that says nothing was created, and they leave no changed dot in the rail.
 
 ### Calls
 The second view: one row for each call, separated by 1px rules, newest first. A new row fades from Rule like a new step.

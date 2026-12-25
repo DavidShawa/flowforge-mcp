@@ -15,6 +15,7 @@ from flowforge.core.state import (
     Event,
     FlowTaken,
     InstanceCompleted,
+    InstanceRerouted,
     InstanceResubmitted,
     InstanceReturned,
     Notified,
@@ -37,6 +38,7 @@ EVENTS: Mapping[str, type[Event]] = {
     "Notified": Notified,
     "InstanceReturned": InstanceReturned,
     "InstanceResubmitted": InstanceResubmitted,
+    "InstanceRerouted": InstanceRerouted,
     "InstanceCompleted": InstanceCompleted,
 }
 _NAMES = {kind: name for name, kind in EVENTS.items()}

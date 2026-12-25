@@ -211,6 +211,8 @@ def _publish_lines(view: PublishView) -> list[str]:
         *(f"  {line}" for line in view.form or ["no fields"]),
         "Steps:",
         *(f"  {line}" for line in view.outline),
+        "After a rejection:",
+        f"  {view.on_resubmission}",
     ]
 
 

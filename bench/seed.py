@@ -79,6 +79,7 @@ from flowforge.store.schema import (
     audit_log,
     departments,
     idempotency_keys,
+    instance_routes,
     instance_texts,
     instances,
     notifications,
@@ -342,8 +343,8 @@ class Rows:
     """Rows of one transaction. The order of the tables satisfies the foreign keys."""
 
     ORDER = (
-        instances, instance_texts, tokens, tasks, task_candidates, task_handovers, idempotency_keys,
-        notifications, reminders, reminder_recipients, audit_log,
+        instances, instance_texts, instance_routes, tokens, tasks, task_candidates, task_handovers,
+        idempotency_keys, notifications, reminders, reminder_recipients, audit_log,
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -372,6 +373,8 @@ def add_state(rows: Rows, story: Story) -> None:
         next_seq=state.next_seq,
     )
     rows.add(instance_texts, instance_id=state.id, folded=folded_text(state.id, state.form))
+    if state.path_from_round > 1:
+        rows.add(instance_routes, instance_id=state.id, path_from_round=state.path_from_round)
     for position, token in enumerate(state.tokens):
         rows.add(tokens, **asdict(token), instance_id=state.id, position=position)
     for position, task in enumerate(state.tasks):

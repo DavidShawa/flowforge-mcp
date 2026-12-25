@@ -1,6 +1,7 @@
 {
   "key": "supplier_onboarding",
   "name": "Supplier Onboarding",
+  "resubmission": "reroute",
   "form_fields": [
     {"name": "supplier", "type": "string"},
     {"name": "category", "type": "enum", "options": ["goods", "services", "software"]},

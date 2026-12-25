@@ -31,6 +31,7 @@ SUBMITTED = "submitted"  # validation context of a definition that is not stored
 
 VersionStatus = Literal["draft", "published"]
 Completion = Literal["any", "all"]
+Resubmission = Literal["continue", "reroute"]
 
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr
 Text = Annotated[str, Field(max_length=MAX_TEXT_LENGTH)]
@@ -216,6 +217,16 @@ class ProcessDefinition(Model):
 
     key: Text = Field(pattern=r"^[a-z][a-z0-9_]*$")
     name: Text = Field(min_length=1)
+    # Left out when it is the default, so that a definition from before it keeps its hash.
+    resubmission: Resubmission = Field(
+        default="continue",
+        exclude_if=lambda setting: setting == "continue",
+        description="What happens when a rejected request comes back with another value in a field "
+        "that a condition reads. 'reroute' is recommended: the request starts again from the start "
+        "event, and every approval is asked again. 'continue': it goes on where it was rejected, "
+        "and gateways already passed are not decided again, so a step that the new value needs can "
+        "be left out. Other changes to the form never start it again.",
+    )
     form_fields: list[FormField] = Field(max_length=MAX_FORM_FIELDS)
     nodes: list[Node] = Field(max_length=MAX_NODES)
     flows: list[SequenceFlow] = Field(max_length=MAX_FLOWS)
@@ -228,6 +239,11 @@ class ProcessDefinition(Model):
         if repeated:
             raise ValueError(f"field names must be unique, repeated: {', '.join(repeated)}")
         return fields
+
+    @property
+    def routing_fields(self) -> list[str]:
+        """The form fields that decide the path, because a condition reads them."""
+        return list(dict.fromkeys(flow.condition.field for flow in self.flows if flow.condition))
 
 
 @dataclass(frozen=True)

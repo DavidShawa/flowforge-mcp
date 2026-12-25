@@ -325,4 +325,4 @@ sqlite3 flowforge.db \
 
 ## Known limit
 
-A resubmission does not decide the gateways again that the request has already passed. After a rejection, an applicant can therefore raise the amount above the threshold without the extra finance step. The audit row keeps the old and the new value.
+A process says with `resubmission` what a changed form does. Without it, or with `continue`, a resubmission does not decide the gateways again that the request has already passed. After a rejection, an applicant can therefore raise the amount above the threshold without the extra finance step. With `reroute`, which the example in the schema has, a new amount starts the request again from the beginning, and everyone on the new path is asked. The summary in step 4 says under "After a rejection" which of the two your process does. The audit row keeps the old and the new value in both cases.

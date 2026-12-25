@@ -113,6 +113,14 @@ instance_texts = Table(
     Column("folded", String, nullable=False),
 )
 
+# Only of requests that have begun again at the start event. A request without a row never has.
+instance_routes = Table(
+    "instance_routes",
+    metadata,
+    Column("instance_id", ForeignKey("instances.id"), primary_key=True),
+    Column("path_from_round", Integer, nullable=False),
+)
+
 tokens = Table(
     "tokens",
     metadata,

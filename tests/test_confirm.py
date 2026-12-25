@@ -518,6 +518,9 @@ async def test_a_publish_summary_describes_the_whole_process(store: Store) -> No
         '  field "justification": string, optional',
         "Steps:",
         *(f"  {line}" for line in draft.outline),
+        "After a rejection:",
+        "  A resubmitted request continues where it was rejected, whatever was changed on its "
+        "form. Approvals already given stay valid, and the path already taken is not chosen again.",
     ]
 
 
@@ -610,6 +613,7 @@ def variants() -> dict[str, dict[str, Any]]:
     vary("one odd option")["form_fields"][2]["options"] = ['S", "L']
     vary("minimum")["form_fields"][1]["min"] = 1
     vary("other minimum")["form_fields"][1]["min"] = 1.5
+    vary("resubmission")["resubmission"] = "reroute"
     vary("extra field")["form_fields"].append({"name": "more", "type": "boolean"})
     nodes = {
         "role": {"kind": "role", "role": "finance"},

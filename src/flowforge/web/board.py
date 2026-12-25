@@ -29,6 +29,7 @@ from flowforge.core.engine import rejected_task
 from flowforge.core.state import (
     FlowTaken,
     InstanceId,
+    InstanceRerouted,
     InstanceStatus,
     Notified,
     TaskTransferred,
@@ -152,13 +153,15 @@ class RequestBoard(BaseModel):
     applicant_id: str
     status: InstanceStatus
     round: int
+    path_from_round: int  # when it last began at the start event
     returned_by: str | None  # the task that was rejected, while the request is returned
     form: dict[str, Scalar]
     at: list[str]  # the node of every token
-    # Every one of the version. Those with tasks come first, in the order the request reached them.
+    # Every one of the version. Those with tasks since the request last began at the start event
+    # come first, in the order it reached them.
     steps: list[StepBoard]
     tasks: list[TaskBoard]
-    taken: list[str]  # ids of the flows it went through
+    taken: list[str]  # ids of the flows it went through since it last began at the start event
     notified: dict[str, list[str]]  # user ids by node
     reminders: list[ReminderView]  # sent by the applicant, oldest first
 
@@ -177,6 +180,7 @@ class Activity(BaseModel):
     task_id: str | None
     comment: str | None
     changes: dict[str, Change] | None  # to the form, by field. Only for a resubmission
+    started_again: bool  # a resubmission that asks for every approval again
     route: list[str]  # ids of the flows that this call moved the request through
     to: list[str]  # who received the task, or who was reminded
     is_replay: bool  # a repeated start, which created nothing
@@ -374,6 +378,21 @@ def _route(detail: AuditDetail) -> list[FlowTaken]:
     return [event for event in detail.events if isinstance(event, FlowTaken)]
 
 
+def _taken(history: Sequence[AuditEntry]) -> list[FlowTaken]:
+    """The flows of the current path. What the request passed before it began again is no part."""
+    taken: list[FlowTaken] = []
+    for entry in history:
+        detail = read_detail(entry.detail)
+        if _started_again(detail):
+            taken.clear()
+        taken += _route(detail)
+    return taken
+
+
+def _started_again(detail: AuditDetail) -> bool:
+    return any(isinstance(event, InstanceRerouted) for event in detail.events)
+
+
 def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard]:
     state = record.state
     passed = {node_id for flow in taken for node_id in (flow.source, flow.target)}
@@ -392,8 +411,9 @@ def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard
             return "joining"
         return "passed" if node_id in passed else "not_reached"
 
+    reached = [task.node_id for task in state.tasks if task.round >= state.path_from_round]
     steps = []
-    for node_id in dict.fromkeys([*(task.node_id for task in state.tasks), *record.defn.nodes]):
+    for node_id in dict.fromkeys([*reached, *record.defn.nodes]):
         at = standing_at(state, node_id)
         stopped = at.rejected_by or at.cancelled_for
         steps.append(
@@ -414,7 +434,7 @@ def _request(
     reminders: Sequence[Reminder],
 ) -> RequestBoard:
     state = record.state
-    taken = [flow for entry in history for flow in _route(read_detail(entry.detail))]
+    taken = _taken(history)
     return RequestBoard(
         id=state.id,
         process_key=record.version.process_key,
@@ -422,6 +442,7 @@ def _request(
         applicant_id=state.applicant,
         status=state.status,
         round=state.round,
+        path_from_round=state.path_from_round,
         returned_by=rejected_task(state).id if state.status == "returned" else None,
         form=dict(state.form),
         at=[token.node_id for token in state.tokens],
@@ -457,6 +478,7 @@ def _activity(id_: int, entry: AuditEntry) -> Activity:
         task_id=detail.task_id or (entry.target_id if entry.target_type == "task" else None),
         comment=detail.comment,
         changes=detail.changes,
+        started_again=_started_again(detail),
         route=[flow.flow_id for flow in _route(detail)],
         to=received or detail.recipients,
         is_replay=detail.is_replay,

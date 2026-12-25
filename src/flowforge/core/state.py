@@ -64,6 +64,9 @@ class InstanceState:
     next_seq: int  # source of token and task ids, which keeps the engine pure
     tokens: tuple[Token, ...]
     tasks: tuple[Task, ...]
+    # The round in which the request last began at the start event. Approvals from before it do not
+    # count any more.
+    path_from_round: int = 1
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,13 @@ class InstanceResubmitted:
 
 
 @dataclass(frozen=True)
+class InstanceRerouted:
+    """The request begins again at the start event. Follows its InstanceResubmitted."""
+
+    changed_fields: frozenset[str]  # those that a condition reads
+
+
+@dataclass(frozen=True)
 class InstanceCompleted:
     pass
 
@@ -179,6 +189,7 @@ Event = (
     | Notified
     | InstanceReturned
     | InstanceResubmitted
+    | InstanceRerouted
     | InstanceCompleted
 )
 

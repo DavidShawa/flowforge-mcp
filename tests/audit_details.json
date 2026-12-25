@@ -71,5 +71,8 @@
   ],
   "backtest": [
     {"version_no": 2, "version_status": "draft", "backtest": {"tried": 6, "same_path": 3, "other_path": 3, "only_draft_refuses": 0, "only_published_refuses": 0, "both_refuse": 0}}
+  ],
+  "reroute": [
+    {"changes": {"amount": {"before": 20000, "after": 500}}, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "InstanceResubmitted", "round": 2, "before": {"item": "Laser cutter", "amount": 20000}, "after": {"item": "Laser cutter", "amount": 500}}, {"type": "InstanceRerouted", "changed_fields": ["amount"]}, {"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T6", "node_id": "manager_approval", "candidates": ["maya"]}]}
   ]
 }
