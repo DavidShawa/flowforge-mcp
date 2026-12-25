@@ -4,6 +4,7 @@ import anyio
 import pytest
 from mcp import Client
 from pydantic import BaseModel
+from sqlalchemy import func, select
 
 from bench import seed
 from bench.dataset import Dataset
@@ -11,11 +12,17 @@ from flowforge.__main__ import find_principal
 from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.server import build_server
+from flowforge.store.schema import audit_log
+from flowforge.usecases.resources import ACTIONS
 
 # About 5% above what was measured on 2026-12-25.
 CEILINGS = {
     "tools/list": 91_500,
     "resources/list and resources/templates/list": 4_250,
+    "prompts/list": 1_120,
+    "design_process": 1_850,
+    "review_inbox": 10_700,
+    "explain_request": 15_000,
     "list_pending_approvals": 17_800,
     "search_requests": 13_000,
     "get_audit_log": 43_100,
@@ -40,6 +47,23 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> dict[str, int]:
     seed.fill(dataset, 7, 2000, 10_000)
     store = dataset.store()
 
+    def longest_story() -> str:
+        """The request with the most events."""
+        with store.read() as tx:
+            events = (
+                select(audit_log.c.target_id)
+                .where(audit_log.c.outcome == "ok", audit_log.c.tool.in_(ACTIONS))
+                .group_by(audit_log.c.target_id)
+                .order_by(func.count().desc(), audit_log.c.target_id)
+            )
+            return str(tx.scalars(events.limit(1)).one())
+
+    prompts: dict[str, tuple[str, dict[str, str]]] = {
+        "design_process": ("alice", {"goal": "Travel requests, approved by the manager."}),
+        "review_inbox": ("frank", {}),  # 20 items
+        "explain_request": ("alice", {"instance_id": longest_story()}),
+    }
+
     async def measure() -> dict[str, int]:
         sizes = {}
         for tool, (user, name, limit) in FULL_PAGES.items():
@@ -54,6 +78,11 @@ def measured(tmp_path_factory: pytest.TempPathFactory) -> dict[str, int]:
             assert answer.structured_content is not None
             assert len(answer.structured_content["data"][name]) == limit, "the page is not full"
             sizes[tool] = size(answer)
+        for name, (user, arguments) in prompts.items():
+            app = App(store, find_principal(store, UserId(user)))
+            async with Client(build_server(app)) as client:
+                sizes["prompts/list"] = size(await client.list_prompts())
+                sizes[name] = size(await client.get_prompt(name, arguments))
         return sizes
 
     return anyio.run(measure)

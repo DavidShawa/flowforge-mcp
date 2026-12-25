@@ -238,6 +238,16 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 
 server 会补全 `process_key`、`version_no` 和 `instance_id`，最多 100 个，只有自己看得到的。
 
+### 6.4 Prompt（已实现）
+
+用户在客户端里选一个，就能开始一件事。server 只填好文字和数据，不调模型。数据的权限和审计与读资源一样。
+
+| Prompt | 作用 |
+| --- | --- |
+| `design_process` | 按 `goal` 里的描述建流程：起草、改到校验通过、干跑，用户同意后发布 |
+| `review_inbox` | 带用户逐个处理自己的待办，每一个都由用户决定 |
+| `explain_request` | 说明一笔单卡在哪里、为什么、该谁处理 |
+
 ## 7. 第一阶段
 
 ### 7.1 范围

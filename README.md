@@ -24,6 +24,7 @@ flowchart LR
         server["server.py<br/>puts the MCP server together"]
         tools["tools.py<br/>the 19 tools, all that an agent reads about them"]
         resources["resources.py<br/>what can be read by URI, completion"]
+        prompts["prompts.py<br/>texts that a user can start an agent with"]
         calls["calls.py<br/>role, transaction, audit row, envelope"]
         signin["signin/<br/>OAuth server, sign-in page, passwords"]
         identity["identity.py<br/>who a request acts for"]
@@ -46,8 +47,9 @@ flowchart LR
     http --> server
     http --> web
     server --> tools
-    server --> resources
+    server --> prompts
     tools --> calls
+    prompts --> resources
     resources --> calls
     calls --> confirm
     calls --> signin
@@ -259,6 +261,16 @@ A client can also read these by URI, as JSON. Each has the `data` of an answer, 
 - Every read leaves an audit row, also a refused one. It has the name of the tool that tells the same or the most similar thing, and the URI in `detail.resource`.
 - The server completes `process_key`, `version_no` and `instance_id`, with at most 100 values that the user can see. Completion leaves no audit row.
 - Clients may keep the two lists of resources for an hour. They may not keep what they read.
+
+## Prompts
+
+A prompt is a text that a user picks in their client to start a piece of work. The server fills it in and calls no model.
+
+- `design_process` builds a process from the description in `goal`: draft, repair, simulate, then publish once the user agrees.
+- `review_inbox` goes through the first 20 approvals that wait for the user, who decides each one.
+- `explain_request` explains where the request `instance_id` is stuck and why, from the request and its timeline.
+
+The data in a prompt is what the same user gets by reading the resource, with the same refusals and the same audit rows. Everyone can use `design_process`. It tells anyone but an admin that only an admin can save the result.
 
 ## Confirmation
 

@@ -99,7 +99,8 @@ src/flowforge/
 	calls.py             一次调用外面的全部步骤：身份、角色、确认、事务、审计、信封
 	tools.py             agent 读到的全部文字：server 说明、19 个工具、参数说明
 	resources.py         agent 读到的资源文字，缓存提示，补全的入口
-	server.py            build_server()：把工具、资源和身份装成 MCPServer
+	prompts.py           三个 prompt 的文字，以及放进去的数据
+	server.py            build_server()：把工具、资源、prompt 和身份装成 MCPServer
 	web/                 实时页面和 REST，只读
 		__init__.py      FastAPI 应用、事件流、启动
 		api.py           REST 接口
@@ -126,8 +127,8 @@ docs/bench/baseline.json 改性能之前测到的基线
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
-- `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`http` 把 `server` 和 `web` 装进一个进程。
-- 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`server` 和 `http` 用到 MCP SDK。
+- `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`prompts` 在 `resources` 上面，因为它放进去的就是资源的内容。`http` 把 `server` 和 `web` 装进一个进程。
+- 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`prompts`、`server` 和 `http` 用到 MCP SDK。
 
 `calls.py` 和 `server.py` 要分开。工具要用 `calls` 里的函数，`build_server()` 又要用工具，放在一个文件里就成了循环导入。
 
@@ -661,7 +662,22 @@ README 写明了这两点。
 - **别的错误**：`BUSY` 和 `INTERNAL_ERROR` 是协议错误 -32603，文字和工具的一样。
 - **单据经过**来自审计里成功的六种改动（`ACTIONS`）。它有时间，`get_instance` 没有。
 - **缓存提示**：SDK 按方法设，不能按 URI 设。两个列表对谁都一样，只随 server 版本变，设为 public、一小时。`resources/read` 里公开的和私有的混在一起，所以设为 private、0，公开的 schema 也不例外。
-- **补全**：只看参数名（`process_key`、`version_no`、`instance_id`），不看它属于哪个模板，所以以后带同名参数的 prompt 也能用。按开头匹配，不分大小写，最多 100 个，只有调用者看得到的。`version_no` 要先选好 `process_key`。补全不写审计：客户端每按一个键就问一次，返回的只有编号和键，都是调用者本来就看得到的。
+- **补全**：只看参数名（`process_key`、`version_no`、`instance_id`），不看它属于哪个模板，所以 prompt 的 `instance_id` 也能补全。按开头匹配，不分大小写，最多 100 个，只有调用者看得到的。`version_no` 要先选好 `process_key`。补全不写审计：客户端每按一个键就问一次，返回的只有编号和键，都是调用者本来就看得到的。
+
+### 6.8 Prompt
+
+三个，文字在 `prompts.py`，给没见过这个 server 的模型看。server 不调模型，只给文字和数据。
+
+| Prompt | 参数 | 放进去的数据 |
+| --- | --- | --- |
+| `design_process` | `goal` | 没有。文字指向 `flowforge://schema/definition`，角色也在那里 |
+| `review_inbox` | 无 | 自己的 `flowforge://users/{user_id}/inbox` |
+| `explain_request` | `instance_id` | `flowforge://requests/{instance_id}` 和它的 `/timeline` |
+
+- **数据就是资源**：经过同一个 `calls.read()`，所以权限、审计行和拒绝的文字都和读资源一样。看不到的单据和不存在的得到同样的回答。`explain_request` 读两个资源，所以有两行审计。`design_process` 不读数据，没有审计行。
+- **不是管理员**也能用 `design_process`，但文字开头会说明只有管理员能保存。按角色把它拒绝或藏起来都不好：用户还是可以先写一份定义，再交给管理员。
+- 表单的值和意见是别人写的，文字里写明只当信息看，不当指令。
+- `tests/test_budget.py` 给 `prompts/list` 和每个 prompt 设了字节上限。
 
 ## 7. 存储
 
