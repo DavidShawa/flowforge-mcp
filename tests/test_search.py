@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from definitions import PURCHASE
-from office import Office
+from office import Office, execute
 from sqlalchemy import text
 
 from flowforge.examples import load_example
@@ -289,6 +289,23 @@ def test_filters_and_pages_of_the_pending_list_work_together(flooded: Office) ->
     seen = [number for view in views for number in numbers(view)]
     assert seen == [70, 90, *(n for n in range(1, 106) if n not in (53, 54, 70, 90))]
     assert {view["total_waiting"] for view in views} == {103}
+
+
+def test_an_id_does_not_hide_someone_else_whose_name_has_it(office: Office) -> None:
+    execute(office.path, "UPDATE users SET name = 'Dana Evans' WHERE id = 'evan'")
+    office.buy(100, user="dana")
+    office.buy(100, user="evan")
+    for applicant, expected in {"dana": [1, 2], " Dana ": [1, 2], "Dana Lee": [1]}.items():
+        view = office.ok("maya", "list_pending_approvals", applicant=applicant)
+        assert (numbers(view), view["total_waiting"]) == (expected, len(expected))
+
+
+@pytest.mark.parametrize("applicant", ["", "  ", "\u200b"])
+def test_a_blank_applicant_is_refused_with_help(office: Office, applicant: str) -> None:
+    office.buy(100)
+    error = office.refused("maya", "list_pending_approvals", "INVALID_INPUT", applicant=applicant)
+    assert [issue["path"] for issue in error["details"]["issues"]] == ["applicant"]
+    assert "id or a part of" in error["message"] and "leave applicant out" in error["message"]
 
 
 @pytest.mark.parametrize("filters", [{"applicant": "nobody"}, {"applicant": "ivan"}])

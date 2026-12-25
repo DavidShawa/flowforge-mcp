@@ -291,8 +291,8 @@ def list_pending_approvals(
     applicant: Annotated[
         str | None,
         Field(
-            description="Only requests by this person. Their id or a part of their name, for "
-            "example dana or Dana Lee."
+            description="Only requests by people whose id or name has this text in it, for example "
+            "dana or Dana Lee."
         ),
     ] = None,
     process_key: Annotated[

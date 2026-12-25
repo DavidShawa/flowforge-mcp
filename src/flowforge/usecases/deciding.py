@@ -46,6 +46,7 @@ from flowforge.usecases.guards import (
     check_task_visible,
     how_to_continue,
     instance_with_task,
+    invalid_argument,
     viewer_of,
     visible_instance,
     visible_process,
@@ -155,6 +156,12 @@ def list_pending_approvals(
     limit: int = 20,
 ) -> Done[PendingApprovals]:
     check_limit(limit, MAX_PENDING)
+    if applicant is not None and is_blank(applicant):
+        raise invalid_argument(
+            "applicant",
+            "applicant is blank. Give the id or a part of the name of a person, or leave applicant "
+            "out to see the requests of everyone.",
+        )
     if process_key is not None:
         visible_process(tx, principal, process_key)
     if after is not None:
@@ -207,10 +214,8 @@ def list_pending_approvals(
 
 
 def _people(directory: Directory, text: str) -> list[UserId]:
-    """The user with this id, or else everyone whose name or id has the text in it."""
+    """Everyone whose name or id has the text in it."""
     wanted = text.strip().casefold()
-    if wanted in directory.users:
-        return [UserId(wanted)]
     return [
         user.id
         for user in directory.users.values()
