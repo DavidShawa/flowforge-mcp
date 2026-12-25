@@ -17,7 +17,7 @@ from flowforge.usecases.resources import ACTIONS
 
 # About 5% above what was measured on 2026-12-25.
 CEILINGS = {
-    "tools/list": 91_500,
+    "tools/list": 97_500,
     "resources/list and resources/templates/list": 4_250,
     "prompts/list": 1_120,
     "design_process": 1_850,

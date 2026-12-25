@@ -103,7 +103,7 @@ async def test_each_token_acts_as_its_own_user_in_one_server(
         connect(url, "dana", mode=mode) as dana,
         connect(url, "maya", mode=mode) as maya,
     ):
-        assert len((await dana.list_tools()).tools) == 19
+        assert len((await dana.list_tools()).tools) == 20
         refused = await call(dana, "create_process", definition=load_example(PURCHASE))
         assert refused["error"]["code"] == "PERMISSION_DENIED"
         await publish(alice)

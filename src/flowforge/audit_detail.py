@@ -69,6 +69,7 @@ class AuditDetail(BaseModel):
     valid: bool | None = None
     version_status: VersionStatus | None = None
     path: list[str] = []  # the nodes of a dry run
+    backtest: dict[str, int] | None = None  # how many past requests a draft treats how
     events: list[Annotated[Event, PlainSerializer(_stored_event)]] = []
     recipients: list[str] = []  # who was reminded
     is_replay: bool = False  # a repeated start, which created nothing

@@ -10,6 +10,7 @@ The recording is the real live page, following real tool calls. Everything in it
 
 - An admin describes a process, and the agent writes it as JSON with BPMN names. The server checks it and names each element that has to be fixed. A published version never changes, and a request finishes on the version it started with.
 - Steps can depend on conditions, run in parallel, or need everyone's approval. A rejection sends the request back to its applicant, who corrects the form and resubmits it.
+- Before publishing a change, an admin can ask what the draft would have done with the real past requests: how many would take another path, which approvals are added or removed, and how many could no longer start.
 - Every call is checked against the role of the user and their place in the request. Refused calls are recorded too.
 - Besides the tools, a client can read [resources](#resources) by URI, follow their changes, and start an agent with a [prompt](#prompts).
 - Every call is measured stage by stage. The [live page](#live-page) shows where a call was stopped, how long each stage took and how big the answer was.
@@ -24,7 +25,7 @@ flowchart LR
     subgraph process["src/flowforge"]
         http["http.py<br/>one port for everything"]
         server["server.py<br/>puts the MCP server together"]
-        tools["tools.py<br/>the 19 tools, all that an agent reads about them"]
+        tools["tools.py<br/>the 20 tools, all that an agent reads about them"]
         resources["resources.py<br/>what can be read by URI, completion"]
         prompts["prompts.py<br/>texts that a user can start an agent with"]
         subscriptions["subscriptions.py<br/>notices when a resource changes"]
@@ -265,7 +266,7 @@ A call in `/api/pipeline` has `kind` (`tool`, `resource` or `prompt`), `name`, `
 
 ## Tools
 
-There are 19. Every one answers with `{ok, data, error}`, and `error.message` says what to do next. A failed call also has `isError` set in the protocol. `CONFIRMATION_REQUIRED` does not, because it only asks for the next step. Everyone can see every tool. The server refuses a call that the user may not make.
+There are 20. Every one answers with `{ok, data, error}`, and `error.message` says what to do next. A failed call also has `isError` set in the protocol. `CONFIRMATION_REQUIRED` does not, because it only asks for the next step. Everyone can see every tool. The server refuses a call that the user may not make.
 
 Build a process. The tools marked "admin" are only for admins.
 
@@ -277,6 +278,7 @@ Build a process. The tools marked "admin" are only for admins.
 | `validate_process` (admin) | Checks the draft again |
 | `publish_process` (admin) | Publishes the draft for new requests, after confirmation |
 | `create_draft_from_published` (admin) | Copies the published version into a new draft |
+| `backtest_draft` (admin) | Tries the draft on up to 1,000 past requests beside the published version, and counts what would change. Writes nothing |
 | `get_process` | Shows a process and a readable outline of its steps |
 
 Run requests.
@@ -352,6 +354,8 @@ The server cannot guarantee that a person confirmed. A client can answer an elic
 
 Every tool call and every read of a resource leaves a row in `audit_log`: who called what, on which process or request, and how it ended. `get_audit_log` and the live page show these rows.
 
+One kind of call leaves no row: a `backtest_draft` that its client cancels. It stops at once, and nobody gets an answer.
+
 Beside each row, `audit_log_stats` has how the call went:
 
 - **`stages`:** the stages that the call passed, in order, each with its time in milliseconds and its conclusion. They are `identity`, `policy`, `rehearsal`, `confirmation`, `execution` and `audit`. A stage that the call did not reach is missing.
@@ -402,6 +406,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 ## Known limits
 
 - **A resubmission does not repeat earlier decisions.** Gateways that the request has already passed are not decided again. After a rejection, an applicant can raise the amount above a threshold without the extra step. The approvers who are asked again see the new amount, and the audit log keeps the old and the new value.
+- **A backtest compares two versions, not the past.** `backtest_draft` starts each past request again with the form that it was first submitted with, on the published version and on the draft, as if everyone approves. Rejections, corrections and transfers are not repeated. Departments and roles are those of today, and the order of the steps is not compared.
 - **The page and REST have no login.** Sign-in protects `/mcp` only. The page and REST show everything to whoever can reach the port. That is why they are off on any address but a local one, unless you add `--with-page`. The Docker image has that option, so `docker run -p 8322:8322` without `127.0.0.1:` shows everything to the network. A reverse proxy on this machine also makes them reachable, even when the server listens on 127.0.0.1.
 - **IPv4 only.** `serve-http` refuses an IPv6 address.
 - **The server has no TLS.** People can sign in at `localhost` and `127.0.0.1`, or through a proxy with TLS that `--public-url` names.

@@ -12,6 +12,7 @@ from flowforge.usecases.authoring import (
     update_process_draft,
     validate_process,
 )
+from flowforge.usecases.backtesting import backtest_draft
 from flowforge.usecases.deciding import (
     approve_request,
     get_comment_context,
@@ -36,6 +37,7 @@ from flowforge.usecases.starting import start_process_instance
 __all__ = [
     "Done",
     "approve_request",
+    "backtest_draft",
     "complete",
     "create_draft_from_published",
     "create_process",

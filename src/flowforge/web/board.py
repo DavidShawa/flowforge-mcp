@@ -77,7 +77,7 @@ LOOKUPS = (
     "get_audit_log",
     "get_comment_context",
 )
-CHANGES_NOTHING = (*LOOKUPS, "simulate_request")
+CHANGES_NOTHING = (*LOOKUPS, "simulate_request", "backtest_draft")
 LOOK_BACK = 10_000  # calls, in search of MAX_ACTIVITY that are not look-ups
 
 

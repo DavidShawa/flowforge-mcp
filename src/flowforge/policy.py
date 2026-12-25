@@ -26,6 +26,7 @@ POLICY: Mapping[str, frozenset[Role]] = {
     "get_audit_log": EVERYONE,  # without an instance_id, the use case asks for an admin
     "get_comment_context": EVERYONE,
     "simulate_request": EVERYONE,  # for a draft, the use case asks for an admin
+    "backtest_draft": ADMIN_ONLY,
 }
 
 # These run in a read transaction, which never commits, so a change that one made would be lost.
@@ -40,6 +41,7 @@ READ_ONLY = frozenset(
         "get_audit_log",
         "get_comment_context",
         "simulate_request",
+        "backtest_draft",
     }
 )
 

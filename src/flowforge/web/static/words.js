@@ -112,6 +112,7 @@ const en = {
   nothingCreated: {
     repeated_start: "The idempotency key was the same, so no second request was created.",
     simulate_request: "No request was created, and nobody was asked.",
+    backtest_draft: "No request was changed, and nobody was asked.",
   },
   outcomes: {
     denied: "{who} was not allowed to {act}",
@@ -140,6 +141,7 @@ const en = {
     get_request_audit_log: ["{who} read the audit log of {what}", "read the audit log of {what}"],
     get_comment_context: ["{who} asked for help with a comment on {what}", "get help with a comment on {what}"],
     simulate_request: ["{who} did a dry run of {what}", "do a dry run of {what}"],
+    backtest_draft: ["{who} tried the draft of {what} on past requests", "try the draft of {what} on past requests"],
     get_definition_schema: ["{who} read how definitions are written", "read how definitions are written"],
   },
 
@@ -347,6 +349,7 @@ const zh = {
   nothingCreated: {
     repeated_start: "幂等键相同，没有再创建单据。",
     simulate_request: "只是试跑，没有创建单据，也没有找任何人审批。",
+    backtest_draft: "只是试跑，没有改动任何单据，也没有找任何人审批。",
   },
   outcomes: {
     denied: "{who} 无权{act}",
@@ -375,6 +378,7 @@ const zh = {
     get_request_audit_log: ["{who} 查看了 {what} 的审计记录", "查看 {what} 的审计记录"],
     get_comment_context: ["{who} 查了资料，准备为 {what} 写审批意见", "为撰写 {what} 的审批意见查资料"],
     simulate_request: ["{who} 试跑了 {what}", "试跑 {what}"],
+    backtest_draft: ["{who} 用过去的单据试跑了 {what} 的草稿", "用过去的单据试跑 {what} 的草稿"],
     get_definition_schema: ["{who} 查看了流程定义的写法", "查看流程定义的写法"],
   },
 

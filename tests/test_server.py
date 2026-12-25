@@ -27,6 +27,7 @@ ADMIN_TOOLS = {
     "validate_process",
     "publish_process",
     "create_draft_from_published",
+    "backtest_draft",
 }
 OPEN_TOOLS = {
     "get_process",
@@ -67,6 +68,7 @@ ARGUMENTS: dict[str, dict[str, Any]] = {
     "get_audit_log": {"instance_id": "REQ-0001"},
     "get_comment_context": {"task_id": "REQ-0001-T2"},
     "simulate_request": {"process_key": "purchase_approval", "form": {}},
+    "backtest_draft": {"process_key": "purchase_approval"},
 }
 OPTIONAL = {
     "start_process_instance": {"idempotency_key"},
@@ -76,6 +78,7 @@ OPTIONAL = {
     "transfer_task": {"comment"},
     "get_audit_log": {"actor", "tool", "outcome", "limit"},
     "simulate_request": {"version"},
+    "backtest_draft": {"limit"},
 }
 TARGETS = {
     "process_key": "process",
@@ -123,6 +126,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "get_audit_log": "AuditRows",
         "get_comment_context": "CommentContextView",
         "simulate_request": "SimulationView",
+        "backtest_draft": "BacktestReport",
     }
     for name, tool in tools.items():
         assert tool.output_schema is not None
@@ -154,6 +158,7 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "get_audit_log",
         "get_comment_context",
         "simulate_request",
+        "backtest_draft",
     }
     assert {name for name, hint in hints.items() if hint.read_only_hint} == READ_ONLY
     assert {name for name, hint in hints.items() if hint.destructive_hint} == {

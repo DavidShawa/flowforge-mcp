@@ -1,4 +1,4 @@
-"""Everything that an agent reads: the instructions, the 19 tools and their arguments.
+"""Everything that an agent reads: the instructions, the 20 tools and their arguments.
 
 The docstring of a tool is its description.
 """
@@ -11,7 +11,16 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from flowforge import usecases
-from flowforge.calls import Checked, Ctx, ToolResult, confirmation, preview, run, run_confirmed
+from flowforge.calls import (
+    Checked,
+    Ctx,
+    ToolResult,
+    confirmation,
+    preview,
+    report_progress,
+    run,
+    run_confirmed,
+)
 from flowforge.confirm import ConfirmOutcome
 from flowforge.core.state import InstanceStatus
 from flowforge.store import Involvement, Outcome
@@ -22,6 +31,7 @@ from flowforge.usecases.authoring import (
     PublishView,
     ValidationReport,
 )
+from flowforge.usecases.backtesting import MAX_TRIED, BacktestReport
 from flowforge.usecases.deciding import (
     MAX_PENDING,
     ApprovalView,
@@ -151,7 +161,8 @@ def update_process_draft(
     get_definition_schema returns the schema and an example, and get_process returns the current
     draft. The published version stays as it is.
 
-    Next: fix the issues in data.validation by calling this again, then call publish_process.
+    Next: fix the issues in data.validation by calling this again, then call publish_process. To
+    see first what the change would have done to past requests, call backtest_draft.
     A process without a draft needs create_draft_from_published first.
     """
     return run(ctx, usecases.update_process_draft, process_key=process_key, definition=definition)
@@ -287,6 +298,46 @@ def simulate_request(
     draft, correct it with update_process_draft or publish it with publish_process.
     """
     return run(ctx, usecases.simulate_request, process_key=process_key, form=form, version=version)
+
+
+def backtest_draft(
+    ctx: Ctx,
+    process_key: ProcessKey,
+    limit: Annotated[
+        int,
+        _up_to(MAX_TRIED),
+        Field(description=f"How many past requests to try, the newest first, 1 to {MAX_TRIED}."),
+    ] = 200,
+) -> ToolResult[BacktestReport]:
+    """Show what the draft of a process would have done with its past requests. Admins only.
+
+    Use it before publish_process, to answer "what would this change have meant for our requests so
+    far?". It changes nothing, and nobody is asked or notified. To try one form that you make up,
+    call simulate_request instead.
+
+    Each past request, a running one too, is started again on the published version and on the
+    draft: with the form that it was first submitted with, its own applicant and the people of
+    today, as if everyone approves. So the comparison is with the published version, not with what
+    really happened. Rejections, corrections and transfers are not repeated.
+
+    data.requests says how many were tried, and the other counts there add up to that. same_path:
+    both versions ask the same people at the same steps and notify the same people. Their order is
+    not compared. other_path: they do not. only_draft_refuses: the request could no longer be
+    started, and data.draft_refusals says why. When the published version refuses one too, which
+    happens to requests of older versions, the draft is not the cause.
+
+    added_steps are only on the path of the draft, removed_steps only on that of the published
+    version. changed_steps are on both, with other people or another completion. requests is the
+    number of requests that this happens to. A step is known by its node id, so one with a new id
+    counts as removed and added. data.examples has the newest request of each of the most frequent
+    differences, at most 5, and requests_like_this says for how many it stands.
+
+    Next: tell the user what would change and for how many of the tried requests. Then correct the
+    draft with update_process_draft, or publish it with publish_process if the user wants that.
+    """
+    on_progress = partial(report_progress, ctx)
+    usecase = partial(usecases.backtest_draft, on_progress=on_progress)
+    return run(ctx, usecase, process_key=process_key, limit=limit)
 
 
 def list_pending_approvals(
@@ -662,4 +713,5 @@ TOOLS: Mapping[Callable[..., ToolResult[Any]], ToolAnnotations] = {
     get_audit_log: READS,
     get_comment_context: READS,
     simulate_request: READS,
+    backtest_draft: READS,
 }
