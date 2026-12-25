@@ -35,6 +35,7 @@ from flowforge.store.processes import (
 )
 from flowforge.store.schema import (
     idempotency_keys,
+    instance_routes,
     instances,
     notifications,
     process_versions,
@@ -130,6 +131,7 @@ def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
         insert(instances).values(id=state.id, version_id=version_id, **_instance_values(state))
     )
     save_text(tx, state.id, state.form)
+    _save_route(tx, state)
     _save_tokens(tx, state, [])
     _save_tasks(tx, state, [])
 
@@ -145,8 +147,16 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
     if updated is None:
         raise no_instance(state.id)
     save_text(tx, state.id, state.form)
+    _save_route(tx, state)
     _save_tokens(tx, state, _load_tokens(tx, [state.id])[state.id])
     _save_tasks(tx, state, _load_tasks(tx, [state.id])[state.id])
+
+
+def _save_route(tx: Tx, state: InstanceState) -> None:
+    """The round only ever goes up, so a request that has no row yet needs none."""
+    if state.path_from_round > 1:
+        row = {"instance_id": state.id, "path_from_round": state.path_from_round}
+        _replace(tx, instance_routes.c.instance_id == state.id, instance_routes, [row])
 
 
 def _save_tokens(tx: Tx, state: InstanceState, stored: Sequence[Token]) -> None:
@@ -198,7 +208,12 @@ def load_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[InstanceRecord]:
 
     The number of statements is the same for one request and for thousands.
     """
-    asked = select(instances).where(instances.c.id.in_(_given))
+    path_from_round = func.coalesce(instance_routes.c.path_from_round, 1).label("path_from_round")
+    asked = (
+        select(instances, path_from_round)
+        .select_from(instances.outerjoin(instance_routes))
+        .where(instances.c.id.in_(_given))
+    )
     rows = {row.id: row for row in tx.execute(asked, _ids(ids))}
     if unknown := [id_ for id_ in ids if id_ not in rows]:
         raise no_instance(unknown[0])
@@ -221,6 +236,7 @@ def load_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[InstanceRecord]:
                 next_seq=row.next_seq,
                 tokens=tuple(tokens_of[row.id]),
                 tasks=tuple(tasks_of[row.id]),
+                path_from_round=row.path_from_round,
             ),
         )
         for row in (rows[id_] for id_ in ids)

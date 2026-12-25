@@ -14,6 +14,7 @@ from flowforge.core.state import (
     Event,
     FlowTaken,
     InstanceCompleted,
+    InstanceRerouted,
     InstanceResubmitted,
     InstanceReturned,
     Notified,
@@ -80,6 +81,10 @@ PINNED: list[tuple[Event, dict[str, Any]]] = [
             "before": {"n": 1, "ok": True},
             "after": {"n": 1.5, "s": "x"},
         },
+    ),
+    (
+        InstanceRerouted(frozenset({"n", "b"})),
+        {"type": "InstanceRerouted", "changed_fields": ["b", "n"]},
     ),
     (InstanceCompleted(), {"type": "InstanceCompleted"}),
 ]

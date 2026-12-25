@@ -32,6 +32,7 @@ from flowforge.core.state import (
     Handovers,
     InstanceCompleted,
     InstanceId,
+    InstanceRerouted,
     InstanceResubmitted,
     InstanceReturned,
     InstanceState,
@@ -131,20 +132,26 @@ def start(
     applicant: UserId,
     form: Mapping[str, Scalar],
 ) -> Step:
-    start_event = next(node for node in defn.nodes.values() if isinstance(node, StartEvent))
     state = InstanceState(
         id=instance_id,
         applicant=applicant,
         form=form,
         status="running",
         round=1,
-        next_seq=2,
-        tokens=(Token(TokenId("K1"), start_event.id, None),),
+        next_seq=1,
+        tokens=(),
         tasks=(),
     )
-    first = _proceed(defn, directory, state)
+    first = _from_the_start(defn, directory, state)
     rest_of_path(defn, directory, first[0])
     return first
+
+
+def _from_the_start(defn: ValidatedDefinition, directory: Directory, state: InstanceState) -> Step:
+    """One new token in place of any others. Its id is new too, so no earlier task belongs to it."""
+    start_event = next(node for node in defn.nodes.values() if isinstance(node, StartEvent))
+    token = Token(TokenId(f"K{state.next_seq}"), start_event.id, None)
+    return _proceed(defn, directory, replace(state, tokens=(token,), next_seq=state.next_seq + 1))
 
 
 def rest_of_path(
@@ -173,7 +180,7 @@ def apply(
         case Reject():
             return _reject(state, command)
         case Resubmit():
-            after, events = _resubmit(state, command)
+            after, events = _resubmit(defn, directory, state, command)
             rest_of_path(defn, directory, after)
             return after, events
         case Transfer():
@@ -223,34 +230,43 @@ def _reject(state: InstanceState, command: Reject) -> Step:
     )
 
 
-def _resubmit(state: InstanceState, command: Resubmit) -> Step:
-    """Ask again whoever had not approved. Gateways already passed are not decided again."""
+def _resubmit(
+    defn: ValidatedDefinition, directory: Directory, state: InstanceState, command: Resubmit
+) -> Step:
     check_resubmission(state, command.actor)
     round_ = state.round + 1
+    resubmitted = InstanceResubmitted(round_, state.form, command.form)
+    after = replace(state, form=command.form, status="running", round=round_)
+    changed = frozenset(
+        name
+        for name in defn.definition.routing_fields
+        if state.form.get(name) != command.form.get(name)
+    )
+    if changed and defn.definition.resubmission == "reroute":
+        after = replace(after, path_from_round=round_)
+        after, events = _from_the_start(defn, directory, after)
+        return after, (resubmitted, InstanceRerouted(changed), *events)
+    after, created = _asked_again(state, after)
+    return after, (resubmitted, *created)
+
+
+def _asked_again(returned: InstanceState, after: InstanceState) -> Step:
+    """Ask again whoever had not approved. Gateways already passed are not decided again."""
     created = [
         Task(
-            TaskId(f"{state.id}-T{number}"),
+            TaskId(f"{after.id}-T{number}"),
             task.token_id,
             task.node_id,
-            round_,
+            after.round,
             task.candidates,
             "pending",
             handovers=task.handovers,
         )
-        for number, task in enumerate(_stopped(state, state.round), state.next_seq)
+        for number, task in enumerate(_stopped(returned, returned.round), after.next_seq)
     ]
-    after = replace(
-        state,
-        form=command.form,
-        status="running",
-        round=round_,
-        next_seq=state.next_seq + len(created),
-        tasks=(*state.tasks, *created),
-    )
-    return after, (
-        InstanceResubmitted(round_, state.form, command.form),
-        *(TaskCreated(task.id, task.node_id, task.candidates) for task in created),
-    )
+    return replace(
+        after, next_seq=after.next_seq + len(created), tasks=(*after.tasks, *created)
+    ), tuple(TaskCreated(task.id, task.node_id, task.candidates) for task in created)
 
 
 def _transfer(directory: Directory, state: InstanceState, command: Transfer) -> Step:
@@ -325,25 +341,28 @@ def standing_tasks(state: InstanceState, node_id: str) -> list[Task]:
     """The tasks that say how this step stands now.
 
     A rejected or cancelled task counts only until the request is resubmitted, because then a new
-    task takes its place.
+    task takes its place. No task counts any more once the request has begun again at the start.
     """
     stopped = _stopped(state, state.round)
     return [
         task
         for task in state.tasks
-        if task.node_id == node_id and (task.status in ("pending", "approved") or task in stopped)
+        if task.node_id == node_id
+        and task.round >= state.path_from_round
+        and (task.status in ("pending", "approved") or task in stopped)
     ]
 
 
 def handovers_of(state: InstanceState, task: Task) -> Handovers:
     """Which transfers happened on this task itself, and which it took over when it was created.
 
-    A resubmission opens its round with one new task for each stopped one, in the same order. So
-    the place of a task in its round names the task that it replaces, if there is one.
+    A resubmission opens its round with one new task for each stopped one, in the same order and
+    for the same token. So the place of a task in its round names the task that it replaces, if
+    there is one. A request that began again at the start has a new token, so no task is replaced.
     """
     place = [t.id for t in state.tasks if t.round == task.round].index(task.id)
     replaced = _stopped(state, task.round - 1)[place : place + 1]
-    count = sum(len(t.handovers) for t in replaced)
+    count = sum(len(t.handovers) for t in replaced if t.token_id == task.token_id)
     return Handovers(task.handovers[:count], task.handovers[count:])
 
 

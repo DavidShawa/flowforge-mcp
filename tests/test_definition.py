@@ -214,7 +214,9 @@ def test_every_list_and_text_in_the_json_schema_shows_its_limit() -> None:
 def test_the_json_schema_generates() -> None:
     schema = ProcessDefinition.model_json_schema()
     json.dumps(schema)
-    assert set(schema["properties"]) == {"key", "name", "form_fields", "nodes", "flows"}
+    assert set(schema["properties"]) == {
+        "key", "name", "resubmission", "form_fields", "nodes", "flows",
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize(
