@@ -134,13 +134,9 @@ def get_timeline(tx: Tx, principal: Principal, instance_id: str) -> Done[Timelin
             f"Only the newest {MAX_EVENTS} events are shown. To look for an earlier one, call "
             "get_audit_log with this instance_id and one tool, such as transfer_task."
         )
-    events = [_event(entry, record) for entry in found[-MAX_EVENTS:] if not _is_replay(entry)]
+    events = [_event(entry, record) for entry in found[-MAX_EVENTS:]]
     view = Timeline(instance_id=record.state.id, events=events, note=note)
     return Done(view, "instance", instance_id)
-
-
-def _is_replay(entry: AuditEntry) -> bool:
-    return read_detail(entry.detail).is_replay
 
 
 def _event(entry: AuditEntry, record: InstanceRecord) -> TimelineEvent:

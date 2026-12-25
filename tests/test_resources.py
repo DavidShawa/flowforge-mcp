@@ -320,16 +320,42 @@ def test_a_repeated_start_is_not_an_event(office: Office) -> None:
     assert event["action"] == "started"
 
 
-def test_a_long_timeline_has_its_newest_events_and_says_so(filled: Office) -> None:
-    filled.ok("dana", "remind_approvers", instance_id="REQ-0001")
-    assert as_user(filled, "dana", TIMELINE)["note"] is None
+def test_many_repeated_starts_leave_every_event_in_the_timeline(office: Office) -> None:
+    form = {"item": "Oscilloscope", "amount": 8000}
+    start = {"process_key": PURCHASE, "form": form, "idempotency_key": "k"}
+    for _ in range(2):
+        office.ok("dana", "start_process_instance", **start)
+    repeat_row(office, "json_extract(detail, '$.is_replay')")
+    timeline = as_user(office, "dana", TIMELINE)
+    assert [event["action"] for event in timeline["events"]] == ["started"]
+    assert timeline["note"] is None
+
+    async def explained() -> Any:
+        async with clients(office.store, "in process", "auto", ("dana",)) as one:
+            result = await one["dana"].get_prompt("explain_request", {"instance_id": "REQ-0001"})
+        embedded = result.messages[-1].content
+        assert isinstance(embedded, types.EmbeddedResource)
+        assert isinstance(embedded.resource, types.TextResourceContents)
+        return json.loads(embedded.resource.text)
+
+    assert anyio.run(explained) == timeline
+
+
+def repeat_row(office: Office, condition: str) -> None:
+    """Now 100 calls were like the one for which this holds."""
     execute(
-        filled.path,
+        office.path,
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 99) "
         "INSERT INTO audit_log (at, actor_id, tool, target_type, target_id, outcome, detail) "
         "SELECT at, actor_id, tool, target_type, target_id, outcome, detail FROM audit_log, n "
-        "WHERE tool = 'remind_approvers'",
+        f"WHERE {condition}",
     )
+
+
+def test_a_long_timeline_has_its_newest_events_and_says_so(filled: Office) -> None:
+    filled.ok("dana", "remind_approvers", instance_id="REQ-0001")
+    assert as_user(filled, "dana", TIMELINE)["note"] is None
+    repeat_row(filled, "tool = 'remind_approvers'")
     timeline = as_user(filled, "dana", TIMELINE)
     assert [event["action"] for event in timeline["events"]] == ["reminded"] * 100
     assert "newest 100" in timeline["note"] and "get_audit_log" in timeline["note"]

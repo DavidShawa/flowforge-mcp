@@ -73,7 +73,8 @@ def successes_on_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[AuditEntry
 def newest_successes(
     tx: Tx, instance_id: InstanceId, tools: Collection[str], limit: int
 ) -> list[AuditEntry]:
-    """The newest calls of these tools on one request, oldest first."""
+    """The newest calls of these tools on one request, oldest first. A repeated start did nothing,
+    so it is left out here, before the limit counts."""
     rows = tx.execute(
         select(*_audit_columns)
         .where(
@@ -81,6 +82,7 @@ def newest_successes(
             audit_log.c.target_id == instance_id,
             audit_log.c.outcome == "ok",
             audit_log.c.tool.in_(tools),
+            audit_log.c.detail["is_replay"].as_boolean().is_not(True),
         )
         .order_by(audit_log.c.id.desc())
         .limit(limit)
