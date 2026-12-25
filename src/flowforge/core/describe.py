@@ -44,7 +44,32 @@ NODE_KINDS: Mapping[str, str] = {
 def describe(definition: ProcessDefinition) -> list[str]:
     """All that a reader has to compare to see what changed between two versions."""
     name = f"process {literal(definition.name)}"
-    return [name, *form_lines(definition), *outline(definition)]
+    return [
+        name,
+        *form_lines(definition),
+        *outline(definition),
+        resubmission_rule(definition),
+    ]
+
+
+def resubmission_rule(definition: ProcessDefinition) -> str:
+    """Whether the approvals start again when a rejected request comes back."""
+    if definition.resubmission == "continue":
+        return (
+            "A resubmitted request continues where it was rejected, whatever was changed on its "
+            "form. Approvals already given stay valid, and the path already taken is not chosen "
+            "again."
+        )
+    if not definition.routing_fields:
+        return (
+            "A resubmitted request continues where it was rejected, because no condition reads "
+            "its form. Approvals already given stay valid."
+        )
+    return (
+        f"If a resubmission changes {' or '.join(map(literal, definition.routing_fields))}, the "
+        "request starts again from the beginning, and every approval is asked again. Otherwise it "
+        "continues where it was rejected, and approvals already given stay valid."
+    )
 
 
 def form_lines(definition: ProcessDefinition) -> list[str]:

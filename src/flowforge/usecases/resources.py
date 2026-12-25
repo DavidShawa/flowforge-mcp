@@ -11,6 +11,7 @@ from flowforge.audit_detail import AuditDetail, Change, read_detail
 from flowforge.core.directory import Principal
 from flowforge.core.state import (
     InstanceCompleted,
+    InstanceRerouted,
     InstanceReturned,
     InstanceStatus,
     Notified,
@@ -82,6 +83,7 @@ class TimelineEvent(BaseModel):
     to: list[str]  # who received the task, or who was reminded
     comment: str | None
     form_changes: dict[str, Change] | None  # only for a resubmission
+    approvals_started_again: bool  # because of what the resubmission changed
     then_asked: list[StepPeople]  # who got a task to approve because of this event
     then_notified: list[StepPeople]
     status: InstanceStatus  # of the request after this event
@@ -174,6 +176,7 @@ def _event(entry: AuditEntry, record: InstanceRecord) -> TimelineEvent:
         to=to,
         comment=detail.comment,
         form_changes=detail.changes,
+        approvals_started_again=any(isinstance(e, InstanceRerouted) for e in detail.events),
         then_asked=people(asked),
         then_notified=people(notified),
         status=status,

@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from flowforge.core.definition import Completion, Scalar, UserTask
+from flowforge.core.describe import literal, resubmission_rule
 from flowforge.core.directory import Directory
 from flowforge.core.engine import handovers_of, rejected_task, standing_tasks
 from flowforge.core.state import Handover, InstanceState, InstanceStatus, TaskStatus
@@ -69,6 +70,7 @@ class ReturnView(BaseModel):
     node_name: str
     rejected_by: str
     comment: str
+    on_resubmission: str  # whether the approvals start again
     next_step: str
 
 
@@ -92,6 +94,8 @@ class InstanceView(BaseModel):
     applicant_name: str
     status: InstanceStatus
     round: int  # starts at 1 and goes up with every resubmission
+    approvals_count_from_round: int  # those of earlier rounds do not count any more
+    last_resubmission: str | None  # whether it started the approvals again, and why
     returned: ReturnView | None  # why it went back to the applicant, while it is returned
     form: dict[str, Scalar]
     current_nodes: list[OpenStep]  # where an approver has to act
@@ -122,6 +126,8 @@ def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Insta
         applicant_name=directory.users[state.applicant].name,
         status=state.status,
         round=state.round,
+        approvals_count_from_round=state.path_from_round,
+        last_resubmission=_last_resubmission(record) if state.round > 1 else None,
         returned=_return_view(record, directory) if state.status == "returned" else None,
         form=dict(state.form),
         current_nodes=open_steps(record),
@@ -212,6 +218,32 @@ def open_steps(record: InstanceRecord) -> list[OpenStep]:
     return steps
 
 
+def _last_resubmission(record: InstanceRecord) -> str:
+    state, definition = record.state, record.version.definition
+    if state.path_from_round == state.round:
+        deciding = " or ".join(map(literal, definition.routing_fields))
+        asked = (
+            "Everyone on the new path is asked, also those who had approved before."
+            if any(task.round == state.round for task in state.tasks)
+            else "The new path has no approval, so nobody is asked."
+        )
+        return (
+            f"The approvals started again in round {state.round}, because the resubmission changed "
+            f"a value that decides the path: {deciding}. No approval from an earlier round counts "
+            f"any more. {asked}"
+        )
+    why = (
+        ", because no value that decides the path was changed"
+        if definition.resubmission == "reroute"
+        else ""
+    )
+    since = f"since round {state.path_from_round}" if state.path_from_round > 1 else "already"
+    return (
+        f"The approvals did not start again. The request continued where it was rejected{why}. "
+        f"Approvals given {since} stay valid, and the path already taken was not chosen again."
+    )
+
+
 def _return_view(record: InstanceRecord, directory: Directory) -> ReturnView:
     state = record.state
     task = rejected_task(state)
@@ -222,8 +254,10 @@ def _return_view(record: InstanceRecord, directory: Directory) -> ReturnView:
         node_name=record.defn.nodes[task.node_id].name,
         rejected_by=task.acted_by,
         comment=task.comment,
+        on_resubmission=resubmission_rule(record.version.definition),
         next_step=f"Only the applicant, {directory.users[state.applicant].name}, can continue this "
-        "request. The comment says what is wrong with it. Once the applicant has decided what to "
+        "request. The comment says what is wrong with it, and on_resubmission says whether the "
+        "approvals start again. Tell the applicant both. Once the applicant has decided what to "
         f"change, call resubmit_request with instance_id {state.id} and the whole form, including "
         "the values that stay the same.",
     )

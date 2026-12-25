@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from flowforge.audit_detail import AuditDetail
 from flowforge.core.definition import ProcessDefinition, VersionStatus, parse_definition
-from flowforge.core.describe import describe, form_lines, outline
+from flowforge.core.describe import describe, form_lines, outline, resubmission_rule
 from flowforge.core.directory import Directory, Principal, Role
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.validation import Issue, validate
@@ -48,8 +48,11 @@ DEFINITION_RULES = (
     "userTask. An approver can transfer their task to any other user except the applicant, so the "
     "person who decides does not always fit the assignee rule. Do not add steps or branches for a "
     "rejection. Every approver can reject, which sends the request back to its applicant to "
-    "correct and resubmit. Set min on a number field when smaller values make no sense. An amount "
-    "of money that has to be above zero takes a min of 0.01."
+    "correct and resubmit. Set resubmission to 'reroute' unless the user wants something else. "
+    "Without it, an applicant can change a value that a condition reads after someone has approved "
+    "the old one, and the steps for the new value are left out. Set min "
+    "on a number field when smaller values make no sense. An amount of money that has to be above "
+    "zero takes a min of 0.01."
 )
 
 
@@ -69,6 +72,7 @@ class VersionView(BaseModel):
     version_no: int
     status: VersionStatus
     outline: list[str]  # one readable line per flow, conditions included
+    on_resubmission: str  # whether the approvals start again
     definition: ProcessDefinition
 
 
@@ -86,6 +90,7 @@ class PublishView(BaseModel):
     replaces_version: int | None
     form: list[str]  # one readable line per field
     outline: list[str]
+    on_resubmission: str  # whether the approvals start again
     removed: list[str]  # lines of the replaced version that this one no longer has
     added: list[str]
     definition_sha256: str  # ties a confirmation to the exact definition
@@ -138,6 +143,7 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
         replaces_version=process.current.version_no if process.current else None,
         form=form_lines(published.definition),
         outline=outline(published.definition),
+        on_resubmission=resubmission_rule(published.definition),
         removed=list((before - after).elements()),
         added=list((after - before).elements()),
         definition_sha256=_sha256(published.definition),
@@ -212,5 +218,6 @@ def version_view(version: VersionRecord) -> VersionView:
         version_no=version.version_no,
         status=version.status,
         outline=outline(version.definition),
+        on_resubmission=resubmission_rule(version.definition),
         definition=version.definition,
     )
