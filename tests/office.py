@@ -1,16 +1,22 @@
 """People who use the tools as an agent does: through the server, with every call audited."""
 
+import socket
 import sqlite3
-from contextlib import closing
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import anyio
+import uvicorn
 from definitions import PURCHASE
 from mcp import Client, types
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
+from mcp.shared._httpx_utils import create_mcp_http_client
 
 from flowforge.__main__ import find_principal
 from flowforge.calls import App
@@ -33,6 +39,28 @@ def execute(path: Path, *statements: str) -> None:
 
 async def agree(_context: Any, _params: types.ElicitRequestParams) -> types.ElicitResult:
     return types.ElicitResult(action="accept", content={})
+
+
+@contextmanager
+def over_http(server: MCPServer[App]) -> Iterator[str]:
+    """Serves it from a thread of this process, so a test can add to it and set its clock."""
+    config = uvicorn.Config(server.streamable_http_app(), log_level="error")
+    site = uvicorn.Server(config)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        thread = Thread(target=site.run, kwargs={"sockets": [listener]})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        finally:
+            site.should_exit = True
+            thread.join()
+
+
+@asynccontextmanager
+async def signed_in(url: str, token: str, **options: Any) -> AsyncIterator[Client]:
+    async with create_mcp_http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+        async with Client(streamable_http_client(url, http_client=http), **options) as client:
+            yield client
 
 
 class Office:

@@ -382,10 +382,10 @@ class Principal:
 	roles: frozenset[Role]
 	department_id: DepartmentId
 
-def resolve_principal(ctx: Context) -> Principal
+def resolve_principal(app: App) -> Principal
 ```
 
-只有这一个函数知道身份从哪来。
+只有这一个函数知道身份从哪来。它不要 `Context`，因为 SDK 不给静态资源和补全的处理函数传 `Context`。HTTP 下没有带有效 token 的请求时，它抛异常，不会退回到某个默认用户（实测）。
 
 - **stdio**：进程启动时读 `FLOWFORGE_USER` 并查库。用户不存在时进程拒绝启动。
 - **HTTP**：每个请求都带 Bearer token，token 对应哪个用户，这次调用就算谁的。角色在每次调用时从 `users` 表现查。

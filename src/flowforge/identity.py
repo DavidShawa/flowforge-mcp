@@ -20,7 +20,7 @@ def current_principal(store: Store) -> Principal:
     """The user whose token came with the request that is being served, with the roles of now."""
     token = get_access_token()
     if token is None or token.subject is None:
-        raise RuntimeError("a call reached a tool without a verified token")
+        raise RuntimeError("a request is being served without a verified token")
     with store.read() as tx:
         return load_directory(tx).principal(UserId(token.subject))
 

@@ -58,9 +58,12 @@ class App:
 Ctx = Context[App, Any]
 
 
-def resolve_principal(ctx: Ctx) -> Principal:
-    """The only function that knows where the identity of a caller comes from."""
-    app = ctx.request_context.lifespan_context
+def resolve_principal(app: App) -> Principal:
+    """The only function that knows where the identity of a caller comes from.
+
+    It needs no Context, because the SDK gives none to a static resource or a completion. Over HTTP
+    it raises when no request with a verified token is being served.
+    """
     return app.caller if isinstance(app.caller, Principal) else current_principal(app.store)
 
 
@@ -80,7 +83,7 @@ def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: An
     A look-up holds the write lock only for its audit row. Without that row there is no answer.
     """
     app = ctx.request_context.lifespan_context
-    principal = resolve_principal(ctx)
+    principal = resolve_principal(app)
     tool = _tool_name(ctx)
 
     def audit(answer: Done[T] | Exception) -> AuditEntry:
@@ -197,7 +200,7 @@ def preview(
 ) -> Checked:
     app = ctx.request_context.lifespan_context
     try:
-        principal, tool = resolve_principal(ctx), _tool_name(ctx)
+        principal, tool = resolve_principal(app), _tool_name(ctx)
         require_role(tool, principal)
         with app.store.preview() as tx:
             return confirm.check(tx, principal, tool, usecase, arguments, token, app.now())
