@@ -3,7 +3,7 @@
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from operator import itemgetter
@@ -292,6 +292,12 @@ def instance_of_task(tx: Tx, task_id: TaskId) -> InstanceId:
     if instance_id is None:
         raise no_task(task_id)
     return instance_id
+
+
+def candidates_of(tx: Tx, ids: Collection[TaskId]) -> set[UserId]:
+    """Everyone who is or was last asked to act on one of these tasks."""
+    asked = select(task_candidates.c.user_id).where(task_candidates.c.task_id.in_(ids))
+    return set(tx.scalars(asked))
 
 
 def no_instance(instance_id: str) -> DomainError:

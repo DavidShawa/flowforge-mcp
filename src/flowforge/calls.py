@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
@@ -69,6 +70,20 @@ def resolve_principal(app: App) -> Principal:
     it raises when no request with a verified token is being served.
     """
     return app.caller if isinstance(app.caller, Principal) else current_principal(app.store)
+
+
+async def is_still_signed_in(app: App) -> bool:
+    """For an answer that goes on for hours. The SDK checks a token only when its request comes."""
+    if isinstance(app.caller, Principal):
+        return True
+    token = get_access_token()
+    if token is None:
+        return False
+    if isinstance(app.caller, SignIn):
+        found = await app.caller.load_access_token(token.token)
+    else:
+        found = await app.caller.verify_token(token.token)
+    return found is not None and found.expires_at is None
 
 
 # --- One call: policy, transaction, audit row, envelope ---

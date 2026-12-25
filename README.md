@@ -25,6 +25,7 @@ flowchart LR
         tools["tools.py<br/>the 19 tools, all that an agent reads about them"]
         resources["resources.py<br/>what can be read by URI, completion"]
         prompts["prompts.py<br/>texts that a user can start an agent with"]
+        subscriptions["subscriptions.py<br/>notices when a resource changes"]
         calls["calls.py<br/>role, transaction, audit row, envelope"]
         signin["signin/<br/>OAuth server, sign-in page, passwords"]
         identity["identity.py<br/>who a request acts for"]
@@ -49,7 +50,9 @@ flowchart LR
     server --> tools
     server --> prompts
     tools --> calls
+    server --> subscriptions
     prompts --> resources
+    subscriptions --> resources
     resources --> calls
     calls --> confirm
     calls --> signin
@@ -261,6 +264,17 @@ A client can also read these by URI, as JSON. Each has the `data` of an answer, 
 - Every read leaves an audit row, also a refused one. It has the name of the tool that tells the same or the most similar thing, and the URI in `detail.resource`.
 - The server completes `process_key`, `version_no` and `instance_id`, with at most 100 values that the user can see. Completion leaves no audit row.
 - Clients may keep the two lists of resources for an hour. They may not keep what they read.
+
+### Following changes
+
+A client that speaks protocol 2026-07-28 can follow these URIs with `subscriptions/listen`. It gets a notice with the URI, and reads the resource again to see what is new. The notice comes within a second, also when another server on the same file made the change.
+
+- A change to a request is told for the request and its timeline, and for the inbox of everyone who gets a task, loses one or is reminded of one.
+- A change to a version of a process is told for that version. Publishing one is also told for `flowforge://processes`. A new draft is not told there.
+- The acknowledgement lists the URIs that the client now follows. One that the user may not read is missing from it, in the same way as one that does not exist.
+- The right to read is checked again before each notice. Over HTTP, the subscription ends with an error at the next notice when its token has expired or its sign-in has ended. The client then subscribes again with a new token.
+- Notices are not kept. After a break, a client reads what it follows again.
+- Clients of an older protocol cannot subscribe. The server does not offer it to them, and answers `resources/subscribe` with "Method not found". They can read everything as before.
 
 ## Prompts
 

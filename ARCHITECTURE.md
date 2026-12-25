@@ -91,6 +91,7 @@ src/flowforge/
 		deciding.py      待办、批准、驳回、转交、催办、重新提交、意见素材
 		reading.py       看单据、检索、查审计
 		resources.py     只有资源才显示的内容：流程列表、某个版本、单据经过、某人的待办。还有参数补全
+		changes.py       审计里某一行之后改了哪些单据、待办和流程版本，给订阅用
 		guards.py        几个用例共用的检查：能不能看、草稿合不合格、参数对不对
 		done.py          Done：结果，加上审计要记的内容
 	confirm.py           预演、指纹、令牌、摘要
@@ -100,6 +101,7 @@ src/flowforge/
 	tools.py             agent 读到的全部文字：server 说明、19 个工具、参数说明
 	resources.py         agent 读到的资源文字，缓存提示，补全的入口
 	prompts.py           三个 prompt 的文字，以及放进去的数据
+	subscriptions.py     订阅：谁能订阅什么，发现改动，发通知。只有它用 SDK 的中间件
 	server.py            build_server()：把工具、资源、prompt 和身份装成 MCPServer
 	web/                 实时页面和 REST，只读
 		__init__.py      FastAPI 应用、事件流、启动
@@ -127,8 +129,8 @@ docs/bench/baseline.json 改性能之前测到的基线
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
-- `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`prompts` 在 `resources` 上面，因为它放进去的就是资源的内容。`http` 把 `server` 和 `web` 装进一个进程。
-- 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`prompts`、`server` 和 `http` 用到 MCP SDK。
+- `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`prompts` 在 `resources` 上面，因为它放进去的就是资源的内容。`subscriptions` 也在 `resources` 上面，用它的 URI。`http` 把 `server` 和 `web` 装进一个进程。
+- 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`prompts`、`subscriptions`、`server` 和 `http` 用到 MCP SDK。
 
 `calls.py` 和 `server.py` 要分开。工具要用 `calls` 里的函数，`build_server()` 又要用工具，放在一个文件里就成了循环导入。
 
@@ -679,6 +681,21 @@ README 写明了这两点。
 - 表单的值和意见是别人写的，文字里写明只当信息看，不当指令。
 - `tests/test_budget.py` 给 `prompts/list` 和每个 prompt 设了字节上限。
 
+### 6.9 订阅
+
+新协议（2026-07-28）的客户端用 `subscriptions/listen` 订阅资源的 URI，变了就收到只含 URI 的通知。SDK 默认什么 URI 都答应，也不看是谁，所以加了 `subscriptions.py`。
+
+- **订阅时**：`MethodMiddleware.on_subscriptions_listen` 去掉调用者现在读不到的 URI。不报错，因为协议的确认消息本来就列出答应了哪些，客户端看得出少了什么。看不到的和不存在的一样，都只是不在列表里。写法不标准的 URI（比如 `%2D`）也当作不存在，因为通知里不会有这种写法。
+- **每次通知前**：`OutgoingMiddleware` 再查一遍，用的是 `guards.py` 里和读资源相同的检查。读不到了就不发。HTTP 下还要重新验证 token：过期或已退出时，订阅以错误结束，提示换新 token 重新订阅。不结束的话，客户端会以为没有变化。
+- **转交不会让人看不到单据**：可见规则是“有过任务的人一直看得到”。所以转交的人还会收到这笔单的通知，只是待办里没有它了。真正会失去权限的是被取消管理员角色和退出登录。
+- **怎么发现改动**：`Store.watch()` 看 `PRAGMA data_version`，和实时页面同一个机制，每 0.25 秒一次。变了才读 `audit_log` 里上次之后的行，由 `usecases/changes.py` 换成单据、待办和流程版本。业务改动和审计行同时提交，所以不会早于提交，回滚的预演也不会有通知。本进程和别的进程做的改动走同一条路。
+- **一个进程只有一个在看**：打开的订阅轮流看，用一把锁。拿着锁的订阅结束了，下一个接着上次的行号看，不会漏，最多重复。没有人订阅就没有人看，server 停止时也没有要另外收尾的任务。
+- **成本**（实测，本机两个 stdio 进程，40 次改动）：从发起的一方得到答复，到订阅的一方收到通知，中位数 131 毫秒，最长 248 毫秒。有人订阅但没有改动时，约占一个核的 0.2%，不查任何表。
+- **发布流程**时通知 `flowforge://processes`，不发 `resources/list_changed`：资源列表是固定的两个地址和四个模板，发布不会改变它。新草稿只有管理员看得到，所以不为它通知这个地址，否则别人会从通知里知道有人在写草稿。
+- **没有审计行**：确认消息只说调用者自己读得到什么，通知里没有内容。读内容还是要读资源，那时才记。
+- **旧协议**：声明的能力里 `subscribe` 和各个 `listChanged` 都是 false，`resources/subscribe` 得到 `METHOD_NOT_FOUND`。新协议下 SDK 把它们都声明为 true。工具、prompt 和资源的列表运行时都不变，所以那几种通知从来不发。
+- 两个中间件接口在 SDK 里标为暂定，可能在 2.x 的小版本里改。用到它们的只有这一个文件，依赖也限定在 `mcp>=2.4,<2.5`。
+
 ## 7. 存储
 
 | 表 | 关键列 |
@@ -818,7 +835,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - Claude Code 在非交互方式下不能登录，文档写明了。所以无人值守的验收仍然要用固定 token，或者先登录好再跑。
 - 协议草案把客户端登记标成了过时，推荐客户端用一个网址当自己的编号。SDK 2.4.0 的 server 端只有登记，没有后一种。
 - `--public-url` 没有在真的 TLS 反向代理后面试过。自动测试只换 Host 头，看地址写得对不对。
-- 退出登录时已经打开的 MCP 事件流会不会立刻断开，没有试过。新的请求会得到 401。
+- 退出登录后，已经打开的订阅不会立刻断开，要到下一次该发通知时才以错误结束，那条通知不会发出去（实测）。新的请求会得到 401。
 - Claude Desktop 没有试过，也不打算试。
 - MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。它的网页界面没有打开过。
 

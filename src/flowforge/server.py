@@ -16,6 +16,7 @@ from flowforge.identity import FixedTokens
 from flowforge.prompts import add_prompts
 from flowforge.resources import CACHE_HINTS, add_completion, add_resources
 from flowforge.signin import SignIn
+from flowforge.subscriptions import Subscriptions
 from flowforge.tools import INSTRUCTIONS, TOOLS
 
 # For fixed tokens alone. The SDK checks bearer tokens only with OAuth settings, and those need an
@@ -54,6 +55,7 @@ def build_server(app: App) -> MCPServer[App]:
 
     sign_in = app.caller if isinstance(app.caller, SignIn) else None
     tokens = app.caller if isinstance(app.caller, FixedTokens) else None
+    subscriptions = Subscriptions(app)
     server = Server(
         "flowforge",
         version=version("flowforge-mcp"),
@@ -63,6 +65,8 @@ def build_server(app: App) -> MCPServer[App]:
         token_verifier=tokens,
         auth=oauth(sign_in) if sign_in else NO_OAUTH if tokens else None,
         cache_hints=CACHE_HINTS,
+        subscriptions=subscriptions.bus,
+        middleware=subscriptions.middleware,
     )
     for tool, annotations in TOOLS.items():
         server.add_tool(tool, description=cleandoc(tool.__doc__ or ""), annotations=annotations)

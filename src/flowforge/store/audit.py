@@ -116,3 +116,23 @@ def newest_audit(tx: Tx, limit: int) -> list[tuple[int, AuditEntry]]:
         select(audit_log.c.id, *_audit_columns).order_by(audit_log.c.id.desc()).limit(limit)
     )
     return [(row.id, AuditEntry(*row[1:])) for row in rows]
+
+
+def newest_audit_id(tx: Tx) -> int:
+    return tx.scalar(select(func.max(audit_log.c.id))) or 0
+
+
+def successes_after(
+    tx: Tx, last_id: int, tools: Collection[str]
+) -> tuple[int, Sequence[AuditEntry]]:
+    """The calls of these tools since the row with this id, oldest first, and the newest id now."""
+    newest = newest_audit_id(tx)
+    if newest < last_id:  # after a reset the ids start again
+        last_id = 0
+    found = list_audit(
+        tx,
+        audit_log.c.id > last_id,
+        unindexed(audit_log.c.outcome) == "ok",
+        audit_log.c.tool.in_(tools),
+    )
+    return newest, found

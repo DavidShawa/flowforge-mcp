@@ -15,6 +15,7 @@ from flowforge.__main__ import find_principal
 from flowforge.core.directory import UserId
 from flowforge.store import Store, visibility
 from flowforge.store.schema import metadata
+from flowforge.usecases.changes import changes_after
 from flowforge.web.board import read_requests
 
 GROWING = (
@@ -96,6 +97,11 @@ def resource(usecase: Callable[..., object], user: str, *arguments: Any) -> Call
     return call
 
 
+def changes(office: Office) -> object:
+    with office.store.read() as tx:
+        return changes_after(tx, 1)
+
+
 FORM = {"item": "Oscilloscope", "amount": 8000}
 CALLS: dict[str, Callable[[Office], object]] = {
     "pending": look("fiona", "list_pending_approvals"),
@@ -120,6 +126,7 @@ CALLS: dict[str, Callable[[Office], object]] = {
     "timeline": resource(usecases.get_timeline, "dana", "REQ-0001"),
     "inbox": resource(usecases.get_inbox, "fiona", "fiona"),
     "completion": resource(usecases.complete, "fiona", "instance_id", "REQ-", {}),
+    "changes to tell about": changes,
     "log of a person": log("alice", actor="dana"),
     "log of refused calls": log("alice", outcome="denied"),
     "start": look(
