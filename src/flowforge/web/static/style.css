@@ -1130,6 +1130,7 @@ summary .took,
 }
 .opened .form {
   margin: 0;
+  max-height: none;
 }
 .stages {
   display: grid;
