@@ -514,7 +514,7 @@ def _walk(graph: ValidatedDefinition, prefix: tuple[SequenceFlow, ...]) -> Run:
         visits[node_id] += 1
         return visits[node_id] <= MAX_VISITS_PER_NODE
 
-    def decide(gateway: ExclusiveGateway) -> SequenceFlow:
+    def decide(gateway: ExclusiveGateway, _: Token) -> SequenceFlow:
         chosen = choices.setdefault(gateway.id, graph.outgoing[gateway.id][0])
         if has_room(gateway.id):
             return chosen

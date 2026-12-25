@@ -881,7 +881,7 @@ def test_gateways_that_test_the_same_field_are_treated_as_independent() -> None:
     graph = ValidatedDefinition(parse_definition(raw))
     for is_costly in (True, False):
 
-        def decide(gateway: ExclusiveGateway, costly: bool = is_costly) -> SequenceFlow:
+        def decide(gateway: ExclusiveGateway, _: Token, costly: bool = is_costly) -> SequenceFlow:
             return next(
                 f for f in graph.outgoing[gateway.id] if (f.condition is not None) == costly
             )
