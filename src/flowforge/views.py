@@ -11,6 +11,7 @@ from flowforge.core.definition import Completion, Scalar, UserTask
 from flowforge.core.describe import literal, resubmission_rule
 from flowforge.core.directory import Directory
 from flowforge.core.engine import handovers_of, rejected_task, standing_tasks
+from flowforge.core.form import listed
 from flowforge.core.state import Handover, InstanceState, InstanceStatus, TaskStatus
 from flowforge.store import (
     AuditEntry,
@@ -128,7 +129,7 @@ def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Insta
         status=state.status,
         round=state.round,
         approvals_count_from_round=state.path_from_round,
-        last_resubmission=_last_resubmission(record) if state.round > 1 else None,
+        last_resubmission=last_resubmission(record),
         returned=_return_view(record, directory) if state.status == "returned" else None,
         form=dict(state.form),
         current_nodes=open_steps(record),
@@ -220,10 +221,21 @@ def open_steps(record: InstanceRecord) -> list[OpenStep]:
     return steps
 
 
-def _last_resubmission(record: InstanceRecord) -> str:
+def last_resubmission(record: InstanceRecord) -> str | None:
+    """Whether it started the approvals again, and why. None before the first one."""
     state, definition = record.state, record.version.definition
-    if state.path_from_round == state.round:
-        deciding = " or ".join(map(literal, definition.routing_fields))
+    if state.round == 1:
+        return None
+    if state.started_again:
+        # Only the audit log knows which of them have changed.
+        deciding = listed(map(literal, definition.routing_fields))
+        changed, look_up = f"a value that decides the path: {deciding}", ""
+        if len(definition.routing_fields) > 1:
+            changed = f"at least one of the values that decide the path: {deciding}"
+            look_up = (
+                " get_audit_log with this instance_id and tool resubmit_request shows what was "
+                "changed."
+            )
         asked = (
             "Everyone on the new path is asked, also those who had approved before."
             if any(task.round == state.round for task in state.tasks)
@@ -231,8 +243,7 @@ def _last_resubmission(record: InstanceRecord) -> str:
         )
         return (
             f"The approvals started again in round {state.round}, because the resubmission changed "
-            f"a value that decides the path: {deciding}. No approval from an earlier round counts "
-            f"any more. {asked}"
+            f"{changed}.{look_up} No approval from an earlier round counts any more. {asked}"
         )
     why = (
         ", because no value that decides the path was changed"

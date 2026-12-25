@@ -68,6 +68,11 @@ class InstanceState:
     # count any more.
     path_from_round: int = 1
 
+    @property
+    def started_again(self) -> bool:
+        """Whether the last resubmission did that."""
+        return 1 < self.round == self.path_from_round
+
 
 @dataclass(frozen=True)
 class Approve:

@@ -443,6 +443,36 @@ def test_the_description_of_a_rejection_is_true_for_both_settings() -> None:
     assert "which may not have these steps, and no earlier approval counts" in said
 
 
+def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_path(
+    empty_office: Office,
+) -> None:
+    """The request does not know which of several fields has changed. The audit log does."""
+    office = empty_office
+    raw = purchase() | REROUTE
+    names = [f"limit_{number}" for number in range(30)]
+    raw["form_fields"] += [{"name": name, "type": "number"} for name in names]
+    flows = [flow for flow in raw["flows"] if flow["id"] != "to_finance"]
+    [to_finance] = [flow for flow in raw["flows"] if flow["id"] == "to_finance"]
+    others = [
+        to_finance | {"id": f"by_{name}", "condition": {"field": name, "op": "gt", "value": 5000}}
+        for name in names
+    ]
+    office.publish(raw | {"flows": [*flows, to_finance, *others]})
+    limits = dict.fromkeys(names, 1)
+    form = {"item": "Oscilloscope", "amount": 20_000} | limits
+    office.ok("dana", "start_process_instance", process_key=PURCHASE, form=form)
+    office.reject("maya", "Too expensive")
+
+    said = office.resubmit(500, **limits)["last_resubmission"]
+    assert "changed at least one of the values that decide the path: " in said
+    assert '"amount", "limit_0"' in said and "more. get_audit_log" in said
+    assert "limit_29" not in said and len(said) < 700
+    [row] = office.ok(
+        "maya", "get_audit_log", instance_id="REQ-0001", tool="resubmit_request"
+    )["rows"]  # fmt: skip
+    assert list(row["detail"]["changes"]) == ["amount"]
+
+
 def test_a_notification_that_is_passed_again_is_sent_and_shown_again(
     empty_office: Office,
 ) -> None:
