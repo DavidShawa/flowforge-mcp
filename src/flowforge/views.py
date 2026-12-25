@@ -98,7 +98,7 @@ class InstanceView(BaseModel):
     applicant_name: str
     status: InstanceStatus
     round: int  # starts at 1 and goes up with every resubmission
-    approvals_count_from_round: int  # those of earlier rounds do not count any more
+    approvals_count_from_round: int  # those of this round and later count, earlier ones do not
     last_resubmission: str | None  # whether it started the approvals again, and why
     returned: ReturnView | None  # why it went back to the applicant, while it is returned
     form: dict[str, Scalar]

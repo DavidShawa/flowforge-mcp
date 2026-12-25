@@ -76,8 +76,8 @@ Start with the answer: who has to act now, and since when. It depends on status:
 - returned: the applicant has to act. returned has who rejected it and why.
 - completed: nobody has to act any more.
 
-Then tell in a few sentences how it got there. Approvals from rounds before
-approvals_count_from_round do not count any more. The data does not say why someone has not acted
+Then tell in a few sentences how it got there. approvals_count_from_round is a round: approvals of
+this round and later count, earlier ones do not. The data does not say why someone has not acted
 yet, so do not guess a reason.
 
 End with what the user can do, and do it only if they ask for it. The applicant can call

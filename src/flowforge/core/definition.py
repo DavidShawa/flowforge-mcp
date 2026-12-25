@@ -226,9 +226,10 @@ class ProcessDefinition(Model):
         exclude_if=lambda setting: setting == "continue",
         description="What happens when a rejected request comes back with another value in a field "
         "that a condition reads. 'reroute' is recommended: the request starts again from the start "
-        "event, and every approval is asked again. 'continue': it goes on where it was rejected, "
-        "and gateways already passed are not decided again, so a step that the new value needs can "
-        "be left out. Other changes to the form never start it again.",
+        "event on the path that its new values choose, and every approval on that path is asked "
+        "again. 'continue': it goes on where it was rejected, and gateways already passed are not "
+        "decided again, so a step that the new value needs can be left out. Other changes to the "
+        "form never start it again.",
     )
     form_fields: list[FormField] = Field(max_length=MAX_FORM_FIELDS)
     nodes: list[Node] = Field(max_length=MAX_NODES)

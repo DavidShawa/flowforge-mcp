@@ -182,7 +182,7 @@ class Activity(BaseModel):
     task_id: str | None
     comment: str | None
     changes: dict[str, Change] | None  # to the form, by field. Only for a resubmission
-    started_again: bool  # a resubmission that asks for every approval again
+    started_again: bool  # a resubmission that asks for every approval on a new path
     route: list[str]  # ids of the flows that this call moved the request through
     to: list[str]  # who received the task, or who was reminded
     is_replay: bool  # a repeated start, which created nothing

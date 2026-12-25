@@ -67,8 +67,10 @@ def resubmission_rule(definition: ProcessDefinition) -> str:
         )
     return (
         f"If a resubmission changes {' or '.join(map(literal, definition.routing_fields))}, the "
-        "request starts again from the beginning, and every approval is asked again. Otherwise it "
-        "continues where it was rejected, and approvals already given stay valid."
+        "request starts again from the beginning on the path that its new values choose, which may "
+        "not have the same steps. Every approval on the new path is asked again, and no earlier "
+        "one counts. Otherwise it continues where it was rejected, and approvals already given "
+        "stay valid."
     )
 
 

@@ -144,7 +144,7 @@ class CommentContextView(BaseModel):
     applicant_id: str
     applicant_name: str
     round: int
-    approvals_count_from_round: int  # as in InstanceView
+    approvals_count_from_round: int  # as in InstanceView: of this round and later
     last_resubmission: str | None
     form: dict[str, Scalar]
     form_fields_left_empty: list[str]

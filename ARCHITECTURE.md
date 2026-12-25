@@ -536,7 +536,7 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | 字段 | 内容 |
 | --- | --- |
 | `round` | 第几轮。从 1 开始，每次重新提交加一 |
-| `approvals_count_from_round` | 从第几轮起的批准算数。从头重走过才大于 1 |
+| `approvals_count_from_round` | 从第几轮起的批准算数：这一轮和之后的算，更早的不算。从头重走过才大于 1 |
 | `last_resubmission` | 最近一次重新提交有没有让审批从头开始，为什么。第一轮是空的 |
 | `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，说明改哪些字段会让审批从头开始的 `on_resubmission`，以及告诉 agent 下一步怎么做的 `next_step` |
 | `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |

@@ -26,7 +26,8 @@ from test_replay import results
 from test_web import board
 
 from flowforge.__main__ import find_principal
-from flowforge.core.definition import ValidatedDefinition
+from flowforge.core.definition import ProcessDefinition, ValidatedDefinition, parse_definition
+from flowforge.core.describe import resubmission_rule
 from flowforge.core.directory import UserId
 from flowforge.core.engine import apply, handovers_of, rest_of_path, standing_tasks, start
 from flowforge.core.errors import DomainError, ErrorCode
@@ -46,7 +47,8 @@ from flowforge.core.state import (
 )
 from flowforge.core.validation import validate
 from flowforge.examples import load_example
-from flowforge.tools import reject_request
+from flowforge.prompts import EXPLAIN
+from flowforge.tools import get_comment_context, get_instance, reject_request
 from flowforge.usecases.authoring import _sha256
 from flowforge.usecases.resources import get_timeline
 
@@ -441,6 +443,20 @@ def test_the_description_of_a_rejection_is_true_for_both_settings() -> None:
     said = " ".join((reject_request.__doc__ or "").split())
     assert "asked again and approvals already given stay valid, or the request starts again" in said
     assert "which may not have these steps, and no earlier approval counts" in said
+
+
+def test_every_text_about_a_restart_says_that_only_the_new_path_is_asked() -> None:
+    """Otherwise a model tells an applicant that a step that the new path drops is asked again."""
+    schema = ProcessDefinition.model_json_schema()["properties"]["resubmission"]["description"]
+    assert "every approval on that path is asked again" in schema
+    rule = resubmission_rule(parse_definition(purchase() | REROUTE))
+    assert "Every approval on the new path is asked again" in rule and "may not have" in rule
+
+
+def test_every_text_about_the_round_from_which_approvals_count_says_which_way() -> None:
+    for text in (get_instance.__doc__, get_comment_context.__doc__, EXPLAIN):
+        said = " ".join((text or "").split())
+        assert "approvals of this round and later count, earlier ones do not" in said
 
 
 def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_path(
