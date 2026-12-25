@@ -109,7 +109,8 @@ src/flowforge/
 		api.py           REST 接口
 		board.py         一次事务读出页面要的全部内容
 		layout.py        流程图布局，纯函数
-		static/          页面本身，没有构建步骤。app.js 是整页，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
+		pipeline.py      最近的调用各自走完了哪些阶段
+		static/          页面本身，没有构建步骤。app.js 是流程和单据，calls.js 是调用列表，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | reset
 tests/
@@ -789,8 +790,12 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **驳回和会签**：驳回不移动令牌，所以单据的标签停在原来的节点，换成申请人部门的颜色。服务端给出每个任务的轮次、`cancelled_by`，以及退回这笔单的任务 `returned_by`。改动前后的值取自审计记录的 `changes`。
 - **转交和催办**：转交后，节点换成接手人的名字和部门颜色，下沿挂一张标签，写谁转给谁和附言。同一步有几个任务转交过，标签只写个数。审批表里每次转交都有一行，重新提交后带过来的旧转交不再重复列。哪些是带过来的由服务端给出，页面不自己判断。催办写在审批表上面：催了几次，最近一次是什么时候、催了谁。
 - **什么都没创建的调用**：重试发起和干跑在动态里单独说明没有创建单据。它们也不会让单据或流程亮起“有变化”的圆点。
+- **调用怎么走完的**：“调用”视图列出最新的 100 次调用，数据来自 `/api/pipeline`，由 `pipeline.py` 从 `audit_log` 和 `audit_log_stats` 读出。六个阶段总是全部给出，每个阶段的 `status` 由服务端算好：`passed`、`stopped`（停在这里）、`not_needed`（没经过它就到了更后面的阶段）、`not_reached`。没有阶段记录的旧调用，`pipeline` 是空的，页面直说不知道。
+- **调用列表怎么更新**：不另外轮询。事件流说有变化，而且这个视图开着，页面才去取一次 `/api/pipeline`。取的过程中又有变化，只再取一次。没有变化或者视图没打开，就没有请求。调用写下后不再变，所以页面只在最前面加新的行，已经打开的行和键盘焦点都留在原处。
+- **看不出 prompt**：prompt 没有自己的审计行，它读的每个资源各有一行，和直接读资源的行一样。所以 `kind` 只有 `tool` 和 `resource`，页面上写明了这一点，不去猜。
+- **这个查询的成本**：从审计表的末尾往回读，读够就停，每行再按主键取一次阶段记录。不给总数，因为数一遍要读完整张表。实测取 100 行，库里有一千行和一百万行时中位数都是 0.7 毫秒，包括解析。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
-- **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码和每个工具都有对应的文字。流程名等内容只作为纯文本插入页面。
+- **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码、每个工具、每个阶段和每种结论都有对应的文字。流程名、客户端自报的名字等内容只作为纯文本插入页面。
 
 ## 7.2 HTTP：一个进程，一个端口
 
@@ -806,9 +811,10 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `/api/requests` | 最新的 100 张单据，以及还有多少张更早的 | 不要 |
 | `/api/requests/{id}` | 一张单据，没有就是 404 | 不要 |
 | `/api/audit?limit=50` | 最新的审计记录，`limit` 是 1 到 200 | 不要 |
+| `/api/pipeline?limit=100` | 最新的调用各自走完了哪些阶段，`limit` 是 1 到 200，见 7.1 节 | 不要 |
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
-- **REST 和页面同一份数据**：两者都调 `board.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`steps` 里的 `approved_by` 和 `waiting_for` 与 `get_instance` 的 `current_nodes` 同名同义，只是 `steps` 列出全部节点，见 7.1 节。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
+- **REST 和页面同一份数据**：两者都调 `board.py` 和 `pipeline.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`steps` 里的 `approved_by` 和 `waiting_for` 与 `get_instance` 的 `current_nodes` 同名同义，只是 `steps` 列出全部节点，见 7.1 节。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。
 - **为什么页面和 REST 不要登录**：它们不分身份，显示全部数据，所以默认只给本机看。
 - **监听别的地址**：`--host` 可以改监听地址，只支持 IPv4。别的机器够得着的地址上，默认只有 `/mcp`、`/health` 和登录用的地址，其余都是 404。加了 `--with-page` 才有页面、`/events` 和 `/api/*`，这等于把全部数据公开给够得着这个端口的人。看的是实际监听到的地址，不是参数怎么写。Host 头挡不住别的机器，因为谁都可以写 `Host: localhost`。
 - **远程客户端用什么名字连**：默认只认 `localhost`、`127.0.0.1` 和 `--host` 写的名字。用 `--allow-host` 可以再加主机名或 IPv4 地址，可以写多次。不接受通配符。`--public-url` 的主机名自动加进来。

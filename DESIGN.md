@@ -221,12 +221,12 @@ The four plies follow the order of the list of departments.
 
 ## Layout
 
-The page fills the window. A 232px rail lists processes and requests. The rest is a stack of three: a title area, the diagram across the full width, and a deck of two equal columns with details on the left and activity on the right. Each deck column scrolls on its own. With no process yet, the deck shows only activity, in one column.
+The page fills the window. A 232px rail switches between two views and lists processes and requests. The list of calls is one scrolling column. On the workflow view, the rest is a stack of three: a title area, the diagram across the full width, and a deck of two equal columns with details on the left and activity on the right. Each deck column scrolls on its own. With no process yet, the deck shows only activity, in one column.
 
 Side gutters are 24px, then 20px from 960px down and 16px from 700px down. Table rows have 8px and activity rows 9px of padding above and below. Small gaps are mostly 6px, 8px or 10px.
 
 - **Half a desktop screen (960px and below):** The rail becomes a sticky top bar and its lists become a select box. The page scrolls as one.
-- **Phone (700px and below):** The deck becomes one column, details first. Table cells move closer together, so that comments fit. The switch and notice move above the title. The logo loses its name. The select box, language button, switch and checkbox row are at least 44px high.
+- **Phone (700px and below):** The deck becomes one column, details first. Table cells move closer together, so that comments fit. The switch and notice move above the title. The logo loses its name, and the view links take a row of their own in the bar. The stages of a call run from top to bottom. The select box, view links, language button, switch and checkbox row are at least 44px high.
 
 The diagram fits itself to the canvas. It runs left to right when there is room and grows up to 1.3x, limited by both width and height. When it does not fit, it runs top to bottom at its normal size. If the vertical form would be too wide as well, it stays horizontal and the canvas scrolls. Above 960px the canvas is between `clamp(236px, 37dvh, 340px)` and 56dvh high. Below that it grows with its content.
 
@@ -284,6 +284,7 @@ The request's data as a row of printed boxes.
 - **Current:** A white sheet with Ink text.
 - **Changed:** An 8px white dot stays until the item is opened.
 - **Requests:** The second line shows a swatch for each step that is waiting, and names the departments.
+- **View links:** Two links under the logo, Workflow and Calls. The current one is a white sheet, like the current rail link.
 - **Version links:** Small links under the process name. The current one is filled with Carbon Blue.
 
 ### Tables and Activity
@@ -295,6 +296,16 @@ The request's data as a row of printed boxes.
 - **Transfer row:** A sentence across the table, below the task and without a rule between them: who transferred it to whom, with the note in quotes. The receiver is at 700. A later round does not repeat the transfers of an earlier one.
 - **Swatch:** A 12px square with a thin translucent Ink border, before a person or department.
 - **Activity entry:** A 28px badge with the person's initials on their ply, a sentence, the tool name in monospace, and the time. A refused call turns the tool line red and adds the refusal icon. A resubmission lists every field that changed, with the old value, an arrow and the new value at 700. A repeated start and a dry run have a second line that says nothing was created, and they leave no changed dot in the rail.
+
+### Calls
+The second view: one row for each call, separated by 1px rules, newest first. A new row fades from Rule like a new step.
+- **Row:** Kind, name in monospace, caller, outcome, total time, size and time of day. The outcome is an icon and a word. A refused or failed call has its name and outcome in red, with the refusal icon. The row opens and closes in place, by mouse or keyboard.
+- **Stage:** A box with a 4px corner, a name, a time, a bar and a conclusion in words. The boxes stand in a row, joined by a line. All bars of a call share one scale, and a full bar is the whole call.
+- **Passed:** White with an Ink border and a check.
+- **Stopped:** A 2px border. It is red with the refusal icon for a refused or failed call. It is Ink for a call that asked for a confirmation, with a person, or did not get it, with a dash.
+- **Not needed and not reached:** A dashed Strong Rule border, Soft Ink text and the words. No bar.
+- **Fingerprints:** Two printed boxes side by side, then a check and a sentence when they match, or the refusal icon and a red sentence when they differ.
+- **Before the stages were measured:** A sentence, and no boxes.
 
 ### Notice
 The newest call, shown at the top right for as long as it is a refused one. White, with a 1px red border, red text and the refusal icon.

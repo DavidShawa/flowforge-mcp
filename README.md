@@ -111,6 +111,14 @@ uv run flowforge watch
 
 Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest call: the process as it is drawn, the request as it moves, who holds it, who handed it to whom, who was reminded, and which calls were refused. It is read-only. It starts in Chinese, and the button at the bottom left switches to English.
 
+**Calls**, at the top left, lists the newest 100 tool calls and resource reads while they happen, each with its caller, outcome, time and size. Open one to see how the server handled it:
+
+- The six stages in order: identity, role, rehearsal, confirmation, execution and audit. Each has its time, drawn to scale, and its conclusion. A stage that the call did not need or did not reach says so, and a refused call shows where it was stopped.
+- For a change that needs a confirmation, the fingerprint of the rehearsal beside the one at execution, and whether they match.
+- The protocol version, the transport, the name that the client gives itself, and whether MCP called the answer an error.
+
+A prompt has no line of its own. Each resource that it reads has one, because that is what the audit log records.
+
 ## HTTP
 
 `serve-http` serves every user from one process on one port: MCP at `/mcp`, the live page at `/` and REST under `/api`. Each person signs in through the browser, and the client then acts as that person.
@@ -203,6 +211,7 @@ The endpoints are read-only and need no token. `serve-http` has them on port 832
 | `GET /api/requests` | The newest 100 requests, and how many older ones there are |
 | `GET /api/requests/{id}` | One request, for example `REQ-0001` |
 | `GET /api/audit?limit=50` | The newest audit rows, up to 200, and how many there are in total |
+| `GET /api/pipeline?limit=100` | How the newest calls went, up to 200, newest first |
 
 ```sh
 curl http://127.0.0.1:8322/health
@@ -216,6 +225,8 @@ A request has its `tasks`, with the fields that `get_instance` returns except `n
 - `transfers` has the last transfer of each task, and `held_by` names who has the request there now. For a returned request, that is the applicant.
 
 The live page draws these values and works out none of them.
+
+A call in `/api/pipeline` has `kind` (`tool` or `resource`), `name`, `actor_id`, `outcome`, `error_code` and `is_error`. Its `pipeline` has the client, `result_bytes`, `total_ms` and always all six `stages`. The `status` of a stage is `passed`, `stopped`, `not_needed` or `not_reached`. `pipeline` is null for a call from before the stages were measured.
 
 ## Tools
 
@@ -310,7 +321,7 @@ Beside each row, `audit_log_stats` has how the call went:
 - **The client:** the protocol version, stdio or HTTP, and the name that the client gives itself.
 - **`result_bytes`:** the size of the answer.
 
-It has no arguments, form values, comments or tokens. Rows from before this table existed have no such data. No tool or page shows it yet, but you can query it with SQLite.
+It has no arguments, form values, comments or tokens. Rows from before this table existed have no such data. The live page shows it under **Calls**, and `GET /api/pipeline` returns it. No tool does.
 
 If an OpenTelemetry exporter is installed, each stage is also a span under the one that the MCP SDK makes for the message.
 

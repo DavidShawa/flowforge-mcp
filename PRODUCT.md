@@ -38,6 +38,7 @@ The workflow system itself is built by the agent. Everything on screen was creat
 - An approver can transfer a task. The view shows who handed it to whom, and the note, on the step and in the approvals table.
 - An applicant can remind the approvers. The view shows how often, when last and whom.
 - A repeated start and a dry run create nothing, and the activity list says so.
+- A second view lists the newest calls and shows how the server handled each: the stages it passed, their times, and where a refused call was stopped.
 - The interface is in Chinese and English, and starts in Chinese. Names, form fields and comments are data and are shown as they were written. Amounts are in USD.
 
 ## Brand Commitments
