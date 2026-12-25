@@ -119,7 +119,7 @@ const insideAddress = (subject, place) =>
 function insideFromAddress() {
   const parts = location.hash.slice(1).split("/");
   const [view, place] = parts.slice(parts[0] === "request" ? 2 : 3);
-  if (!Object.values(INSIDE).includes(view)) return null;
+  if (view !== INSIDE[parts[0]]) return null;
   return { place: placeIn(Number(place), 1, Infinity), moving: false };
 }
 

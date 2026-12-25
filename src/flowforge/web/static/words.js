@@ -109,7 +109,7 @@ const en = {
   becomes: "changed to",
   empty: "empty",
   unchanged: "The form was not changed.",
-  startedAgain: "The path depends on this, so all approvals started again.",
+  startedAgain: "The path depends on this, so the approvals started again on the new path.",
   unnamed: "a process without a key",
   nothingCreated: {
     repeated_start: "The idempotency key was the same, so no second request was created.",
@@ -464,7 +464,7 @@ const zh = {
   becomes: "改为",
   empty: "未填",
   unchanged: "表单没有改动。",
-  startedAgain: "流程走向取决于这项改动，所以全部审批从头开始。",
+  startedAgain: "流程走向取决于这项改动，所以审批按新的走向从头开始。",
   unnamed: "一个没有 key 的流程",
   nothingCreated: {
     repeated_start: "幂等键相同，没有再创建单据。",
