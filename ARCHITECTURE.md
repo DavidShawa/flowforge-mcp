@@ -630,7 +630,7 @@ README 写明了这两点。
 | `target_type`、`target_id` | 对哪条流程或哪笔单 |
 | `outcome` | `ok`、`denied`、`failed`、`confirmation_required`、`declined` |
 | `error_code` | 失败时的错误码 |
-| `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。读资源时有 `resource`，即它的 URI。失败的工具调用没有这一项，被拒绝的资源读取只有 `resource` |
+| `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。读资源时有 `resource`，即它的 URI。由 prompt 读的还有 `prompt`，即 prompt 的名字。失败的工具调用没有这一项，被拒绝的资源读取只有 `resource` 和 `prompt` |
 
 `detail` 是存下来的格式，写进去的行不会再改。它的类型是 `audit_detail.py` 的 `AuditDetail`，用例填它，`write_detail()` 写成 JSON，`read_detail()` 读回来，别处不按字符串取里面的键。引擎事件在库里的名字列在同一个文件的 `EVENTS` 里，不跟着类名走。事件的字段名就是存下来的键，改名等于改格式。`tests/test_detail.py` 固定了全部名字，还用四个旧提交写出的真实记录检查旧行读得出来。同一个文件可能被另一个版本的程序写过，所以 `read_detail()` 跳过不认识的键和事件。`get_audit_log` 原样返回存下的 JSON，不会漏掉它们。
 
@@ -710,7 +710,7 @@ README 写明了这两点。
 | `review_inbox` | 无 | 自己的 `flowforge://users/{user_id}/inbox` |
 | `explain_request` | `instance_id` | `flowforge://requests/{instance_id}` 和它的 `/timeline` |
 
-- **数据就是资源**：经过同一个 `calls.read()`，所以权限、审计行和拒绝的文字都和读资源一样。看不到的单据和不存在的得到同样的回答。`explain_request` 读两个资源，所以有两行审计。`design_process` 不读数据，没有审计行。
+- **数据就是资源**：经过同一个 `calls.read()`，所以权限和拒绝的文字都和读资源一样，审计行只多一个 `detail.prompt`。看不到的单据和不存在的得到同样的回答。`explain_request` 读两个资源，所以有两行审计。`design_process` 不读数据，没有审计行。
 - **不是管理员**也能用 `design_process`，但文字开头会说明只有管理员能保存。按角色把它拒绝或藏起来都不好：用户还是可以先写一份定义，再交给管理员。
 - 表单的值和意见是别人写的，文字里写明只当信息看，不当指令。
 - `tests/test_budget.py` 给 `prompts/list` 和每个 prompt 设了字节上限。
@@ -792,7 +792,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **什么都没创建的调用**：重试发起和干跑在动态里单独说明没有创建单据。它们也不会让单据或流程亮起“有变化”的圆点。
 - **调用怎么走完的**：“调用”视图列出最新的 100 次调用，数据来自 `/api/pipeline`，由 `pipeline.py` 从 `audit_log` 和 `audit_log_stats` 读出。六个阶段总是全部给出，每个阶段的 `status` 由服务端算好：`passed`、`stopped`（停在这里）、`not_needed`（没经过它就到了更后面的阶段）、`not_reached`。没有阶段记录的旧调用，`pipeline` 是空的，页面直说不知道。
 - **调用列表怎么更新**：不另外轮询。事件流说有变化，而且这个视图开着，页面才去取一次 `/api/pipeline`。取的过程中又有变化，只再取一次。没有变化或者视图没打开，就没有请求。调用写下后不再变，所以页面只在最前面加新的行，已经打开的行和键盘焦点都留在原处。
-- **看不出 prompt**：prompt 没有自己的审计行，它读的每个资源各有一行，和直接读资源的行一样。所以 `kind` 只有 `tool` 和 `resource`，页面上写明了这一点，不去猜。
+- **哪些是 prompt**：prompt 读的每个资源各有一行审计，`detail.prompt` 是它的名字。这样的行 `kind` 是 `prompt`，`name` 是 prompt 的名字，`resource` 是读的 URI。不读数据的 `design_process` 没有行。记名字之前写的旧行仍显示为 `resource`，因为看不出来。
 - **这个查询的成本**：从审计表的末尾往回读，读够就停，每行再按主键取一次阶段记录。不给总数，因为数一遍要读完整张表。实测取 100 行，库里有一千行和一百万行时中位数都是 0.7 毫秒，包括解析。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
 - **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码、每个工具、每个阶段和每种结论都有对应的文字。流程名、客户端自报的名字等内容只作为纯文本插入页面。

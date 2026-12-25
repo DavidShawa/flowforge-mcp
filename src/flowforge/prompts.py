@@ -94,10 +94,13 @@ def add_prompts(server: MCPServer[App], app: App) -> None:
 
         return add
 
-    def embedded(tool: str, uri: str, usecase: Callable[..., Any], **arguments: str) -> Any:
-        """What a client gets when it reads this URI, with the same checks and audit row."""
+    def embedded(
+        name: str, tool: str, uri: str, usecase: Callable[..., Any], **arguments: str
+    ) -> Any:
+        """What a client gets when it reads this URI, with the same checks. The audit row has the
+        name of the prompt too."""
         try:
-            text = read(app, tool, uri, usecase, **arguments)
+            text = read(app, tool, uri, usecase, prompt=name, **arguments)
         except ResourceNotFoundError as error:
             raise MCPError(INVALID_PARAMS, str(error)) from error
         except ResourceError as error:
@@ -131,7 +134,13 @@ def add_prompts(server: MCPServer[App], app: App) -> None:
         uri = USER_INBOX.format(user_id=user_id)
         return [
             REVIEW.strip().format(user_id=user_id),
-            embedded("list_pending_approvals", uri, usecases.get_inbox, user_id=user_id),
+            embedded(
+                "review_inbox",
+                "list_pending_approvals",
+                uri,
+                usecases.get_inbox,
+                user_id=user_id,
+            ),
         ]
 
     @prompt("Explain where a request stands")
@@ -144,6 +153,7 @@ def add_prompts(server: MCPServer[App], app: App) -> None:
         user_id = resolve_principal(app).user_id
         shown = [
             embedded(
+                "explain_request",
                 "get_instance",
                 uri.format(instance_id=instance_id),
                 usecase,

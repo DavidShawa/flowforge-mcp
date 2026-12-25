@@ -74,6 +74,7 @@ class AuditDetail(BaseModel):
     filters: dict[str, str] = {}
     total_matches: int | None = None
     resource: str | None = None  # the URI, when a resource was read and no tool was called
+    prompt: str | None = None  # its name, when it was a prompt that read the resource
 
 
 def write_detail(detail: AuditDetail) -> dict[str, Any]:

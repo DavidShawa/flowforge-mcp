@@ -111,13 +111,13 @@ uv run flowforge watch
 
 Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest call: the process as it is drawn, the request as it moves, who holds it, who handed it to whom, who was reminded, and which calls were refused. It is read-only. It starts in Chinese, and the button at the bottom left switches to English.
 
-**Calls**, at the top left, lists the newest 100 tool calls and resource reads while they happen, each with its caller, outcome, time and size. Open one to see how the server handled it:
+**Calls**, at the top left, lists the newest 100 tool calls, resource reads and prompts while they happen, each with its caller, outcome, time and size. Open one to see how the server handled it:
 
 - The six stages in order: identity, role, rehearsal, confirmation, execution and audit. Each has its time, drawn to scale, and its conclusion. A stage that the call did not need or did not reach says so, and a refused call shows where it was stopped.
 - For a change that needs a confirmation, the fingerprint of the rehearsal beside the one at execution, and whether they match.
 - The protocol version, the transport, the name that the client gives itself, and whether MCP called the answer an error.
 
-A prompt has no line of its own. Each resource that it reads has one, because that is what the audit log records.
+A prompt has one line for each resource that it reads, with the name of the prompt. `design_process` reads nothing, so it has none.
 
 ## HTTP
 
@@ -226,7 +226,7 @@ A request has its `tasks`, with the fields that `get_instance` returns except `n
 
 The live page draws these values and works out none of them.
 
-A call in `/api/pipeline` has `kind` (`tool` or `resource`), `name`, `actor_id`, `outcome`, `error_code` and `is_error`. Its `pipeline` has the client, `result_bytes`, `total_ms` and always all six `stages`. The `status` of a stage is `passed`, `stopped`, `not_needed` or `not_reached`. `pipeline` is null for a call from before the stages were measured.
+A call in `/api/pipeline` has `kind` (`tool`, `resource` or `prompt`), `name`, `resource` (the URI that was read), `actor_id`, `outcome`, `error_code` and `is_error`. Its `pipeline` has the client, `result_bytes`, `total_ms` and always all six `stages`. The `status` of a stage is `passed`, `stopped`, `not_needed` or `not_reached`. `pipeline` is null for a call from before the stages were measured.
 
 ## Tools
 
@@ -298,7 +298,7 @@ A prompt is a text that a user picks in their client to start a piece of work. T
 - `review_inbox` goes through the first 20 approvals that wait for the user, who decides each one.
 - `explain_request` explains where the request `instance_id` is stuck and why, from the request and its timeline.
 
-The data in a prompt is what the same user gets by reading the resource, with the same refusals and the same audit rows. Everyone can use `design_process`. It tells anyone but an admin that only an admin can save the result.
+The data in a prompt is what the same user gets by reading the resource, with the same refusals. Its audit rows also have the name of the prompt in `detail.prompt`. Everyone can use `design_process`. It tells anyone but an admin that only an admin can save the result.
 
 ## Confirmation
 

@@ -94,7 +94,7 @@ async def test_a_prompt_shows_what_the_user_may_read_and_leaves_the_same_rows(
             assert len(inbox[uri]["items"]) == (1 if user == APPROVER else 0)
             [row] = audit(filled.store)[before:]
             assert (row.actor_id, row.tool, row.outcome) == (user, "list_pending_approvals", "ok")
-            assert row.detail == {"resource": uri}
+            assert row.detail == {"resource": uri, "prompt": "review_inbox"}
 
             before = len(audit(filled.store))
             if user in READERS[REQUEST]:
@@ -102,7 +102,8 @@ async def test_a_prompt_shows_what_the_user_may_read_and_leaves_the_same_rows(
                 assert shown.keys() == {REQUEST, TIMELINE}
                 rows = audit(filled.store)[before:]
                 assert [(row.tool, row.outcome, row.detail) for row in rows] == [
-                    ("get_instance", "ok", {"resource": uri}) for uri in (REQUEST, TIMELINE)
+                    ("get_instance", "ok", {"resource": uri, "prompt": "explain_request"})
+                    for uri in (REQUEST, TIMELINE)
                 ]
                 assert shown == {uri: await read(client, uri) for uri in (REQUEST, TIMELINE)}
             else:
@@ -115,6 +116,10 @@ async def test_a_prompt_shows_what_the_user_may_read_and_leaves_the_same_rows(
                 assert [(row.tool, row.error_code, row.target_id) for row in rows] == [
                     ("get_instance", "NOT_FOUND", "REQ-0001"),
                     ("get_instance", "NOT_FOUND", "REQ-0777"),
+                ]
+                assert [row.detail for row in rows] == [
+                    {"resource": uri, "prompt": "explain_request"}
+                    for uri in (REQUEST, REQUEST.replace("0001", "0777"))
                 ]
 
 

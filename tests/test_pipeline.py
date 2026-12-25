@@ -20,7 +20,7 @@ from flowforge.core.directory import UserId
 from flowforge.server import build_server
 from flowforge.stages import Conclusion, StageName
 from flowforge.store import Outcome, Store
-from flowforge.web.pipeline import PASSED, STAGES, StageStatus
+from flowforge.web.pipeline import PASSED, STAGES, CallKind, StageStatus
 
 pytestmark = pytest.mark.anyio
 
@@ -72,9 +72,11 @@ async def test_a_look_up(office: Office, site: TestClient) -> None:
         version = maya.protocol_version
     [call] = newest(site)
     assert call.keys() == {
-        "id", "at", "kind", "name", "actor_id", "outcome", "error_code", "is_error", "pipeline",
+        "id", "at", "kind", "name", "resource", "actor_id", "outcome", "error_code", "is_error",
+        "pipeline",
     }  # fmt: skip
     assert (call["kind"], call["name"], call["actor_id"]) == ("tool", "get_instance", "maya")
+    assert call["resource"] is None
     assert (call["outcome"], call["error_code"], call["is_error"]) == ("ok", None, False)
     pipeline = call["pipeline"]
     assert pipeline.keys() == {
@@ -153,12 +155,13 @@ async def test_a_change_that_differs_from_what_was_confirmed(
 
 
 async def test_a_resource_and_a_prompt(office: Office, site: TestClient) -> None:
-    """A prompt has no row of its own, only one for each resource that it shows."""
+    """A prompt has one row for each resource that it shows, with the name of the prompt."""
     request = "flowforge://requests/REQ-0001"
     async with Client(server(office.store, "maya")) as maya:
         await maya.read_resource(request)
         [call] = newest(site)
         assert (call["kind"], call["name"], call["is_error"]) == ("resource", request, False)
+        assert call["resource"] == request
         assert stages(call) == READ
 
         with pytest.raises(MCPError):
@@ -168,12 +171,27 @@ async def test_a_resource_and_a_prompt(office: Office, site: TestClient) -> None
         assert stages(call)["execution"] == ("stopped", "refused")
 
         await maya.get_prompt("explain_request", {"instance_id": "REQ-0001"})
-    calls = newest(site, 2)
-    assert [(call["kind"], call["name"]) for call in calls] == [
-        ("resource", f"{request}/timeline"),
-        ("resource", request),
+        with pytest.raises(MCPError):
+            await maya.get_prompt("explain_request", {"instance_id": "REQ-0777"})
+        await maya.get_prompt("design_process", {"goal": "Travel requests"})
+    refused, *calls = newest(site, 3)
+    assert [(call["kind"], call["name"], call["resource"]) for call in calls] == [
+        ("prompt", "explain_request", f"{request}/timeline"),
+        ("prompt", "explain_request", request),
     ]
     assert [stages(call) for call in calls] == [READ, READ]
+    assert (refused["kind"], refused["name"]) == ("prompt", "explain_request")
+    assert (refused["error_code"], refused["is_error"]) == ("NOT_FOUND", True)
+
+
+async def test_a_prompt_from_before_its_name_was_recorded_stays_a_resource(
+    office: Office, site: TestClient
+) -> None:
+    async with Client(server(office.store, "maya")) as maya:
+        await maya.get_prompt("review_inbox")
+    execute(office.path, "UPDATE audit_log SET detail = json_remove(detail, '$.prompt')")
+    [call] = newest(site)
+    assert (call["kind"], call["name"]) == ("resource", "flowforge://users/maya/inbox")
 
 
 async def test_a_look_up_whose_row_could_not_be_written_stopped_at_the_audit(
@@ -223,6 +241,7 @@ def test_the_stages_and_conclusions_are_those_that_a_call_stores() -> None:
 @pytest.mark.parametrize(
     ("group", "codes"),
     [
+        ("callKinds", get_args(CallKind)),
         ("stageNames", get_args(StageName)),
         ("conclusions", get_args(Conclusion)),
         ("callOutcomes", get_args(Outcome)),

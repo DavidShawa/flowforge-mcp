@@ -62,5 +62,8 @@
   "resources": [
     {"version_no": 1, "resource": "flowforge://processes/purchase_approval/versions/1"},
     {"resource": "flowforge://users/maya/inbox"}
+  ],
+  "prompts": [
+    {"resource": "flowforge://requests/REQ-0001", "prompt": "explain_request"}
   ]
 }

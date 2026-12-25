@@ -106,6 +106,7 @@ function opened(call, pipeline) {
       "dl",
       { class: "form" },
       fact(t.mcpAnswer, call.is_error ? t.mcpError : t.mcpNoError),
+      call.kind === "prompt" ? fact(t.callKinds.resource, h("code", {}, call.resource)) : null,
       call.error_code ? fact(t.errorCode, h("code", {}, call.error_code)) : null,
       fact(t.client, pipeline.client_name === null ? t.unnamedClient : h("bdi", {}, pipeline.client_name)),
       fact(t.protocol, pipeline.protocol_version ?? t.unknown),

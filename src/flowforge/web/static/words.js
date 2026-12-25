@@ -147,11 +147,15 @@ const en = {
   workflow: "Workflow",
   calls: "Calls",
   callsLead:
-    "How the server handled each tool call and each resource that was read, newest first. A prompt has no " +
-    "line of its own, only one for each resource that it reads.",
+    "How the server handled each tool call and each resource that was read, newest first. A prompt has " +
+    "one line for each resource that it reads, and none if it reads nothing.",
   noCalls: "Nothing has been called yet. Every call an agent makes is listed here.",
   callsNotRead: "The calls could not be read. The page tries again with the next change.",
-  callKinds: { tool: "Tool", resource: "Resource" },
+  callKinds: {
+    tool: "Tool",
+    resource: "Resource",
+    prompt: "Prompt",
+  },
   callOutcomes: {
     ok: "Done",
     denied: "Refused",
@@ -378,10 +382,14 @@ const zh = {
   workflow: "流程和单据",
   calls: "调用",
   callsLead:
-    "server 怎样处理每次工具调用和资源读取，新的在前。prompt 没有自己的一行，它读的每个资源各有一行。",
+    "server 怎样处理每次工具调用和资源读取，新的在前。prompt 读几个资源就有几行，什么都不读就没有。",
   noCalls: "还没有任何调用。agent 的每次调用都会列在这里。",
   callsNotRead: "没能读到调用记录，下次有变化时会再试。",
-  callKinds: { tool: "工具", resource: "资源" },
+  callKinds: {
+    tool: "工具",
+    resource: "资源",
+    prompt: "提示词",
+  },
   callOutcomes: {
     ok: "完成",
     denied: "被拒绝",

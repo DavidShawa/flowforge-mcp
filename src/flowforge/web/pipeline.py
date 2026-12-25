@@ -1,7 +1,8 @@
 """How the newest calls went, stage by stage. Read-only.
 
-It shows no more than the audit log and its stats have. A prompt has no row of its own there: each
-resource that it reads has one, which looks like any other read of a resource.
+It shows no more than the audit log and its stats have. A prompt has one row there for each resource
+that it reads, and none if it reads nothing. Rows from before the name of the prompt was recorded
+look like any other read of a resource.
 """
 
 from datetime import datetime
@@ -36,6 +37,9 @@ StageStatus = Literal[
 ]
 
 
+CallKind = Literal["tool", "resource", "prompt"]
+
+
 class Stage(BaseModel):
     name: str
     status: StageStatus
@@ -57,8 +61,9 @@ class Pipeline(BaseModel):
 class Call(BaseModel):
     id: int
     at: datetime
-    kind: Literal["tool", "resource"]
-    name: str  # of the tool, or the URI of the resource
+    kind: CallKind
+    name: str  # of the tool or the prompt, or the URI of the resource
+    resource: str | None  # the URI that was read, also for a prompt
     actor_id: str
     outcome: Outcome
     error_code: str | None
@@ -72,12 +77,14 @@ def read_calls(tx: Tx, limit: int) -> list[Call]:
 
 
 def _call(id_: int, entry: AuditEntry, stats: CallStats | None) -> Call:
-    uri = read_detail(entry.detail).resource
+    detail = read_detail(entry.detail)
+    kind: CallKind = "prompt" if detail.prompt else "resource" if detail.resource else "tool"
     return Call(
         id=id_,
         at=entry.at,
-        kind="tool" if uri is None else "resource",
-        name=entry.tool if uri is None else uri,
+        kind=kind,
+        name=detail.prompt or detail.resource or entry.tool,
+        resource=detail.resource,
         actor_id=entry.actor_id,
         outcome=entry.outcome,
         error_code=entry.error_code,

@@ -164,6 +164,9 @@ AUDIT_OUTCOMES: Mapping[str, Outcome] = {
 }
 
 
+NO_SOURCE: Mapping[str, str] = {}  # of a tool
+
+
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
     return _run(ctx, _current_request(), "execution", usecase, arguments)
 
@@ -179,14 +182,25 @@ def _run(
     return _envelope(_audited(app, request, _tool_name(ctx), attempt, usecase, arguments))
 
 
-def read(app: App, tool: str, uri: str, usecase: Callable[..., Done[T]], **arguments: Any) -> str:
+def read(
+    app: App,
+    tool: str,
+    uri: str,
+    usecase: Callable[..., Done[T]],
+    /,
+    *,
+    prompt: str | None = None,
+    **arguments: Any,
+) -> str:
     """The content of a resource, as JSON: the `data` of an answer, without the envelope.
 
     `tool` is the one that tells the caller the same or the most similar thing. Its role applies,
-    and the audit row has its name, with the URI in the detail.
+    and the audit row has its name, with the URI in the detail. `prompt` is the name of the prompt
+    that shows this content, if any, and the detail has it too.
     """
+    source = {"resource": uri} if prompt is None else {"resource": uri, "prompt": prompt}
     request = replace(_current_request(), stages=Stages())
-    answer = _audited(app, request, tool, "execution", usecase, arguments, uri)
+    answer = _audited(app, request, tool, "execution", usecase, arguments, source)
     if isinstance(answer, Done):
         return answer.data.model_dump_json()
     error = _error_info(answer)
@@ -201,7 +215,7 @@ def _audited(
     attempt: StageName | None,
     usecase: Callable[..., Done[T] | DomainError],
     arguments: Mapping[str, Any],
-    uri: str | None = None,
+    source: Mapping[str, str] = NO_SOURCE,
 ) -> Done[T] | Exception:
     """A DomainError that the use case raises rolls back. One that it returns is committed.
 
@@ -213,7 +227,7 @@ def _audited(
     principal = _identify(app, stages)
 
     def row(answer: Done[T] | Exception, result_bytes: int) -> _Row:
-        entry = audit_entry(app.now(), principal, tool, arguments, answer, uri)
+        entry = audit_entry(app.now(), principal, tool, arguments, answer, source)
         return _Row(entry, request, app.transport, result_bytes)
 
     answer: Done[T] | Exception
@@ -223,7 +237,7 @@ def _audited(
             with stages.cut_short(attempt), app.store.read() as tx:
                 answer = usecase(tx, principal, **arguments)
             stages.end("execution", "read")
-            result_bytes = _result_bytes(answer, uri)
+            result_bytes = _result_bytes(answer, source)
             with app.store.write() as tx:
                 row(answer, result_bytes).insert(tx)
         else:
@@ -231,11 +245,11 @@ def _audited(
                 answer = usecase(tx, principal, **arguments)
                 if attempt not in stages:  # a confirmed use case has said itself how it ended
                     stages.end("execution", "write")
-                row(answer, _result_bytes(answer, uri)).insert(tx)
+                row(answer, _result_bytes(answer, source)).insert(tx)
     except Exception as error:
         if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)
-        answer = _audit_failure(app.store, row(error, _result_bytes(error, uri)), error)
+        answer = _audit_failure(app.store, row(error, _result_bytes(error, source)), error)
     return answer
 
 
@@ -310,9 +324,9 @@ def _envelope(answer: Done[T] | Exception) -> ToolResult[T]:
     return ToolResult(ok=False, error=_error_info(answer))
 
 
-def _result_bytes(answer: Done[Any] | Exception, uri: str | None) -> int:
+def _result_bytes(answer: Done[Any] | Exception, source: Mapping[str, str]) -> int:
     """Of the text that the client gets: the envelope of a tool, or what `read` gives or raises."""
-    if uri is None:
+    if not source:
         return len(to_json(_envelope(answer), fallback=str))  # as the SDK writes it
     if isinstance(answer, Done):
         return len(to_json(answer.data))
@@ -345,18 +359,17 @@ def audit_entry(
     tool: str,
     arguments: Mapping[str, Any],
     answer: Done[Any] | Exception,
-    uri: str | None = None,
+    source: Mapping[str, str] = NO_SOURCE,
 ) -> AuditEntry:
-    """`uri` is that of the resource, when no tool was called."""
+    """`source` is what the detail says about where the data was read, when no tool was called."""
     if isinstance(answer, Done):
         target = answer.target_type, answer.target_id
-        read = {} if uri is None else {"resource": uri}
-        detail = write_detail(answer.detail.model_copy(update=read))
+        detail = write_detail(answer.detail.model_copy(update=source))
         return AuditEntry(at, principal.user_id, tool, *target, "ok", detail=detail)
     code = _error_info(answer).code
     outcome = AUDIT_OUTCOMES.get(code, "failed")
     # Without the URI, the row of a refused inbox would not say whose it was.
-    refused = None if uri is None else write_detail(AuditDetail(resource=uri))
+    refused = write_detail(AuditDetail.model_validate(source)) if source else None
     target = _requested_target(arguments)
     return AuditEntry(at, principal.user_id, tool, *target, outcome, code, refused)
 
