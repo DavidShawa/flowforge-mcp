@@ -297,6 +297,8 @@ def test_rest_refuses_writes(empty_url: str, method: str) -> None:
         "api/processes",
         "api/requests",
         "api/requests/REQ-0001",
+        "api/requests/REQ-0001/steps",
+        "api/processes/purchase_approval/versions/1/paths",
         "api/audit",
         "api/pipeline",
     )
@@ -329,7 +331,15 @@ def bare_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         yield url
 
 
-@pytest.mark.parametrize("address", [*PAGE, "api/requests/REQ-0001"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        *PAGE,
+        "api/requests/REQ-0001",
+        "api/requests/REQ-0001/steps",
+        "api/processes/purchase_approval/versions/1/paths",
+    ],
+)
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "flow.test"])
 def test_a_port_that_others_reach_has_no_page_unless_the_operator_asks(
     bare_url: str, address: str, host: str

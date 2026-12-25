@@ -2,11 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel
 
 from flowforge.core.errors import DomainError
 from flowforge.core.state import InstanceId
+from flowforge.core.validation import ExplorationReport
 from flowforge.store import Store, load_directory, search_audit
 from flowforge.views import MAX_AUDIT_ROWS, AuditRow, audit_row
 from flowforge.web.board import (
@@ -16,7 +17,11 @@ from flowforge.web.board import (
     read_request,
     read_requests,
 )
+from flowforge.web.paths import read_paths
 from flowforge.web.pipeline import Call, read_calls
+from flowforge.web.steps import Replay, read_steps
+
+MAX_VERSION = 2**31 - 1  # more would not fit into the column
 
 
 class Health(BaseModel):
@@ -54,6 +59,15 @@ def create_api(store: Store) -> APIRouter:
         with store.read() as tx:
             return read_processes(tx, load_directory(tx))
 
+    @api.get("/api/processes/{key}/versions/{no}/paths")
+    def paths(key: str, no: Annotated[int, Path(ge=1, le=MAX_VERSION)]) -> ExplorationReport:
+        """At most MAX_REPORTED_RUNS paths, and only as many as fit into MAX_ANSWER_BYTES."""
+        with store.read() as tx:
+            try:
+                return read_paths(tx, key, no)
+            except DomainError as error:
+                raise HTTPException(404, f"No version {no} of a process '{key}'.") from error
+
     @api.get("/api/requests")
     def requests() -> Requests:
         with store.read() as tx:
@@ -65,6 +79,15 @@ def create_api(store: Store) -> APIRouter:
         with store.read() as tx:
             try:
                 return read_request(tx, InstanceId(request_id))
+            except DomainError as error:
+                raise HTTPException(404, f"No request with id '{request_id}'.") from error
+
+    @api.get("/api/requests/{request_id}/steps")
+    def steps(request_id: str) -> Replay:
+        """The newest MAX_STEPS steps, and only as many as fit into MAX_ANSWER_BYTES."""
+        with store.read() as tx:
+            try:
+                return read_steps(tx, InstanceId(request_id))
             except DomainError as error:
                 raise HTTPException(404, f"No request with id '{request_id}'.") from error
 

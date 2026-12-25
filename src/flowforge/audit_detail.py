@@ -52,6 +52,9 @@ def _stored_event(event: Event) -> dict[str, Any]:
     }
 
 
+StoredEvent = Annotated[Event, PlainSerializer(_stored_event)]
+
+
 class Change(BaseModel):
     before: Scalar | None  # None when the field was empty
     after: Scalar | None
@@ -72,7 +75,7 @@ class AuditDetail(BaseModel):
     version_status: VersionStatus | None = None
     path: list[str] = []  # the nodes of a dry run
     backtest: dict[str, int] | None = None  # how many past requests a draft treats how
-    events: list[Annotated[Event, PlainSerializer(_stored_event)]] = []
+    events: list[StoredEvent] = []
     recipients: list[str] = []  # who was reminded
     is_replay: bool = False  # a repeated start, which created nothing
     filters: dict[str, str] = {}

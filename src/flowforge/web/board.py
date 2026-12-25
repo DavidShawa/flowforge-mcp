@@ -21,6 +21,7 @@ from flowforge.core.definition import (
     Scalar,
     SendTask,
     UserTask,
+    ValidatedDefinition,
     VersionStatus,
 )
 from flowforge.core.describe import OPERATOR_SIGNS, literal
@@ -30,6 +31,7 @@ from flowforge.core.state import (
     FlowTaken,
     InstanceId,
     InstanceRerouted,
+    InstanceState,
     InstanceStatus,
     Notified,
     TaskTransferred,
@@ -302,7 +304,7 @@ def _process(
 
 
 def _version(version: VersionRecord, directory: Directory) -> VersionBoard:
-    drawn = _Drawing(version.definition.model_dump_json(), directory)
+    drawn = Drawing(version.definition.model_dump_json(), directory)
     nodes, flows = _draw(drawn)
     issues = _issues(drawn) if version.status == "draft" else ()
     return VersionBoard(
@@ -316,7 +318,7 @@ def _version(version: VersionRecord, directory: Directory) -> VersionBoard:
 
 
 @dataclass(frozen=True)
-class _Drawing:
+class Drawing:
     """A cache key. The people are seed data and do not change."""
 
     definition: str
@@ -324,13 +326,13 @@ class _Drawing:
 
 
 @lru_cache(maxsize=256)
-def _issues(drawn: _Drawing) -> tuple[Issue, ...]:
+def _issues(drawn: Drawing) -> tuple[Issue, ...]:
     result = validate(ProcessDefinition.model_validate_json(drawn.definition), drawn.directory)
     return tuple(result) if isinstance(result, list) else ()
 
 
 @lru_cache(maxsize=256)
-def _draw(drawn: _Drawing) -> tuple[tuple[DiagramNode, ...], tuple[DiagramFlow, ...]]:
+def _draw(drawn: Drawing) -> tuple[tuple[DiagramNode, ...], tuple[DiagramFlow, ...]]:
     """A draft can repeat an id or lead nowhere. Its issues say so, and the rest is drawn."""
     definition = ProcessDefinition.model_validate_json(drawn.definition)
     nodes = {node.id: node for node in reversed(definition.nodes)}
@@ -393,8 +395,9 @@ def _started_again(detail: AuditDetail) -> bool:
     return any(isinstance(event, InstanceRerouted) for event in detail.events)
 
 
-def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard]:
-    state = record.state
+def steps_of(
+    state: InstanceState, defn: ValidatedDefinition, taken: Sequence[FlowTaken]
+) -> list[StepBoard]:
     passed = {node_id for flow in taken for node_id in (flow.source, flow.target)}
     resting = {token.node_id for token in state.tokens}
 
@@ -413,7 +416,7 @@ def _steps(record: InstanceRecord, taken: Sequence[FlowTaken]) -> list[StepBoard
 
     reached = [task.node_id for task in state.tasks if task.round >= state.path_from_round]
     steps = []
-    for node_id in dict.fromkeys([*reached, *record.defn.nodes]):
+    for node_id in dict.fromkeys([*reached, *defn.nodes]):
         at = standing_at(state, node_id)
         stopped = at.rejected_by or at.cancelled_for
         steps.append(
@@ -446,7 +449,7 @@ def _request(
         returned_by=rejected_task(state).id if state.status == "returned" else None,
         form=dict(state.form),
         at=[token.node_id for token in state.tokens],
-        steps=_steps(record, taken),
+        steps=steps_of(state, record.defn, taken),
         tasks=[TaskBoard(**dict(view)) for view in task_views(record)],
         taken=[flow.flow_id for flow in taken],
         notified={sent.node_id: sorted(sent.recipients) for sent in notified},

@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import groupby
 from typing import Literal
 
@@ -51,6 +52,7 @@ class History:
     form: Mapping[str, Scalar] | None  # None when only the stored request knows its first form
     commands: tuple[Command, ...]
     events: tuple[tuple[Event, ...], ...]  # of the start, then of each command
+    at: tuple[datetime, ...]  # when the start was called, then each command
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,13 @@ def _history(rows: Sequence[AuditEntry]) -> History | Unverifiable:
         resubmitted = (e for es in events for e in es if isinstance(e, InstanceResubmitted))
         form = next((event.before for event in resubmitted), None)
     return History(
-        started.actor_id, first.process_key, first.version_no, form, tuple(known), events
+        started.actor_id,
+        first.process_key,
+        first.version_no,
+        form,
+        tuple(known),
+        events,
+        tuple(entry.at for entry, _ in calls),
     )
 
 
