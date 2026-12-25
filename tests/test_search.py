@@ -372,7 +372,9 @@ def test_a_place_to_continue_from_has_to_be_visible(busy: Office) -> None:
     hidden = busy.refused("maya", "list_pending_approvals", "NOT_FOUND", after=task)
     missing = busy.refused("maya", "list_pending_approvals", "NOT_FOUND", after="REQ-0099-T1")
     assert hidden["message"].replace(task, "REQ-0099-T1") == missing["message"]
-    busy.refused("maya", "search_requests", "NOT_FOUND", after="REQ-0004")
+    hidden = busy.refused("maya", "search_requests", "NOT_FOUND", after="REQ-0004")
+    missing = busy.refused("maya", "search_requests", "NOT_FOUND", after="REQ-0099")
+    assert hidden["message"].replace("REQ-0004", "REQ-0099") == missing["message"]
 
 
 def test_the_pending_list_has_no_note_when_everything_fits(office: Office) -> None:

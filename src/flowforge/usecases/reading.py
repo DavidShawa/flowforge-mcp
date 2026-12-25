@@ -23,6 +23,7 @@ from flowforge.store import (
 from flowforge.usecases.done import Done
 from flowforge.usecases.guards import (
     check_choice,
+    check_instance_visible,
     check_limit,
     how_to_continue,
     viewer_of,
@@ -88,7 +89,7 @@ def search_requests(
     if process_key is not None:
         visible_process(tx, principal, process_key)
     if after is not None:
-        visible_instance(tx, principal, after)
+        check_instance_visible(tx, principal, after)
     matches, total = find_instances(
         tx,
         principal.user_id,

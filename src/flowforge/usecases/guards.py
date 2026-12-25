@@ -27,15 +27,19 @@ def viewer_of(principal: Principal) -> UserId | None:
     return None if Role.ADMIN in principal.roles else principal.user_id
 
 
-def visible_instance(tx: Tx, principal: Principal, instance_id: str) -> InstanceRecord:
+def check_instance_visible(tx: Tx, principal: Principal, instance_id: str) -> InstanceId:
     """NOT_FOUND for anyone who may not see it, so ids cannot be probed."""
     if not is_visible(tx, InstanceId(instance_id), viewer_of(principal)):
         raise no_instance(instance_id)
-    return load_instance(tx, InstanceId(instance_id))
+    return InstanceId(instance_id)
+
+
+def visible_instance(tx: Tx, principal: Principal, instance_id: str) -> InstanceRecord:
+    return load_instance(tx, check_instance_visible(tx, principal, instance_id))
 
 
 def check_task_visible(tx: Tx, principal: Principal, task_id: TaskId) -> InstanceId:
-    """Like visible_instance. The numbers of tasks can be guessed as easily."""
+    """Like check_instance_visible. The numbers of tasks can be guessed as easily."""
     instance_id = instance_of_task(tx, task_id)
     if not is_visible(tx, instance_id, viewer_of(principal)):
         raise no_task(task_id)

@@ -150,6 +150,18 @@ def test_a_list_takes_as_many_statements_for_one_request_as_for_many(
     assert count() == one
 
 
+def test_a_search_is_continued_with_one_more_look(busy: Office) -> None:
+    """It asks whether the user may see the request to continue after, and does not load it."""
+
+    def count(name: str) -> int:
+        with statements() as seen:
+            CALLS[name](busy)
+        return len(seen)
+
+    count("search, waiting")  # the first call also builds the server
+    assert count("search, next") == count("search, waiting") + 1
+
+
 def test_a_look_at_a_table_without_an_index_is_noticed(busy: Office) -> None:
     [index] = [i for i in metadata.tables["tasks"].indexes if i.name == "tasks_by_instance"]
     with busy.store.write() as tx:
