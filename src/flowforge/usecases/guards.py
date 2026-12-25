@@ -14,6 +14,7 @@ from flowforge.store import (
     VersionRecord,
     instance_of_task,
     is_visible,
+    load_directory,
     load_instance,
     load_process,
     no_instance,
@@ -81,6 +82,32 @@ def check_process_visible(tx: Tx, principal: Principal, key: str) -> None:
             f"No process with key '{key}'. {hint}",
             {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
         )
+
+
+def check_version_visible(tx: Tx, principal: Principal, process_key: str, version_no: str) -> int:
+    """The number is a text, as it is in a URI. One that is no number is one that does not exist."""
+    check_process_visible(tx, principal, process_key)
+    numbers = {str(number): number for number in visible_versions(tx, principal, process_key)}
+    if version_no not in numbers:
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"Process '{process_key}' has no version '{version_no}' that you can see. The newest "
+            f"one is {next(iter(numbers))}.",
+        )
+    return numbers[version_no]
+
+
+def check_inbox_visible(tx: Tx, principal: Principal, user_id: str) -> Principal:
+    """The user whose inbox it is. Only they and admins may see it."""
+    directory = load_directory(tx)
+    if viewer_of(principal) not in (None, user_id) or user_id not in directory.users:
+        raise DomainError(
+            ErrorCode.NOT_FOUND,
+            f"No inbox of a user '{user_id}' that you can see. Your own is "
+            f"flowforge://users/{principal.user_id}/inbox. The tool list_pending_approvals has the "
+            "same.",
+        )
+    return directory.principal(UserId(user_id))
 
 
 def nothing_published(key: str) -> DomainError:

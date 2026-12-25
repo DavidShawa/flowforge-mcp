@@ -8,8 +8,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from flowforge.audit_detail import AuditDetail, Change, read_detail
-from flowforge.core.directory import Principal, UserId
-from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.directory import Principal
 from flowforge.core.state import (
     InstanceCompleted,
     InstanceReturned,
@@ -25,7 +24,6 @@ from flowforge.store import (
     InstanceRecord,
     Tx,
     ids_starting_with,
-    load_directory,
     load_version,
     newest_successes,
     newest_versions,
@@ -34,7 +32,8 @@ from flowforge.usecases.authoring import VersionView, version_view
 from flowforge.usecases.deciding import PendingApprovals, list_pending_approvals
 from flowforge.usecases.done import Done
 from flowforge.usecases.guards import (
-    check_process_visible,
+    check_inbox_visible,
+    check_version_visible,
     sees_drafts,
     viewer_of,
     visible_instance,
@@ -119,16 +118,8 @@ def list_processes(tx: Tx, principal: Principal) -> Done[ProcessList]:
 def get_process_version(
     tx: Tx, principal: Principal, process_key: str, version_no: str
 ) -> Done[VersionView]:
-    """The number is a text, as it is in a URI. One that is no number is one that does not exist."""
-    check_process_visible(tx, principal, process_key)
-    numbers = {str(number): number for number in visible_versions(tx, principal, process_key)}
-    if version_no not in numbers:
-        raise DomainError(
-            ErrorCode.NOT_FOUND,
-            f"Process '{process_key}' has no version '{version_no}' that you can see. The newest "
-            f"one is {next(iter(numbers))}.",
-        )
-    version = load_version(tx, process_key, numbers[version_no])
+    number = check_version_visible(tx, principal, process_key, version_no)
+    version = load_version(tx, process_key, number)
     detail = AuditDetail(version_no=version.version_no)
     return Done(version_view(version), "process", process_key, detail)
 
@@ -195,15 +186,8 @@ def _event(entry: AuditEntry, record: InstanceRecord) -> TimelineEvent:
 
 def get_inbox(tx: Tx, principal: Principal, user_id: str) -> Done[PendingApprovals]:
     """The first page that list_pending_approvals gives that user, for them and for admins."""
-    directory = load_directory(tx)
-    if viewer_of(principal) not in (None, user_id) or user_id not in directory.users:
-        raise DomainError(
-            ErrorCode.NOT_FOUND,
-            f"No inbox of a user '{user_id}' that you can see. Your own is "
-            f"flowforge://users/{principal.user_id}/inbox. The tool list_pending_approvals has the "
-            "same.",
-        )
-    inbox = list_pending_approvals(tx, directory.principal(UserId(user_id))).data
+    owner = check_inbox_visible(tx, principal, user_id)
+    inbox = list_pending_approvals(tx, owner).data
     if inbox.note is not None:  # it is for a caller of the tool, who can continue the list
         shown = len(inbox.items)
         note = (
