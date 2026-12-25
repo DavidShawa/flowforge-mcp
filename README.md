@@ -256,7 +256,7 @@ curl http://127.0.0.1:8322/api/requests
 A request has its `tasks`, with the fields that `get_instance` returns except `node_name`, and `steps`, which says how each step of the process stands:
 
 - `status` is `not_reached`, `pending`, `approved`, `rejected`, `cancelled`, `joining` or `passed`. A step is `joining` while it waits for the other parallel branches. A step that nobody has to approve is `passed` once the request has gone through it.
-- `approved_by`, `waiting_for`, `rejected_by` and `cancelled_for` name the people. A rejection cancels the tasks of the people in `cancelled_for`. After a resubmission, `rejected_by` and `cancelled_for` are empty again.
+- `approved_by`, `waiting_for`, `rejected_by` and `cancelled_for` name the people. A rejection cancels the tasks of the people in `cancelled_for`. After a resubmission, `rejected_by` and `cancelled_for` are empty again. If it started the approvals again, `approved_by` is empty too, and only the new path counts as passed. `path_from_round` of the request is the round in which that last happened, or 1.
 - `transfers` has the last transfer of each task, and `held_by` names who has the request there now. For a returned request, that is the applicant.
 
 The live page draws these values and works out none of them.
@@ -287,7 +287,7 @@ Run requests.
 | `list_pending_approvals` | Lists the tasks that wait for the user, 20 by default and at most 50. Those with a reminder come first, then those of the oldest requests. `applicant` and `process_key` narrow the list, and `after` continues it |
 | `approve_request` | Approves a task, after confirmation |
 | `reject_request` | Sends the request back to its applicant with a reason, after confirmation |
-| `resubmit_request` | Sends a returned request back to its approvers with a corrected form |
+| `resubmit_request` | Sends a returned request back to its approvers with a corrected form. Says whether the approvals started again |
 | `get_instance` | Shows one request: form, tasks, transfers, reminders and who was notified |
 | `search_requests` | Finds requests by status, process, involvement or text, the newest first. `after` continues the list |
 | `transfer_task` | Hands a pending task to another user |
@@ -401,7 +401,8 @@ A dataset is made in a new directory under the temp directory and deleted when t
 
 ## Known limits
 
-- **A resubmission does not repeat earlier decisions.** Gateways that the request has already passed are not decided again. After a rejection, an applicant can raise the amount above a threshold without the extra step. The approvers who are asked again see the new amount, and the audit log keeps the old and the new value.
+- **A process decides whether a changed form starts the approvals again, and by default it does not.** With `resubmission` set to `continue`, or left out, a resubmitted request goes on where it was rejected. Gateways that it has passed are not decided again. So an applicant can raise an amount above a threshold without the extra step, or lower it after finance rejected it without the manager ever seeing the new amount. With `reroute`, a change to any field that a condition reads starts the request again from the start event: every approval on the new path is asked again, and earlier ones no longer count. The example that `get_definition_schema` returns has `reroute`, and the summary before publishing says which of the two a process does. Published versions never change, so a process from before this setting keeps `continue` until an admin publishes a new version, and requests under way keep the version they started with.
+- **`reroute` looks only at fields that a condition reads.** An applicant who changes another field, such as the item, keeps the approvals already given. The audit log has the old and the new value.
 - **The page and REST have no login.** Sign-in protects `/mcp` only. The page and REST show everything to whoever can reach the port. That is why they are off on any address but a local one, unless you add `--with-page`. The Docker image has that option, so `docker run -p 8322:8322` without `127.0.0.1:` shows everything to the network. A reverse proxy on this machine also makes them reachable, even when the server listens on 127.0.0.1.
 - **IPv4 only.** `serve-http` refuses an IPv6 address.
 - **The server has no TLS.** People can sign in at `localhost` and `127.0.0.1`, or through a proxy with TLS that `--public-url` names.
@@ -416,7 +417,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
 - **A request cannot be withdrawn.** It ends only when it is completed.
-- **The validator expects another form after every approval.** A rejected request can come back with other values. So two gateways that test the same field have to agree only when no approval lies between them. With an approval between them, forks and joins have to pair up for every combination of their branches. In rare cases the validator still refuses a process for a path that no request takes, for example when only a date between two neighbouring days would lead there.
+- **The validator can refuse a process for a path that no request takes.** With `resubmission` set to `continue`, a rejected request can come back with other values and does not choose its path again. So two gateways that test the same field have to agree only when no approval lies between them. With an approval between them, forks and joins have to pair up for every combination of their branches. With `reroute`, all gateways on a path read the same values, so approvals make no difference. In rare cases the validator is still too strict, for example when only a date between two neighbouring days would lead to a path.
 
 ## License
 

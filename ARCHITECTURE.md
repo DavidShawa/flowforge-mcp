@@ -245,7 +245,7 @@ def explore(defn: ProcessDefinition, directory: Directory) -> ExplorationReport
 
 `hint` 会被 agent 逐字照做，所以它必须在当前这份定义上是对的。测试把提示应用到定义上再校验一遍。
 
-**排除走不到的分支**：同一字段上互相矛盾的条件，不会被同一份表单同时满足，这样的分支不走。但只在两次审批之间成立：单据被拒后可以换一份表单重新提交，已经过的网关不重新判断，所以隔着审批的两个网关可以给出矛盾的答案。汇合点等来的令牌若来自不同的审批，之后也按未知处理。`tests/test_exploration.py` 用 1,000 个种子让真实引擎走单据（含拒绝和重新提交），检查走过的路径都在穷举之内。仍然保守的地方：日期当作连续的，相邻两天之间也算有值；不同审批来的令牌汇合之后，个别组合实际走不到。
+**排除走不到的分支**：同一字段上互相矛盾的条件，不会被同一份表单同时满足，这样的分支不走。`resubmission` 是 `continue` 时，这只在两次审批之间成立：单据被拒后可以换一份表单重新提交，已经过的网关不重新判断，所以隔着审批的两个网关可以给出矛盾的答案。汇合点等来的令牌若来自不同的审批，之后也按未知处理。`tests/test_exploration.py` 用 1,000 个种子让真实引擎走单据（含拒绝和重新提交），检查走过的路径都在穷举之内。仍然保守的地方：日期当作连续的，相邻两天之间也算有值；不同审批来的令牌汇合之后，个别组合实际走不到。`resubmission` 是 `reroute` 时没有这个限制：网关读的字段一变，单据就从头走，所以一条路径上的网关读到的值都相同，整条路径当作同一份表单。同一个测试文件用 1,000 个种子证明，这时穷举出的路径正好是各份表单会走的路径，不多也不少。
 
 ### 5.3 引擎状态
 
@@ -292,6 +292,7 @@ class InstanceState:
 	next_seq: int                    # 生成 token 和 task 的 id，保证纯函数可重放
 	tokens: tuple[Token, ...]
 	tasks: tuple[Task, ...]
+	path_from_round: int = 1         # 最近一次从起点开始走是第几轮，之前的批准不再算数
 ```
 
 令牌只会停在两种节点上：审批节点和并行汇合点。其他节点在同一步里直接穿过。所以令牌不需要“等待中”这样的状态字段，看它所在节点的类型就知道。
@@ -312,7 +313,8 @@ Command = Approve | Reject | Resubmit | Transfer
 # Approve(task_id, actor, comment | None)、Reject(task_id, actor, comment)、Resubmit(actor, form)
 # Transfer(task_id, actor, receiver, comment | None)
 Event = (FlowTaken | TokensJoined | TaskCreated | TaskApproved | TaskRejected | TaskCancelled
-         | TaskTransferred | Notified | InstanceReturned | InstanceResubmitted | InstanceCompleted)
+         | TaskTransferred | Notified | InstanceReturned | InstanceResubmitted | InstanceRerouted
+         | InstanceCompleted)
 Step = tuple[InstanceState, tuple[Event, ...]]
 
 def start(defn: ValidatedDefinition, directory: Directory,
@@ -342,7 +344,7 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 | --- | --- | --- | --- |
 | `Approve` | 任务的候选人，任务是 `pending` | 任务改成 `approved`。令牌名下没有 `pending` 了，就往前走 | `TaskApproved`，加上往前走产生的事件 |
 | `Reject` | 同上，意见不能为空，只有看不见的字符也算空 | 任务改成 `rejected`，其余 `pending` 的任务改成 `cancelled` 并记下 `cancelled_by`，实例改成 `returned`。令牌不动 | `TaskRejected`、每个被取消的任务一个 `TaskCancelled`、`InstanceReturned` |
-| `Resubmit` | 申请人，实例是 `returned` | 换上新表单，轮次加一。被驳回的和因它取消的任务，各建一个候选人相同的新任务 | `InstanceResubmitted`（轮次、改动前后的整张表单）、每个新任务一个 `TaskCreated` |
+| `Resubmit` | 申请人，实例是 `returned` | 换上新表单，轮次加一。原地继续：被驳回的和因它取消的任务，各建一个候选人相同的新任务。从头重走：见下文 | `InstanceResubmitted`（轮次、改动前后的整张表单）。原地继续时，每个新任务一个 `TaskCreated`。从头重走时，`InstanceRerouted`（改了哪些网关读的字段），加上从起点走出来的事件 |
 | `Transfer` | 任务的候选人，任务是 `pending`，实例是 `running` | 候选人里去掉转交的人，加上接手的人，并记一条 `Handover`。令牌不动，任务仍是 `pending` | `TaskTransferred` |
 
 转交的几条规则：
@@ -351,10 +353,19 @@ def advance(defn: ValidatedDefinition, tokens: tuple[Token, ...],
 - 接手人不合适时不改任何东西，错误的 `details.can_receive` 列出所有可以接手的人。
 - 或签任务有几个候选人时，只换掉转交的那一个，其他人还能批。
 - 单据退回后再提交，新任务沿用转交之后的候选人，也带着原来的转交记录。
-- 要分清哪些转交是带过来的，只有 `handovers_of()` 一个地方。重新提交时，新任务按旧任务的顺序建，排在新一轮的最前面，所以按位置就能找到它替换的是哪个任务，不用在库里多记一列。不能按内容比较：同一个人可以用同一句话把任务转给同一个人两次。
+- 要分清哪些转交是带过来的，只有 `handovers_of()` 一个地方。重新提交时，新任务按旧任务的顺序建，排在新一轮的最前面，所以按位置就能找到它替换的是哪个任务，不用在库里多记一列。还要核对令牌相同：从头重走的那一轮用的是新令牌，它的任务不替换任何旧任务。只看 `path_from_round` 不够，因为它只记最近一次重走，再往前的轮次就分不清了。不能按内容比较：同一个人可以用同一句话把任务转给同一个人两次。
 - 转交可以再转交，也可以转回去。
 
 `Resubmit` 也会像 `start()` 那样按新表单走到底。改过的值可能让单据走向另一个审批节点，那里没人可批就抛 `NO_ASSIGNEE`，单据仍是 `returned`。
+
+重新提交后从哪里继续，由定义里的 `resubmission` 决定：
+
+- `continue`（默认）：在被驳回的节点继续，已走过的网关不重算。没有这一项的旧定义就是它。默认值不写进定义的 JSON，所以旧定义的哈希不变。
+- `reroute`：先比较新旧表单里被条件读到的字段，即 `routing_fields`。都没变，和 `continue` 完全一样。变了任何一个，就清掉全部令牌，换一个新令牌从起点按新表单走，`path_from_round` 记为这一轮。
+
+从头重走之后，`standing_tasks()` 只看 `path_from_round` 起的任务，所以之前的批准不再算数，批过的人也可以在新路径上接手别人的任务。新任务按流程的规则找人，不沿用旧的转交。抄送节点再走到时会再通知一次。新路径上如果没有审批节点，单据当场完成，和新发起一笔一样。
+
+`tests/test_rerouting.py` 用随机流程和随机命令检查：单据不会卡住，完成时算数的批准，正好是用最后那份表单新发起一笔所需要的，而且每个批准看到的都是现在这些值。
 
 | 节点 | 令牌到达时 |
 | --- | --- |
@@ -385,7 +396,7 @@ stateDiagram-v2
 	}
 ```
 
-驳回不移动令牌，只改任务状态和实例状态。重新提交时，在原令牌上为被驳回的和因它取消的任务各建一个新的 `pending` 任务，轮次加一。旧任务留着不改，历史就在任务表里。PRD 4.7 节的三条规则都从这个模型直接得出：回到驳回的节点、已批准的保持有效、已走过的网关不重算。
+驳回不移动令牌，只改任务状态和实例状态。重新提交时，在原令牌上为被驳回的和因它取消的任务各建一个新的 `pending` 任务，轮次加一。旧任务留着不改，历史就在任务表里。`reroute` 流程从头重走时例外：旧令牌全部换掉。PRD 4.7 节 `continue` 的三条规则都从这个模型直接得出：回到驳回的节点、已批准的保持有效、已走过的网关不重算。
 
 ## 6. 边界层
 
@@ -517,7 +528,9 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | 字段 | 内容 |
 | --- | --- |
 | `round` | 第几轮。从 1 开始，每次重新提交加一 |
-| `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，以及告诉 agent 下一步怎么做的 `next_step` |
+| `approvals_count_from_round` | 从第几轮起的批准算数。从头重走过才大于 1 |
+| `last_resubmission` | 最近一次重新提交有没有让审批从头开始，为什么。第一轮是空的 |
+| `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，说明改哪些字段会让审批从头开始的 `on_resubmission`，以及告诉 agent 下一步怎么做的 `next_step` |
 | `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |
 | `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
 | `tasks[].transfers` | 在这个任务上，谁转给了谁，附言是什么，从早到晚 |
@@ -613,7 +626,7 @@ async def approve_request(
 这个设计有四个性质：
 
 - **预检和执行是同一段代码。** 没有单独的 `prepare_approve`，两边的检查不会不一致。
-- **摘要足以让人做决定。** 发布摘要列出全部字段和步骤，以及相对上一版本的增减。会签的步骤写明每个人都要批准。驳回摘要写明单据退回给谁、哪些任务不再等、意见是什么。作者或申请人写的文字都放在 JSON 引号里，节点类型写在引号外，所以名字冒充不了别的内容。
+- **摘要足以让人做决定。** 发布摘要列出全部字段和步骤、驳回后重新提交会怎样，以及相对上一版本的增减。会签的步骤写明每个人都要批准。驳回摘要写明单据退回给谁、哪些任务不再等、意见是什么。作者或申请人写的文字都放在 JSON 引号里，节点类型写在引号外，所以名字冒充不了别的内容。
 - **resolver 只读。** SDK 会重复运行它（第 1 节实测两次），每次都回滚，所以重复运行没有副作用。令牌的签发和消费都在工具体里。
 - **令牌绑定用户确认时看到的内容。** 指纹是工具名、用户、参数、预演结果四者的哈希。执行后、提交前重算，指纹不同就返回 `CONFIRMATION_INVALID`。elicitation 方式走同一个检查，所以用户考虑期间状态变了也不会执行。例如管理员拿到发布令牌之后草稿又被改过，旧令牌失效。预演先于令牌核对，所以对已批准的任务重复使用令牌，得到的是 `INVALID_STATE`。只有催办记录不算进指纹：它不改变用户同意的内容，不该让确认作废。
 
@@ -758,6 +771,7 @@ README 写明了这两点。
 | `processes` | `key`、`name`、`current_version_id` |
 | `process_versions` | `id`、`process_key`、`version_no`、`status`（draft 或 published）、`definition` |
 | `instances` | `id`、`version_id`、`applicant_id`、`status`、`form`、`round`、`next_seq` |
+| `instance_routes` | `instance_id` 为主键、`path_from_round`。只有从头重走过的单据才有一行 |
 | `tokens` | `instance_id` 加 `id` 为主键、`position`、`node_id`、`arrived_via` |
 | `tasks` | `id`、`instance_id`、`position`、`token_id`、`node_id`、`round`、`status`、`acted_by`、`comment`、`cancelled_by` |
 | `task_candidates` | `task_id`、`user_id` |
@@ -779,9 +793,9 @@ README 写明了这两点。
 
 版本的两条不变量放在数据库约束里：一条流程最多一个草稿（部分唯一索引），`store` 不提供修改已发布版本的函数。实例记 `version_id`，所以新版本发布后在途单据仍读旧定义。
 
-`completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
+`completion`、`min` 和 `resubmission` 存在定义的 JSON 里，没有加列。以前发布的版本没有这几项，读出来就是 `any`、没有最小值和 `continue`。`resubmission` 是默认值时也不写进去，所以旧代码仍能读这样的定义。含 `reroute` 的定义旧代码读不了，升级后要重启所有进程。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 

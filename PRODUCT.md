@@ -33,7 +33,7 @@ The workflow system itself is built by the agent. Everything on screen was creat
 
 - The web view is read-only. Everything that changes a request or a process stays in the MCP tools, where the rules for confirmation are.
 - It shows everything in the database, whoever is asking, so it is only served on this machine. On another address, `serve-http` leaves it out unless the operator adds `--with-page`.
-- A rejection returns the whole request to its applicant, and a resubmission starts a new round. The view shows who rejected it, at which step and why, and what the applicant then changed on the form.
+- A rejection returns the whole request to its applicant, and a resubmission starts a new round. The view shows who rejected it, at which step and why, what the applicant then changed on the form, and whether that started all approvals again.
 - In a countersign step everyone has to approve. The view shows who has approved and who is still awaited.
 - An approver can transfer a task. The view shows who handed it to whom, and the note, on the step and in the approvals table.
 - An applicant can remind the approvers. The view shows how often, when last and whom.
