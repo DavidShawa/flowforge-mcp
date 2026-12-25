@@ -223,6 +223,21 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 
 加上构建层的 7 个，一共 19 个工具。
 
+### 6.3 资源与参数补全（已实现）
+
+客户端也可以按 URI 读，权限和工具完全一样。看不到的和不存在的，得到同样的回答。每次读都有审计记录，被拒绝的也有。
+
+| URI | 内容 | 谁能读 |
+| --- | --- | --- |
+| `flowforge://schema/definition` | 定义的 JSON schema 和示例 | 所有人 |
+| `flowforge://processes` | 自己看得到的流程，最多 100 条 | 所有人，草稿只给管理员 |
+| `flowforge://processes/{process_key}/versions/{version_no}` | 流程的某个版本，包括旧版本 | 所有人，草稿只给管理员 |
+| `flowforge://requests/{instance_id}` | 单据详情 | 看得到这笔单的人 |
+| `flowforge://requests/{instance_id}/timeline` | 这笔单的经过，从早到晚，最多最新的 100 件事 | 看得到这笔单的人 |
+| `flowforge://users/{user_id}/inbox` | 这个人的待办第一页 | 本人和管理员 |
+
+server 会补全 `process_key`、`version_no` 和 `instance_id`，最多 100 个，只有自己看得到的。
+
 ## 7. 第一阶段
 
 ### 7.1 范围

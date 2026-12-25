@@ -242,6 +242,24 @@ Run requests.
 | `get_comment_context` | Collects what an agent needs to help word a comment |
 | `simulate_request` | Shows the path and the approvers of a form without creating anything |
 
+## Resources
+
+A client can also read these by URI, as JSON. Each has the `data` of an answer, without the envelope. A read that is refused is an error of the protocol, and its message says what to do next.
+
+| URI | What it has | Who can read it |
+| --- | --- | --- |
+| `flowforge://schema/definition` | The same as `get_definition_schema` | Everyone |
+| `flowforge://processes` | The processes that the user can see, at most 100, with their version numbers | Everyone. Only admins see drafts |
+| `flowforge://processes/{process_key}/versions/{version_no}` | One version of a process, also an older one | Everyone. A draft only admins |
+| `flowforge://requests/{instance_id}` | The same as `get_instance` | The applicant, everyone who has or had a task on it, and admins |
+| `flowforge://requests/{instance_id}/timeline` | What happened to the request, oldest first, at most the newest 100 events | The same people |
+| `flowforge://users/{user_id}/inbox` | The first 20 tasks that wait for that user | That user and admins |
+
+- A thing that the user may not see gets the same answer as one that does not exist.
+- Every read leaves an audit row, also a refused one. It has the name of the tool that tells the same or the most similar thing, and the URI in `detail.resource`.
+- The server completes `process_key`, `version_no` and `instance_id`, with at most 100 values that the user can see. Completion leaves no audit row.
+- Clients may keep the two lists of resources for an hour. They may not keep what they read.
+
 ## Confirmation
 
 Publishing, approving and rejecting need a confirmation. The server first runs the action in a transaction that it rolls back, and writes a summary of the result.
@@ -288,7 +306,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **Wrong passwords make everybody wait.** After five wrong tries in a row, a user has to wait 30 seconds before each further try, whoever made them.
 - **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
 - **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
-- **One SQLite file on one machine.** Look-ups run side by side, and writes happen one at a time. Every tool call writes an audit row, so every call has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
+- **One SQLite file on one machine.** Look-ups run side by side, and writes happen one at a time. Every tool call and every read of a resource writes an audit row, so each has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
 - **It does not run on PostgreSQL.** [docs/bench/postgres.md](docs/bench/postgres.md) lists what a port has to change.
 - **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.

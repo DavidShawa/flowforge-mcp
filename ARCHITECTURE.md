@@ -84,12 +84,13 @@ src/flowforge/
 		confirmations.py 确认令牌
 		sign_ins.py      登录用的五张表：密码、客户端、登录、token、登录记录
 	views.py             单据、任务和审计行的返回形状。工具和页面共用
-	usecases/            每个工具一个函数
+	usecases/            每个工具一个函数，加上只给资源用的几个
 		authoring.py     建草稿、改草稿、校验、发布、派生新草稿，读流程和定义的 schema
 		starting.py      发起，以及重试发起
 		simulating.py    干跑
 		deciding.py      待办、批准、驳回、转交、催办、重新提交、意见素材
 		reading.py       看单据、检索、查审计
+		resources.py     只有资源才显示的内容：流程列表、某个版本、单据经过、某人的待办。还有参数补全
 		guards.py        几个用例共用的检查：能不能看、草稿合不合格、参数对不对
 		done.py          Done：结果，加上审计要记的内容
 	confirm.py           预演、指纹、令牌、摘要
@@ -97,7 +98,8 @@ src/flowforge/
 	signin/              登录：授权服务器、登录页、密码。各文件见 6.1.1
 	calls.py             一次调用外面的全部步骤：身份、角色、确认、事务、审计、信封
 	tools.py             agent 读到的全部文字：server 说明、19 个工具、参数说明
-	server.py            build_server()：把工具和身份装成 MCPServer
+	resources.py         agent 读到的资源文字，缓存提示，补全的入口
+	server.py            build_server()：把工具、资源和身份装成 MCPServer
 	web/                 实时页面和 REST，只读
 		__init__.py      FastAPI 应用、事件流、启动
 		api.py           REST 接口
@@ -124,8 +126,8 @@ docs/bench/baseline.json 改性能之前测到的基线
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
-- `confirm`、`calls`、`tools`、`server` 一层叠一层。`http` 把 `server` 和 `web` 装进一个进程。
-- 只有 `identity`、`signin`、`calls`、`tools`、`server` 和 `http` 用到 MCP SDK。
+- `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`http` 把 `server` 和 `web` 装进一个进程。
+- 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`server` 和 `http` 用到 MCP SDK。
 
 `calls.py` 和 `server.py` 要分开。工具要用 `calls` 里的函数，`build_server()` 又要用工具，放在一个文件里就成了循环导入。
 
@@ -614,7 +616,7 @@ README 写明了这两点。
 
 ### 6.5 审计
 
-每次工具调用写一行，由 `calls.py` 的 `run()` 统一写。用例不直接写审计。
+每次工具调用写一行，每次读资源也写一行，都由 `calls.py` 的 `_audited()` 统一写。`run()` 和 `read()` 都经过它。用例不直接写审计。
 
 | 字段 | 内容 |
 | --- | --- |
@@ -622,7 +624,7 @@ README 写明了这两点。
 | `target_type`、`target_id` | 对哪条流程或哪笔单 |
 | `outcome` | `ok`、`denied`、`failed`、`confirmation_required`、`declined` |
 | `error_code` | 失败时的错误码 |
-| `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。失败的调用没有这一项 |
+| `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。读资源时有 `resource`，即它的 URI。失败的工具调用没有这一项，被拒绝的资源读取只有 `resource` |
 
 `detail` 是存下来的格式，写进去的行不会再改。它的类型是 `audit_detail.py` 的 `AuditDetail`，用例填它，`write_detail()` 写成 JSON，`read_detail()` 读回来，别处不按字符串取里面的键。引擎事件在库里的名字列在同一个文件的 `EVENTS` 里，不跟着类名走。事件的字段名就是存下来的键，改名等于改格式。`tests/test_detail.py` 固定了全部名字，还用四个旧提交写出的真实记录检查旧行读得出来。同一个文件可能被另一个版本的程序写过，所以 `read_detail()` 跳过不认识的键和事件。`get_audit_log` 原样返回存下的 JSON，不会漏掉它们。
 
@@ -639,6 +641,27 @@ README 写明了这两点。
 - **意见素材** `get_comment_context`：返回表单、当前步骤、这笔单上已有的意见和转交附言，以及同一条流程、同一步在别的单据上最近的五个决定。别的单据只取调用者看得到的。server 不写意见，写意见的是 agent，用户同意措辞后才能交上去。
 - **干跑** `simulate_request`：调用真正发起时用的 `start()`，再用 `rest_of_path()` 假设人人批准，走到底。真正发起会被拒绝的，这里用同样的错误码拒绝。返回按顺序排列的节点：审批节点带审批人和 `completion`，条件网关带走了哪条线和原因，抄送节点带收件人，`comes_after` 说明哪些是并行的。单据、任务和通知都不会产生，只有一行审计。
 - **重试发起**：`start_process_instance` 可以带 `idempotency_key`。键按用户分开，和单据在同一个事务里存。同一个用户拿同一个键、同一条流程、同一张表单再调一次，什么都不新建，返回第一次建的那笔单现在的样子，`is_replay` 是 true。键相同但流程或表单不同，返回 `INVALID_INPUT`，并说出那笔单的编号。比的是第一次提交的表单，所以单据后来改过表单也不影响重试。键不会过期。
+
+### 6.7 资源与参数补全
+
+六个资源，都是 JSON，内容是工具返回里 `data` 的那一层，不带信封。文字在 `resources.py`，函数的 docstring 就是描述。
+
+| URI | 用例 | 审计行的 `tool` |
+| --- | --- | --- |
+| `flowforge://schema/definition` | `get_definition_schema` | `get_definition_schema` |
+| `flowforge://processes` | `list_processes`，最多 100 条 | `get_process` |
+| `flowforge://processes/{process_key}/versions/{version_no}` | `get_process_version` | `get_process` |
+| `flowforge://requests/{instance_id}` | `get_instance` | `get_instance` |
+| `flowforge://requests/{instance_id}/timeline` | `get_timeline`，最多最新的 100 件事 | `get_instance` |
+| `flowforge://users/{user_id}/inbox` | `get_inbox`，第一页 20 条 | `list_pending_approvals` |
+
+- **路径和工具一样**：`calls.read()` 和 `run()` 共用 `_audited()`，所以角色表、审计和 `BUSY` 的行为相同。写不进审计行就不给内容，也不给出拒绝。
+- **审计里用工具的名字**：`tool` 一栏记内容相同或最接近的那个工具，URI 记在 `detail.resource`，被拒绝时也记。这样按工具筛选审计、页面上“只是查看”的归类都不用改，又看得出这一行不是工具调用。
+- **看不到等于不存在**：可见规则没有第二份，都在 `guards.py` 和 `store/visibility.py`。看不到的和不存在的，返回同样的错误（协议错误 -32602），差别只有 URI 里的那个名字。版本号按文字比较，不是数字的也按不存在处理。
+- **别的错误**：`BUSY` 和 `INTERNAL_ERROR` 是协议错误 -32603，文字和工具的一样。
+- **单据经过**来自审计里成功的六种改动（`ACTIONS`）。它有时间，`get_instance` 没有。
+- **缓存提示**：SDK 按方法设，不能按 URI 设。两个列表对谁都一样，只随 server 版本变，设为 public、一小时。`resources/read` 里公开的和私有的混在一起，所以设为 private、0，公开的 schema 也不例外。
+- **补全**：只看参数名（`process_key`、`version_no`、`instance_id`），不看它属于哪个模板，所以以后带同名参数的 prompt 也能用。按开头匹配，不分大小写，最多 100 个，只有调用者看得到的。`version_no` 要先选好 `process_key`。补全不写审计：客户端每按一个键就问一次，返回的只有编号和键，都是调用者本来就看得到的。
 
 ## 7. 存储
 
