@@ -19,6 +19,7 @@ from flowforge.store import (
     no_instance,
     no_task,
     process_names,
+    version_numbers,
 )
 
 
@@ -50,10 +51,29 @@ def instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> Instanc
     return load_instance(tx, check_task_visible(tx, principal, task_id))
 
 
+def sees_drafts(principal: Principal) -> bool:
+    return Role.ADMIN in principal.roles
+
+
+def visible_processes(tx: Tx, principal: Principal) -> dict[str, str]:
+    """Names by key. A process that has only a draft is there for those who see drafts."""
+    return process_names(tx, unpublished=sees_drafts(principal))
+
+
+def visible_versions(tx: Tx, principal: Principal, key: str) -> list[int]:
+    """The numbers, newest first, of a process that the caller can see."""
+    return version_numbers(tx, key, draft=sees_drafts(principal))
+
+
 def visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
+    check_process_visible(tx, principal, key)
+    return load_process(tx, key)
+
+
+def check_process_visible(tx: Tx, principal: Principal, key: str) -> None:
     """NOT_FOUND lists what the caller can see. For anyone but an admin, a process that has only a
     draft is not in that list, so it cannot be told from one that does not exist."""
-    known = process_names(tx, unpublished=Role.ADMIN in principal.roles)
+    known = visible_processes(tx, principal)
     if key not in known:
         hint = f"The known keys are: {', '.join(known)}." if known else "None is published yet."
         raise DomainError(
@@ -61,7 +81,6 @@ def visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
             f"No process with key '{key}'. {hint}",
             {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
         )
-    return load_process(tx, key)
 
 
 def nothing_published(key: str) -> DomainError:

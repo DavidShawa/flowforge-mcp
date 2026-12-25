@@ -1,5 +1,6 @@
 """Processes and their versions. No function changes a published version."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,6 +69,41 @@ def load_process(tx: Tx, key: str) -> ProcessRecord:
         current=find_version(tx, process_versions.c.id == row.current_version_id),
         draft=find_version(tx, process_versions.c.process_key == key, is_draft),
     )
+
+
+def newest_versions(tx: Tx, keys: Collection[str]) -> dict[str, dict[VersionStatus, int]]:
+    """By process and status. The newest published version is the current one."""
+    rows = tx.execute(
+        select(
+            process_versions.c.process_key,
+            process_versions.c.status,
+            func.max(process_versions.c.version_no).label("version_no"),
+        )
+        .where(process_versions.c.process_key.in_(keys))
+        .group_by(process_versions.c.process_key, process_versions.c.status)
+    )
+    found: dict[str, dict[VersionStatus, int]] = {key: {} for key in keys}
+    for row in rows:
+        found[row.process_key][row.status] = row.version_no
+    return found
+
+
+def version_numbers(tx: Tx, key: str, *, draft: bool) -> list[int]:
+    """Newest first. The draft is optional."""
+    query = select(process_versions.c.version_no).where(process_versions.c.process_key == key)
+    if not draft:
+        query = query.where(process_versions.c.status == "published")
+    return list(tx.scalars(query.order_by(process_versions.c.version_no.desc())))
+
+
+def load_version(tx: Tx, key: str, version_no: int) -> VersionRecord:
+    """Raises NOT_FOUND."""
+    found = find_version(
+        tx, process_versions.c.process_key == key, process_versions.c.version_no == version_no
+    )
+    if found is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"Process '{key}' has no version {version_no}.")
+    return found
 
 
 def versions_of(tx: Tx, key: str) -> list[VersionRecord]:

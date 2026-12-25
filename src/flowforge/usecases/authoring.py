@@ -26,7 +26,12 @@ from flowforge.store import (
     replace_draft,
 )
 from flowforge.usecases.done import Done
-from flowforge.usecases.guards import check_draft, nothing_published, visible_process
+from flowforge.usecases.guards import (
+    check_draft,
+    nothing_published,
+    sees_drafts,
+    visible_process,
+)
 
 DEFINITION_RULES = (
     "Exclusive branches must meet at one node before a parallel fork. A parallelGateway with "
@@ -158,10 +163,8 @@ def get_process(tx: Tx, principal: Principal, process_key: str) -> Done[ProcessV
     view = ProcessView(
         key=process.key,
         name=process.name,
-        current=_version_view(process.current) if process.current else None,
-        draft=_version_view(process.draft)
-        if process.draft and Role.ADMIN in principal.roles
-        else None,
+        current=version_view(process.current) if process.current else None,
+        draft=version_view(process.draft) if process.draft and sees_drafts(principal) else None,
     )
     return Done(view, "process", process_key)
 
@@ -204,7 +207,7 @@ def _sha256(definition: ProcessDefinition) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _version_view(version: VersionRecord) -> VersionView:
+def version_view(version: VersionRecord) -> VersionView:
     return VersionView(
         version_no=version.version_no,
         status=version.status,
