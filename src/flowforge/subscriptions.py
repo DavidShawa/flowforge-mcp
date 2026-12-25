@@ -40,8 +40,8 @@ from flowforge.resources import (
     REQUEST_TIMELINE,
     USER_INBOX,
 )
-from flowforge.store import Tx, newest_audit_id
-from flowforge.usecases.changes import changes_after
+from flowforge.store import LogPlace, Tx, newest_place
+from flowforge.usecases.changes import Changes, changes_after
 from flowforge.usecases.guards import (
     check_inbox_visible,
     check_instance_visible,
@@ -99,9 +99,10 @@ class Subscriptions(MethodMiddleware):
             self,
             OutgoingMiddleware(self._check_delivery),
         ]
-        self._streams = 0
-        self._last_id: int | None = None  # the newest audit row that was dealt with
-        self._turn = anyio.Lock()
+        self._followed: dict[object, Sequence[str]] = {}  # by stream, without those of nothing
+        self._last: LogPlace | None = None  # in the audit log, up to where the streams were told
+        self._telling = anyio.Lock()  # for whoever moves it
+        self._turn = anyio.Lock()  # at looking
 
     async def on_subscriptions_listen(
         self,
@@ -114,24 +115,34 @@ class Subscriptions(MethodMiddleware):
         uris = params.notifications.resource_subscriptions
         if not uris:
             return await call_next(ctx, params)
-        self._streams += 1
+        readable = await to_thread.run_sync(self._readable, uris)
+        params.notifications.resource_subscriptions = readable
+        if not readable:
+            return await call_next(ctx, params)
+        stream = object()
         try:
-            newest, readable = await to_thread.run_sync(self._admit, uris)
-            params.notifications.resource_subscriptions = readable
-            if not readable:
-                return await call_next(ctx, params)
-            if self._last_id is None:
-                self._last_id = newest
+            await self._join(stream, readable)
             return await self._while_looking(partial(call_next, ctx, params))
         finally:
-            self._streams -= 1
-            if not self._streams:
-                self._last_id = None
+            self._followed.pop(stream, None)
 
-    def _admit(self, uris: Sequence[str]) -> tuple[int, list[str]]:
+    def _readable(self, uris: Sequence[str]) -> list[str]:
         principal = resolve_principal(self._app)
         with self._app.store.read() as tx:
-            return newest_audit_id(tx), [uri for uri in uris if _may_read(tx, principal, uri)]
+            return [uri for uri in uris if _may_read(tx, principal, uri)]
+
+    async def _join(self, stream: object, uris: Sequence[str]) -> None:
+        """The others are first told what has changed until now, so the new one is not told that."""
+        async with self._telling:
+            if self._followed:
+                await self._tell_changes()
+            else:
+                self._last = await to_thread.run_sync(self._newest_place)
+            self._followed[stream] = uris
+
+    def _newest_place(self) -> LogPlace | None:
+        with self._app.store.read() as tx:
+            return newest_place(tx)
 
     async def _while_looking(self, serve: Callable[[], Any]) -> SubscriptionsListenResult:
         end: SubscriptionsListenResult | MCPError
@@ -154,7 +165,8 @@ class Subscriptions(MethodMiddleware):
                     try:
                         is_behind = await to_thread.run_sync(changed) or is_behind
                         if is_behind:
-                            await self._publish_changes()
+                            async with self._telling:
+                                await self._tell_changes()
                         is_behind = is_failing = False
                     except Exception:
                         if not is_failing:
@@ -162,16 +174,21 @@ class Subscriptions(MethodMiddleware):
                         is_failing = True
                     await anyio.sleep(POLL_SECONDS)
 
-    async def _publish_changes(self) -> None:
-        last_id, uris = await to_thread.run_sync(self._changed_uris)
+    async def _tell_changes(self) -> None:
+        changes = await to_thread.run_sync(self._changes)
+        if changes.everything:
+            uris = sorted({uri for followed in self._followed.values() for uri in followed})
+        else:
+            uris = self._changed_uris(changes)
         for uri in uris:
             await self.bus.publish(ResourceUpdated(uri=uri))
-        self._last_id = last_id  # last, so the next in turn repeats what was cut short
+        self._last = changes.last  # last, so the next in turn repeats what was cut short
 
-    def _changed_uris(self) -> tuple[int, list[str]]:
-        assert self._last_id is not None, "a stream is open"
+    def _changes(self) -> Changes:
         with self._app.store.read() as tx:
-            changes = changes_after(tx, self._last_id)
+            return changes_after(tx, self._last)
+
+    def _changed_uris(self, changes: Changes) -> list[str]:
         uris = [
             template.format(instance_id=instance_id)
             for instance_id in sorted(changes.requests)
@@ -184,7 +201,7 @@ class Subscriptions(MethodMiddleware):
         ]
         if changes.published:
             uris.append(PROCESSES)
-        return changes.last_id, uris
+        return uris
 
     async def _check_delivery(
         self, message: MCPMessage[ServerRequestContext[Any]], call_next: SendNext

@@ -44,7 +44,7 @@ from test_web_server import FORM, connect, serving
 
 from flowforge import subscriptions
 from flowforge.seed import USERS as EVERYBODY
-from flowforge.store import Store
+from flowforge.store import Store, Tx
 
 __all__ = ["filled"]  # a fixture
 
@@ -310,9 +310,18 @@ async def test_a_change_of_something_hidden_is_not_told_whatever_became_of_the_t
 
 
 class WatchedStore(Store):
-    """Counts the watchers, and how often they look."""
+    """Counts the watchers, and how often they look. While it is blind, they see no change, as
+    between two looks. While it is broken, nothing can be read."""
 
     opened = closed = looks = 0
+    is_blind = is_broken = False
+
+    @contextmanager
+    def read(self) -> Iterator[Tx]:
+        if self.is_broken:
+            raise OSError("disk trouble")
+        with super().read() as tx:
+            yield tx
 
     @contextmanager
     def watch(self) -> Iterator[Callable[[], bool]]:
@@ -321,7 +330,7 @@ class WatchedStore(Store):
 
             def look() -> bool:
                 self.looks += 1
-                return changed()
+                return not self.is_blind and changed()
 
             try:
                 yield look
@@ -332,6 +341,11 @@ class WatchedStore(Store):
         enough = self.looks + times
         with anyio.fail_after(PATIENCE):
             while self.looks < enough:
+                await anyio.sleep(0.001)
+
+    async def left_alone(self) -> None:
+        with anyio.fail_after(PATIENCE):
+            while self.closed < self.opened:
                 await anyio.sleep(0.001)
 
 
@@ -355,9 +369,7 @@ async def test_an_idle_server_asks_no_table(watched: WatchedStore) -> None:
             with statements() as seen:
                 await watched.looked(20)
             assert seen == []
-        with anyio.fail_after(PATIENCE):
-            while watched.closed < watched.opened:
-                await anyio.sleep(0.001)
+        await watched.left_alone()
         assert watched.opened == 1
 
 
@@ -386,6 +398,34 @@ async def test_the_next_stream_takes_over_the_watcher_and_misses_nothing(
             await act(filled.approve, "maya")
             assert await next_uri(subscription) == REQUEST
             assert watched.opened == 2
+
+
+async def test_a_stream_that_follows_nothing_does_not_keep_old_changes_for_the_next_one(
+    filled: Office, watched: WatchedStore
+) -> None:
+    async with clients(watched, "http", "auto", (UNRELATED, APPROVER, APPLICANT)) as desk:
+        async with following(desk[UNRELATED], REQUEST.replace("0001", "9999")) as nothing:
+            assert nothing.honored == types.SubscriptionFilter()
+            async with following(desk[APPROVER], REQUEST):
+                await watched.looked(3)
+            await watched.left_alone()
+            await act(filled.approve, "maya")
+            async with following(desk[APPLICANT], REQUEST, PROCESSES) as subscription:
+                assert await told(filled, subscription) == set()
+
+
+async def test_who_joins_others_is_not_told_what_changed_before(
+    filled: Office, watched: WatchedStore
+) -> None:
+    async with clients(watched, "http", "auto", (APPROVER, APPLICANT)) as desk:
+        async with following(desk[APPROVER], REQUEST, PROCESSES) as first:
+            await watched.looked(3)
+            watched.is_blind = True
+            await act(filled.approve, "maya")
+            async with following(desk[APPLICANT], REQUEST, PROCESSES) as second:
+                watched.is_blind = False
+                assert await told(filled, second) == set()
+                assert await told_until(first, PROCESSES) == {REQUEST}
 
 
 async def test_nothing_is_told_before_the_commit(filled: Office, watched: WatchedStore) -> None:
@@ -426,6 +466,36 @@ async def test_a_reset_does_not_silence_what_comes_after_it(filled: Office) -> N
             await act(filled.store.reset)
             await act(filled.publish, purchase())
             assert await next_uri(subscription) == PROCESSES
+
+
+async def test_a_reset_is_noticed_when_new_rows_have_reached_the_old_ids(
+    office: Office, watched: WatchedStore
+) -> None:
+    """Everything that is followed and still readable counts as changed."""
+    everything = (SCHEMA, PROCESSES, PUBLISHED, REQUEST, TIMELINE, INBOX)
+    await act(office.store.reset)
+    await act(office.publish, purchase())
+    await act(office.buy)
+    async with clients(watched, "in process", "auto", (ADMIN,)) as one:
+        async with following(one[ADMIN], *everything) as subscription:
+            assert subscription.honored.resource_subscriptions == list(everything)
+            await watched.looked(3)
+            watched.is_blind = True
+            await act(office.store.reset)
+            await act(office.publish, purchase())
+            for _ in range(2):
+                await act(office.buy)
+            watched.is_blind = False
+            assert {await next_uri(subscription) for _ in everything} == set(everything)
+
+
+async def test_a_reset_tells_nothing_about_what_is_gone(
+    filled: Office, watched: WatchedStore
+) -> None:
+    async with clients(watched, "in process", "auto", (APPLICANT,)) as one:
+        async with following(one[APPLICANT], REQUEST, TIMELINE, PROCESSES) as subscription:
+            await act(filled.store.reset)
+            assert await told_until(subscription, PROCESSES) == set()
 
 
 # --- Real processes, and clients of the older protocol ---

@@ -40,6 +40,14 @@ class CallStats:
     result_bytes: int
 
 
+@dataclass(frozen=True)
+class LogPlace:
+    """A row of the log. The time tells it from one that got the same id after a reset."""
+
+    id: int
+    at: datetime
+
+
 def insert_audit(tx: Tx, entry: AuditEntry) -> int:
     """Returns the id of the row."""
     id_: int = tx.scalars(insert(audit_log).values(asdict(entry)).returning(audit_log.c.id)).one()
@@ -159,17 +167,25 @@ def newest_audit_id(tx: Tx) -> int:
     return tx.scalar(select(func.max(audit_log.c.id))) or 0
 
 
+def newest_place(tx: Tx) -> LogPlace | None:
+    """None when the log is empty."""
+    newest = select(audit_log.c.id, audit_log.c.at).order_by(audit_log.c.id.desc()).limit(1)
+    row = tx.execute(newest).first()
+    return None if row is None else LogPlace(row.id, row.at)
+
+
 def successes_after(
-    tx: Tx, last_id: int, tools: Collection[str]
-) -> tuple[int, Sequence[AuditEntry]]:
-    """The calls of these tools since the row with this id, oldest first, and the newest id now."""
-    newest = newest_audit_id(tx)
-    if newest < last_id:  # after a reset the ids start again
-        last_id = 0
-    found = list_audit(
+    tx: Tx, last: LogPlace | None, tools: Collection[str]
+) -> Sequence[AuditEntry] | None:
+    """The calls of these tools since that row, oldest first. None means the start of the log.
+
+    Returns None when that row is not there any more, because the database was reset.
+    """
+    if last and tx.scalar(select(audit_log.c.at).where(audit_log.c.id == last.id)) != last.at:
+        return None
+    return list_audit(
         tx,
-        audit_log.c.id > last_id,
+        audit_log.c.id > (last.id if last else 0),
         unindexed(audit_log.c.outcome) == "ok",
         audit_log.c.tool.in_(tools),
     )
-    return newest, found

@@ -321,7 +321,8 @@ A client that speaks protocol 2026-07-28 can follow these URIs with `subscriptio
 - A change to a request is told for the request and its timeline, and for the inbox of everyone who gets a task, loses one or is reminded of one.
 - A change to a version of a process is told for that version. Publishing one is also told for `flowforge://processes`. A new draft is not told there.
 - The acknowledgement lists the URIs that the client now follows. One that the user may not read is missing from it, in the same way as one that does not exist.
-- The right to read is checked again before each notice. Over HTTP, the subscription ends with an error at the next notice when its token has expired or its sign-in has ended. The client then subscribes again with a new token.
+- The right to read is checked again before each notice. Whoever has lost it hears nothing. Over HTTP, the subscription of someone who still has it ends with an error at the next notice when its token has expired or its sign-in has ended. The client then subscribes again with a new token.
+- After `flowforge reset`, everything that a client follows and can still read is told once as changed.
 - Notices are not kept. After a break, a client reads what it follows again.
 - Clients of an older protocol cannot subscribe. The server does not offer it to them, and answers `resources/subscribe` with "Method not found". They can read everything as before.
 

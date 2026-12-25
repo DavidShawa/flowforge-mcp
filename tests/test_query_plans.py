@@ -13,7 +13,7 @@ from sqlalchemy import Engine, event
 from flowforge import usecases
 from flowforge.__main__ import find_principal
 from flowforge.core.directory import UserId
-from flowforge.store import Store, visibility
+from flowforge.store import Store, newest_place, visibility
 from flowforge.store.schema import metadata
 from flowforge.usecases.changes import changes_after
 from flowforge.web.board import read_requests
@@ -100,7 +100,7 @@ def resource(usecase: Callable[..., object], user: str, *arguments: Any) -> Call
 
 def changes(office: Office) -> object:
     with office.store.read() as tx:
-        return changes_after(tx, 1)
+        return changes_after(tx, newest_place(tx))
 
 
 FORM = {"item": "Oscilloscope", "amount": 8000}

@@ -13,22 +13,26 @@ from flowforge.core.state import (
     TaskTransferred,
 )
 from flowforge.policy import POLICY, READ_ONLY
-from flowforge.store import Tx, candidates_of, successes_after
+from flowforge.store import LogPlace, Tx, candidates_of, newest_place, successes_after
 
 
 @dataclass
 class Changes:
-    last_id: int  # of the newest audit row that they include
+    last: LogPlace | None  # of the newest audit row that they include
+    everything: bool = False  # after a reset, when nobody knows any more what changed
     requests: set[str] = field(default_factory=set)
     inboxes: set[UserId] = field(default_factory=set)
     versions: set[tuple[str, int]] = field(default_factory=set)  # process keys and numbers
     published: bool = False
 
 
-def changes_after(tx: Tx, last_id: int) -> Changes:
+def changes_after(tx: Tx, last: LogPlace | None) -> Changes:
     """A call and its row are committed together, so there is no row of a call that was undone."""
-    newest, entries = successes_after(tx, last_id, POLICY.keys() - READ_ONLY)
-    changes = Changes(newest)
+    entries = successes_after(tx, last, POLICY.keys() - READ_ONLY)
+    changes = Changes(newest_place(tx))
+    if entries is None:
+        changes.everything = True
+        return changes
     ended: set[TaskId] = set()
     for entry in entries:
         detail = read_detail(entry.detail)
