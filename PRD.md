@@ -324,7 +324,7 @@ server 会补全 `process_key`、`version_no` 和 `instance_id`，最多 100 个
   - 检索、拟意见素材、转交、催办、审计查询，见 6.2 和 4.8。
   - simulate 干跑、幂等键，见 4.9。
   - Streamable HTTP：`flowforge serve-http`。一个进程，一个端口，默认 127.0.0.1:8322。MCP 在 `/mcp`，要登录。监听别人够得着的地址时，默认只有 `/mcp`、`/health` 和登录用的地址。远程客户端用的主机名或地址，用 `--allow-host` 加进来。只支持 IPv4。
-  - REST：`/health`、`/api/processes`、`/api/requests`、`/api/requests/{id}`、`/api/audit`。只能读，和页面在同一个端口，不要登录，显示全部数据，所以默认只给本机用。监听别人够得着的地址时，要加 `--with-page` 才有页面和 `/api/*`。
+  - REST：`/health`、`/api/processes`、`/api/requests`、`/api/requests/{id}`、`/api/audit`、`/api/pipeline`。只能读，和页面在同一个端口，不要登录，显示全部数据，所以默认只给本机用。监听别人够得着的地址时，要加 `--with-page` 才有页面和 `/api/*`。
   - Docker 和 docker-compose 的文件。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
   - 英文 README，带架构图、工具清单、快速开始、演示 GIF 和已知限制。
   - 上面每一项的 pytest。
