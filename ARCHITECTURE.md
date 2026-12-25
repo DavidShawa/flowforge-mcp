@@ -533,6 +533,7 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | `last_resubmission` | 最近一次重新提交有没有让审批从头开始，为什么。第一轮是空的 |
 | `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，说明改哪些字段会让审批从头开始的 `on_resubmission`，以及告诉 agent 下一步怎么做的 `next_step` |
 | `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |
+| `tasks[].approval_no_longer_counts` | 只在从头重走之前的批准上出现，值是 `true`。这样的任务 `status` 仍是 `approved` |
 | `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
 | `tasks[].transfers` | 在这个任务上，谁转给了谁，附言是什么，从早到晚 |
 | `tasks[].inherited_transfers` | 重新提交前，在它替换的旧任务上发生的转交，内容同上 |

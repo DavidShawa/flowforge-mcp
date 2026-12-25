@@ -473,6 +473,30 @@ def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_pat
     assert list(row["detail"]["changes"]) == ["amount"]
 
 
+def test_a_task_says_when_its_approval_no_longer_counts(lowered: Office) -> None:
+    def marked(view: Any) -> list[tuple[int, str, bool | None]]:
+        return [
+            (task["round"], task["status"], task.get("approval_no_longer_counts"))
+            for task in view["tasks"]
+        ]
+
+    assert marked(lowered.show("maya")) == [
+        (1, "approved", True),
+        (1, "rejected", None),
+        (2, "pending", None),
+    ]
+    assert marked(lowered.approve("maya"))[2] == (2, "approved", None)
+
+
+def test_an_approval_that_still_counts_after_a_resubmission_is_not_marked(office: Office) -> None:
+    office.buy(20_000)
+    office.approve("maya")
+    office.reject("fiona", "Too expensive")
+    tasks = office.resubmit(500)["tasks"]
+    assert [task["status"] for task in tasks] == ["approved", "rejected", "pending"]
+    assert not any("approval_no_longer_counts" in task for task in tasks)
+
+
 def test_the_list_of_waiting_tasks_says_that_a_request_came_back_and_how(
     empty_office: Office,
 ) -> None:

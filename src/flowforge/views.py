@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from flowforge.core.definition import Completion, Scalar, UserTask
 from flowforge.core.describe import literal, resubmission_rule
@@ -57,6 +57,8 @@ class TaskView(BaseModel):
     node_name: str
     round: int
     status: TaskStatus
+    # Only there when it is true: the request has started again since this approval.
+    approval_no_longer_counts: bool = Field(default=False, exclude_if=lambda gone: not gone)
     candidates: list[str]
     acted_by: str | None
     comment: str | None
@@ -156,6 +158,8 @@ def task_views(record: InstanceRecord) -> list[TaskView]:
             node_name=nodes[task.node_id].name,
             round=task.round,
             status=task.status,
+            approval_no_longer_counts=task.status == "approved"
+            and task.round < state.path_from_round,
             candidates=sorted(task.candidates),
             acted_by=task.acted_by,
             comment=task.comment,

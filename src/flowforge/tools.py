@@ -49,7 +49,8 @@ from flowforge.views import MAX_AUDIT_ROWS, InstanceView
 INSTRUCTIONS = """
 Build approval processes, then run them. An admin writes a definition, publishes it, and people
 start requests on it and approve or reject them. A rejected request goes back to its applicant,
-who can correct and resubmit it. Who you act for is fixed by the connection.
+who can correct and resubmit it. A request starts in round 1, and every resubmission begins its
+next round. Who you act for is fixed by the connection.
 Every tool answers with {ok, data, error}. When ok is false, error.code says why and error.message
 says what to do about it.
 To find a process, call get_process with your best guess of its key. If there is no such process,
@@ -554,8 +555,8 @@ def get_instance(ctx: Ctx, instance_id: InstanceKey) -> ToolResult[InstanceView]
     why, and what the applicant does next. The transfers of a task say who handed it to whom,
     and its inherited_transfers are those from before the request was resubmitted.
     A resubmission can start all approvals again, and data.last_resubmission says whether the last
-    one did. An approval counts only if the round of its task is data.approvals_count_from_round or
-    later.
+    one did. Approvals from rounds before data.approvals_count_from_round no longer count. Their
+    tasks keep the status approved, and only they have approval_no_longer_counts.
     A request that starts again can notify the same people again, and times_notified counts that.
     data.reminders lists when the applicant reminded the approvers.
 
