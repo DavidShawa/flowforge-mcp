@@ -30,11 +30,20 @@ from flowforge.store.confirmations import (
 )
 from flowforge.store.database import Store, StoreBusy, Tx, load_directory
 from flowforge.store.feed import Watcher
+from flowforge.store.history import (
+    History,
+    Unverifiable,
+    Verdict,
+    frames,
+    load_histories,
+    verify_instances,
+)
 from flowforge.store.instances import (
     TASK_ID,
     InstanceRecord,
     Reminder,
     UsedKey,
+    all_instances,
     candidates_of,
     find_key,
     insert_instance,
@@ -105,6 +114,7 @@ __all__ = [
     "ClientRecord",
     "ConfirmationToken",
     "Decision",
+    "History",
     "InstanceRecord",
     "Involvement",
     "LogPlace",
@@ -122,10 +132,13 @@ __all__ = [
     "TokenKind",
     "Transport",
     "Tx",
+    "Unverifiable",
     "UsedKey",
+    "Verdict",
     "VersionRecord",
     "Watcher",
     "audit_after",
+    "all_instances",
     "candidates_of",
     "draft_of",
     "end_sign_ins",
@@ -134,6 +147,7 @@ __all__ = [
     "find_instances",
     "find_key",
     "find_token",
+    "frames",
     "ids_starting_with",
     "insert_audit",
     "insert_call_stats",
@@ -153,6 +167,7 @@ __all__ = [
     "is_visible",
     "list_audit",
     "load_directory",
+    "load_histories",
     "load_instance",
     "load_instances",
     "load_notifications",
@@ -187,6 +202,7 @@ __all__ = [
     "successes_after",
     "successes_on_instances",
     "tasks_awaiting",
+    "verify_instances",
     "version_numbers",
     "versions_of",
 ]

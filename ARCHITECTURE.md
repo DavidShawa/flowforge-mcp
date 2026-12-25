@@ -67,6 +67,7 @@ src/flowforge/
 		form.py          parse_form()、条件求值
 		state.py         一笔单的状态、命令和事件，只有类型
 		engine.py        start()、apply()、advance()：从一个状态到下一个状态
+		replay.py        replay()：从最初的表单和命令重放一笔单，每条命令一帧。differences() 比两个状态
 		directory.py     Principal、Directory
 		text.py          哪些字符看得见，一段文字算不算空白，客户端自报的名字怎样才能给人看
 		errors.py        ErrorCode、DomainError
@@ -82,6 +83,7 @@ src/flowforge/
 		visibility.py    谁能看哪些单据，以及用到这条规则的查询
 		audit.py         审计记录
 		feed.py          Watcher：发现任何进程的提交，给订阅和实时页面用
+		history.py       从审计记录还原一笔单的表单和命令，重放后和存下的状态比较
 		confirmations.py 确认令牌
 		sign_ins.py      登录用的五张表：密码、客户端、登录、token、登录记录
 	views.py             单据、任务和审计行的返回形状。工具和页面共用
@@ -114,7 +116,7 @@ src/flowforge/
 		stream.py        事件流：先发整块内容，再只发变化
 		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
-	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | reset
+	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | verify | reset
 tests/
 README.md                英文说明
 docs/demo.md             手动演示步骤，有测试照着跑
@@ -633,13 +635,21 @@ README 写明了这两点。
 | `target_type`、`target_id` | 对哪条流程或哪笔单 |
 | `outcome` | `ok`、`denied`、`failed`、`confirmation_required`、`declined` |
 | `error_code` | 失败时的错误码 |
-| `detail` | 审批、驳回或转交的意见，引擎事件列表。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。读资源时有 `resource`，即它的 URI。由 prompt 读的还有 `prompt`，即 prompt 的名字。失败的工具调用没有这一项，被拒绝的资源读取只有 `resource` 和 `prompt` |
+| `detail` | 审批、驳回或转交的意见，引擎事件列表。发起时有 `form`，即最初提交的表单。重新提交时有 `changes`，按字段记改动前后的值。催办时有 `recipients`。重试发起时有 `is_replay`。干跑时有走过的节点。读资源时有 `resource`，即它的 URI。由 prompt 读的还有 `prompt`，即 prompt 的名字。失败的工具调用没有这一项，被拒绝的资源读取只有 `resource` 和 `prompt` |
 
 `detail` 是存下来的格式，写进去的行不会再改。它的类型是 `audit_detail.py` 的 `AuditDetail`，用例填它，`write_detail()` 写成 JSON，`read_detail()` 读回来，别处不按字符串取里面的键。引擎事件在库里的名字列在同一个文件的 `EVENTS` 里，不跟着类名走。事件的字段名就是存下来的键，改名等于改格式。`tests/test_detail.py` 固定了全部名字，还用四个旧提交写出的真实记录检查旧行读得出来。同一个文件可能被另一个版本的程序写过，所以 `read_detail()` 跳过不认识的键和事件。`get_audit_log` 原样返回存下的 JSON，不会漏掉它们。
 
 成功的那一行与业务改动在同一个事务里提交。被拒绝和失败的那一行单独一个事务，因为业务事务已经回滚。越权尝试因此也留痕。查不到或看不到的单据和任务，记的是 `failed` 和 `NOT_FOUND`，不是 `denied`。失败的那一行写不进去时，缺的那一行记到 stderr，客户端仍拿到信封。拒绝的内容可能透露库里有什么，所以这一行等不到写锁时，客户端拿到的是 `BUSY`，不是那个拒绝。查询类工具还要更严：不管什么原因写不进去，都不给出拒绝，别的故障返回 `INTERNAL_ERROR`。
 
 没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。登录和退出不是工具调用，记在 `sign_in_events`，不在这里。
+
+**审计能自证。** `flowforge verify` 只读打开库，在一个读事务里从审计行还原每笔单的最初表单和命令，用引擎重放，再和存下的状态比较。结果有三种：
+
+- `matched`：每一步的事件和记录的一样，最后的状态和存下的一样。
+- `mismatched`：不一样，或者引擎拒绝了记录里成功的命令。退出码是 1。
+- `unverifiable`：记录里没有发起那一行，有一行这个版本读不全，或者公司的人和角色后来变了。审批人是按重放时的公司算的，库里不存过去的公司，所以走的路一样、只是问的人不同时，不能算状态错了。
+
+`form` 是后加的键。老的发起行没有它，就取第一次重新提交记下的 `before`，再没有才取单据现在的表单。最后这种情况，表单本身等于没有验证，输出里单独计数。`verify` 从 `instances` 出发，所以发现不了整笔被删掉的单。
 
 ### 6.5.1 一次调用的各个阶段
 

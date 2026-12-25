@@ -60,6 +60,7 @@ class AuditDetail(BaseModel):
 
     task_id: str | None = None
     comment: str | None = None
+    form: dict[str, Scalar] | None = None  # as first submitted. Only for a start
     changes: dict[str, Change] | None = None  # to the form, by field. Only for a resubmission
     process_key: str | None = None
     version_no: int | None = None
@@ -91,6 +92,12 @@ def read_detail(stored: Mapping[str, Any] | None) -> AuditDetail:
         if name in AuditDetail.model_fields and _fits(name, value):
             kept[name] = value
     return AuditDetail.model_validate(kept)
+
+
+def read_whole_detail(stored: Mapping[str, Any] | None) -> AuditDetail | None:
+    """None when this version cannot read all of it. For a reader that must not miss anything."""
+    detail = read_detail(stored)
+    return detail if write_detail(detail) == (stored or {}) else None
 
 
 def _listed(value: Any) -> list[Any]:

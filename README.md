@@ -360,6 +360,15 @@ Beside each row, `audit_log_stats` has how the call went:
 
 It has no arguments, form values, comments or tokens. Rows from before this table existed have no such data. The live page shows it under **Calls**, and `GET /api/pipeline` returns it. No tool does.
 
+The log is enough to rebuild a request. `flowforge verify` runs each request again through the engine, from the form and the commands in its log rows, and compares the end with what is stored:
+
+```sh
+uv run flowforge verify               # every request
+uv run flowforge verify --sample 500  # 500 of them, picked at random
+```
+
+It opens the file read-only, and a server can go on working meanwhile. It ends with status 1 when a request is **mismatched**: the stored state, the engine or the log disagrees with the others. A request is **unverifiable** when its start is not in the log, when this version cannot read one of its rows, or when the people or roles of the company have changed so that the engine would ask others today. Rows from before the log kept the first form take it from the first resubmission, or else from the stored request, and the output counts the latter.
+
 If an OpenTelemetry exporter is installed, each stage is also a span under the one that the MCP SDK makes for the message.
 
 ## Run the checks

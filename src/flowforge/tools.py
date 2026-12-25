@@ -618,8 +618,9 @@ def get_audit_log(
     request gets its rows, look-ups and refused calls included. Without one it covers everything,
     and only an admin can do that. It changes nothing, but this call gets a row of its own.
 
-    detail has what the tool recorded, such as the comment, the values that a resubmission changed,
-    and the events. It is empty for a call that did not succeed, and error_code says why it did not.
+    detail has what the tool recorded, such as the comment, the form that a request started with,
+    the values that a resubmission changed, and the events. It is empty for a call that did not
+    succeed, and error_code says why it did not.
     Reading a resource counts as a call of the tool that tells the same, with its URI in
     detail.resource, even when it was refused.
     When data.note is set, there were more rows than the limit.

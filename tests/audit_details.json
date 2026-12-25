@@ -65,5 +65,8 @@
   ],
   "prompts": [
     {"resource": "flowforge://requests/REQ-0001", "prompt": "explain_request"}
+  ],
+  "replay": [
+    {"form": {"item": "Oscilloscope", "amount": 8000}, "process_key": "purchase_approval", "version_no": 1, "events": [{"type": "FlowTaken", "flow_id": "to_manager", "source": "submitted", "target": "manager_approval"}, {"type": "TaskCreated", "task_id": "REQ-0001-T2", "node_id": "manager_approval", "candidates": ["maya"]}]}
   ]
 }
