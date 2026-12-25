@@ -51,7 +51,7 @@ from flowforge.usecases.guards import (
     visible_instance,
     visible_process,
 )
-from flowforge.views import InstanceView, OpenStep, instance_view, open_steps
+from flowforge.views import InstanceView, OpenStep, instance_view, last_resubmission, open_steps
 
 PRECEDENTS = 5
 MAX_PENDING = 50
@@ -139,6 +139,8 @@ class CommentContextView(BaseModel):
     applicant_id: str
     applicant_name: str
     round: int
+    approvals_count_from_round: int  # as in InstanceView
+    last_resubmission: str | None
     form: dict[str, Scalar]
     form_fields_left_empty: list[str]
     step: OpenStep
@@ -425,6 +427,8 @@ def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[Comm
         applicant_id=state.applicant,
         applicant_name=load_directory(tx).users[state.applicant].name,
         round=state.round,
+        approvals_count_from_round=state.path_from_round,
+        last_resubmission=last_resubmission(record),
         form=dict(state.form),
         form_fields_left_empty=_left_empty(record),
         step=step,

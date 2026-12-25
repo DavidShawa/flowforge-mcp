@@ -473,6 +473,19 @@ def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_pat
     assert list(row["detail"]["changes"]) == ["amount"]
 
 
+def test_whoever_words_a_comment_learns_which_approvals_count(lowered: Office) -> None:
+    task_id = lowered.task("maya")
+    context = lowered.ok("maya", "get_comment_context", task_id=task_id)
+    request = lowered.show("maya")
+    for fact in ("round", "approvals_count_from_round", "last_resubmission"):
+        assert context[fact] == request[fact]
+    assert context["approvals_count_from_round"] == 2
+    assert [(one["round"], one["comment"]) for one in context["earlier_comments"]] == [
+        (1, "Needed"),
+        (1, "Too expensive"),
+    ]
+
+
 def test_a_notification_that_is_passed_again_is_sent_and_shown_again(
     empty_office: Office,
 ) -> None:
