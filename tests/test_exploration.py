@@ -394,6 +394,18 @@ def test_a_report_of_an_example() -> None:
             "notify_managers",
             "onboarded",
         ],
+        "route": [
+            "to_check",
+            "personal_data",
+            "privacy_done",
+            "to_split",
+            "to_contract",
+            "to_account",
+            "contract_done",
+            "account_done",
+            "to_notify",
+            "to_end",
+        ],
         "waiting_at": [],
         "ends_reached": 1,
         "outcome": "completed",
@@ -447,6 +459,28 @@ def test_only_the_first_runs_are_in_the_report() -> None:
     report = explore(parse_definition(chain(9, forks=True)), DIRECTORY)
     assert (len(report.runs), report.runs_explored) == (MAX_REPORTED_RUNS, 2**9)
     assert report.all_explored
+
+
+def test_a_defect_found_after_the_first_runs_is_in_the_report() -> None:
+    """The branch of the first gateway that is tried last leads to a fork without a join."""
+    raw = chain(9, forks=True)
+    raw["nodes"] += [
+        {"type": "parallelGateway", "id": "fork", "name": "Fork"},
+        {"type": "endEvent", "id": "astray", "name": "Astray"},
+    ]
+    [last] = [flow for flow in raw["flows"] if flow["id"] == "g0_yes"]
+    last["target"] = "fork"
+    raw["flows"] += [
+        {"id": "back", "source": "fork", "target": "g1"},
+        {"id": "away", "source": "fork", "target": "astray"},
+    ]
+    report = explore(parse_definition(raw), DIRECTORY)
+    assert report.runs_explored == 2**9
+    assert Counter(run.outcome for run in report.runs) == {
+        "completed": MAX_REPORTED_RUNS - 1,
+        "ended_twice": 1,
+    }
+    assert report.runs[-1].outcome == "ended_twice"
 
 
 def test_a_process_without_forks_is_explored_for_the_report_only() -> None:

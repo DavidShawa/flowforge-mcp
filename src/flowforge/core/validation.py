@@ -111,6 +111,7 @@ class Run(BaseModel):
 
     choices: list[Choice]  # in the order the gateways were reached
     entered: list[str]  # node ids after the start event, once per token that entered
+    route: list[str]  # ids of the flows taken, in order
     waiting_at: list[str]  # joins that still wait for a token when nothing else can move
     ends_reached: int  # how many tokens arrived at an end event. More than one is a defect
     outcome: Literal["completed", "starved", "ended_twice"]  # starved, if it is both
@@ -130,7 +131,9 @@ class ExplorationReport(BaseModel):
     """What the checks before publishing did. Only the durations differ between two calls."""
 
     levels: list[Level]
-    runs: list[Run]  # the first MAX_REPORTED_RUNS
+    # The first MAX_REPORTED_RUNS. A later one that is the first to show a defect is here too, in
+    # place of a sound one.
+    runs: list[Run]
     runs_explored: int
     branches_ruled_out: int  # times a branch was left out because no form could take it there
     all_explored: bool
@@ -144,6 +147,7 @@ class _Walk:
     untried: tuple[tuple[SequenceFlow, ...], ...]  # choices that begin the paths beside this one
     ruled_out: int
     entered: tuple[str, ...]  # node ids, once per token that entered
+    route: tuple[str, ...]  # flow ids
     waiting: tuple[Token, ...]  # left at joins when nothing else can move
     moves: int
 
@@ -663,10 +667,15 @@ def _every_path(graph: ValidatedDefinition) -> _Paths:
         # A branch left out costs one move. To walk it cost more, so what was within the limit is.
         moves += walk.moves + walk.ruled_out
         untried += walk.untried
-        if explored <= MAX_REPORTED_RUNS:
-            runs.append(_run(graph, walk))
+        known = len(issues)
         for issue in chain(_starved_joins(graph, walk), _extra_tokens(graph, walk)):
             issues.setdefault((issue.code, issue.element_id), issue)
+        if explored > MAX_REPORTED_RUNS:
+            sound = [place for place, run in enumerate(runs) if run.outcome == "completed"]
+            if len(issues) == known or not sound:
+                continue
+            del runs[sound[-1]]
+        runs.append(_run(graph, walk))
     found = list(issues.values())
     if untried and has_forks:
         found.append(
@@ -686,6 +695,7 @@ def _run(graph: ValidatedDefinition, walk: _Walk) -> Run:
     return Run(
         choices=[Choice(gateway=flow.source, flow=flow.id) for flow in walk.choices],
         entered=list(walk.entered),
+        route=list(walk.route),
         waiting_at=list(dict.fromkeys(token.node_id for token in walk.waiting)),
         ends_reached=ends,
         outcome="starved" if walk.waiting else "ended_twice" if ends > 1 else "completed",
@@ -735,6 +745,7 @@ class _Walker:
         ruled_out = 0
         visits: Counter[str] = Counter()
         entered: list[str] = []
+        route: list[str] = []
         stretches: dict[str, str] = {}  # by node, named after the node where the stretch begins
         forms: dict[str, _Form] = {}  # by stretch
 
@@ -785,7 +796,9 @@ class _Walker:
             step = advance(graph, tokens, decide, next_seq, released)
             next_seq = step.next_seq
             moves += len(tokens) + len(step.events)
-            entered += [event.target for event in step.events if isinstance(event, FlowTaken)]
+            taken = [event for event in step.events if isinstance(event, FlowTaken)]
+            entered += [flow.target for flow in taken]
+            route += [flow.flow_id for flow in taken if flow.flow_id in self._source]
             at_tasks = [t for t in step.tokens if isinstance(graph.nodes[t.node_id], UserTask)]
             at_joins = tuple(
                 t for t in step.tokens if not isinstance(graph.nodes[t.node_id], UserTask)
@@ -796,6 +809,7 @@ class _Walker:
                     tuple(untried),
                     ruled_out,
                     tuple(entered),
+                    tuple(route),
                     at_joins,
                     moves,
                 )
