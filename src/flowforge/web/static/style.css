@@ -337,8 +337,8 @@ body {
   outline: none;
 }
 #stage {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
@@ -511,9 +511,38 @@ h1 {
 
 /* --- Diagram --- */
 
+.ways {
+  z-index: 1;
+  display: flex;
+  gap: 4px;
+  margin-bottom: -1px; /* the current one is part of the sheet below it */
+  padding-inline: 24px;
+}
+.ways:empty {
+  display: none;
+}
+.ways a {
+  padding: 6px 14px 7px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  color: var(--ink-soft);
+  font-weight: 500;
+  text-decoration: none;
+}
+.ways a:hover {
+  background: var(--rule);
+  color: var(--ink);
+}
+.ways a[aria-current] {
+  border-color: var(--rule);
+  background: var(--sheet);
+  color: var(--ink);
+}
 .canvas {
   position: relative;
   display: grid;
+  flex: none;
   grid-template-rows: 1fr auto;
   min-height: clamp(236px, 37dvh, 340px);
   max-height: 56dvh;
@@ -548,6 +577,12 @@ h1 {
   stroke: var(--ink);
   stroke-width: 2.5;
   marker-end: url(#arrow-taken);
+}
+.flow.before {
+  stroke: var(--ink-soft);
+  stroke-width: 3.5;
+  stroke-dasharray: 0.1 7;
+  stroke-linecap: round;
 }
 .flow.unfinished {
   marker-end: none;
@@ -712,6 +747,10 @@ h1 {
   width: 84px;
   text-align: left;
 }
+.passed.wrong .glyph,
+.task.passed.wrong {
+  border-color: var(--refusal);
+}
 .wrong {
   --print: var(--refusal);
   --ink-soft: var(--refusal);
@@ -826,6 +865,16 @@ h1 {
   flex-wrap: wrap;
   gap: 2px 14px;
 }
+.line {
+  display: inline-block;
+  width: 26px;
+  margin-inline-end: 6px;
+  border-top: 2.5px solid var(--ink);
+  vertical-align: 3px;
+}
+.line.before {
+  border-top: 3px dotted var(--ink-soft);
+}
 .start {
   align-self: center;
   max-width: 68ch;
@@ -857,10 +906,75 @@ button:active {
   background: var(--carbon);
 }
 
+button:disabled {
+  background: var(--rule);
+  color: var(--ink-soft);
+  cursor: default;
+}
+
+/* --- The strip that goes through steps and paths --- */
+
+.player {
+  display: grid;
+  flex: none;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 24px 11px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
+}
+.player[hidden] {
+  display: none;
+}
+.controls {
+  display: flex;
+  gap: 4px;
+}
+.controls button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 34px;
+  padding-inline: 9px;
+}
+#play {
+  min-width: 92px;
+  white-space: nowrap;
+}
+#position {
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+#position:disabled {
+  cursor: default;
+}
+.place {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.said {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 1.45em;
+}
+.said .sign .icon {
+  align-self: start;
+  margin-top: 3px;
+}
+
 /* --- Deck --- */
 
 .deck {
   display: grid;
+  flex: 1;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 0;
 }
@@ -870,6 +984,13 @@ button:active {
   padding: 18px 24px 24px;
 }
 .activity {
+  border-left: 1px solid var(--rule);
+}
+.inside .activity,
+#stage:not(.inside) #choices {
+  display: none;
+}
+#choices {
   border-left: 1px solid var(--rule);
 }
 .empty .deck {
@@ -1035,6 +1156,139 @@ time {
   color: var(--ink-soft);
   font-size: var(--small);
   line-height: 1.7;
+}
+
+/* --- Steps and paths --- */
+
+.chip.problem {
+  border-color: var(--refusal);
+}
+.happened code {
+  margin-inline-end: 3px;
+  font-size: 0.8125rem;
+}
+.lines {
+  flex-basis: 100%;
+}
+.choices .gate {
+  color: var(--ink-soft);
+}
+.aside-note {
+  padding-bottom: 10px;
+  color: var(--ink-soft);
+}
+#choices .none {
+  color: var(--ink-soft);
+}
+.happened {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr);
+}
+.happened dt,
+.happened dd {
+  padding: 8px 14px 8px 0;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.happened dt {
+  color: var(--ink-soft);
+}
+.happened + .aside-note {
+  padding: 8px 0 0;
+  font-size: var(--small);
+}
+.happened li + li {
+  margin-top: 3px;
+}
+.way .icon {
+  margin-inline: 5px;
+  vertical-align: -2.5px;
+}
+.choices li {
+  border-bottom: 1px solid var(--rule);
+}
+.choices .round {
+  padding: 14px 0 6px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.choices .round:first-child {
+  padding-top: 0;
+}
+.choices a {
+  display: grid;
+  grid-template-columns: 1.8em minmax(0, 1fr) auto;
+  gap: 0 8px;
+  padding: 8px;
+  border-radius: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.choices a:hover {
+  background: var(--rule);
+}
+.choices a:focus-visible {
+  outline-offset: -2px;
+}
+.choices a[aria-current] {
+  background: var(--carbon);
+  color: var(--on-carbon);
+}
+.choices .no {
+  color: var(--ink-soft);
+}
+.choices .choice {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.choices .sign {
+  align-self: start;
+}
+.choices .wrong .sign {
+  color: var(--refusal);
+}
+.choices [aria-current] .no,
+.choices [aria-current] .gate,
+.choices [aria-current] .sign {
+  color: inherit;
+}
+.levels li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: 0 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.levels .icon {
+  margin-top: 3px;
+}
+.levels .name {
+  font-weight: 700;
+}
+.levels .result {
+  max-width: 11em;
+  text-align: right;
+}
+.levels .result span {
+  display: block;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.levels .skipped {
+  color: var(--ink-soft);
+}
+.levels .failed > .icon,
+.levels .failed .name,
+.levels .failed .result,
+.wrong-here {
+  color: var(--refusal);
+}
+.wrong-here {
+  margin-top: 6px;
+}
+#details .bar {
+  max-width: 320px;
+  margin: 8px 0;
 }
 
 /* --- Calls --- */
@@ -1261,12 +1515,15 @@ summary .took,
     grid-area: 2 / 4 / auto / 6;
     text-align: right;
   }
-  .title {
+  .title,
+  .ways,
+  .player {
     padding-inline: 20px;
   }
   .canvas {
     min-height: 236px;
     max-height: none;
+    scroll-margin-top: 60px; /* below the rail */
   }
   .legend {
     padding-inline: 20px;
@@ -1303,8 +1560,46 @@ summary .took,
   .deck > section {
     padding-inline: 16px;
   }
-  .activity {
+  .activity,
+  #choices {
     border: 0;
+  }
+  .ways,
+  .player {
+    padding-inline: 16px;
+  }
+  .ways a {
+    display: grid;
+    place-items: center;
+    min-height: 44px;
+  }
+  .canvas {
+    scroll-margin-top: 122px;
+  }
+  .player {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .player #position {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    height: 32px;
+  }
+  .controls button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .happened {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .happened dt {
+    padding-bottom: 0;
+    border: 0;
+  }
+  .happened dd {
+    padding-top: 2px;
+  }
+  .choices a {
+    min-height: 44px;
   }
   th,
   td {

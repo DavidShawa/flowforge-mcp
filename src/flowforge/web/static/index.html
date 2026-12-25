@@ -49,7 +49,18 @@
             <p id="notice" class="notice"></p>
           </div>
         </div>
+        <nav id="ways" class="ways"></nav>
         <div id="canvas" class="canvas" aria-busy="true"></div>
+        <div id="player" class="player" hidden>
+          <div class="controls">
+            <button id="back" type="button"></button>
+            <button id="play" type="button"></button>
+            <button id="on" type="button"></button>
+          </div>
+          <input id="position" type="range" />
+          <p id="place" class="place"></p>
+          <p id="said" class="said"></p>
+        </div>
         <div class="deck">
           <section id="details"></section>
           <section class="activity" aria-labelledby="activity-title">
@@ -59,6 +70,7 @@
             </div>
             <ol id="activity"></ol>
           </section>
+          <section id="choices"></section>
         </div>
       </div>
       <section id="calls" aria-labelledby="calls-title" hidden>

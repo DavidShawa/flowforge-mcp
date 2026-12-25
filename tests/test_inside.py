@@ -2,8 +2,10 @@
 version with the paths that they walked."""
 
 import json
+import re
 from collections.abc import Iterator
-from typing import Any
+from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 from definitions import PURCHASE, purchase
@@ -12,7 +14,9 @@ from office import Office, dump, execute
 from test_exploration import chain
 from test_web import equipment
 
-from flowforge.core.validation import MAX_REPORTED_RUNS
+from flowforge import web
+from flowforge.audit_detail import EVENTS
+from flowforge.core.validation import MAX_REPORTED_RUNS, Level, LevelName, Run
 from flowforge.examples import load_example
 from flowforge.web import create_app, fitting, steps
 
@@ -319,3 +323,14 @@ def test_reading_them_writes_nothing_and_no_audit_row(office: Office, site: Test
     replay(site)
     paths(site, PURCHASE)
     assert dump(office.path) == before
+
+
+def test_everything_that_the_answers_name_has_words_in_both_languages() -> None:
+    words = (Path(web.__file__).parent / "static/words.js").read_text("utf-8")
+    events = EVENTS.keys() - {"FlowTaken"}  # its words depend on the step that it leaves
+    names = [*events, *steps.CAUSES.values(), *get_args(LevelName)]
+    names += get_args(steps.Command.model_fields["kind"].annotation)
+    names += get_args(steps.Replay.model_fields["result"].annotation)
+    names += get_args(Run.model_fields["outcome"].annotation)
+    names += get_args(Level.model_fields["outcome"].annotation)
+    assert [name for name in names if len(re.findall(rf"\b{name}: ", words)) < 2] == []

@@ -13,6 +13,7 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)");
  * `people` turns candidates into a department and a line of text, and `assignee` does the rule of a
  * step. `route` lists the flows that the request has only just taken: they are played, and the
  * promise is done when they have been.
+ * After a request started again, `taken_before` are the flows of its path before that.
  * `refusal` puts a mark on the step where somebody was refused.
  * Steps that are not among the `known` signatures are marked as new.
  */
@@ -25,13 +26,14 @@ export async function drawDiagram(
   const played = calm.matches || document.hidden ? [] : route.map((id) => flows.get(id)).filter(Boolean);
   const ahead = new Set(played.map((flow) => flow.target));
 
+  const before = ({ id }) => request?.taken_before?.includes(id) && !request.taken.includes(id);
   const track = (flow, marks) =>
     s("path", { d: map.paths.get(flow), class: `flow ${marks}`, "data-id": flow.id });
   const drawing = s(
     "svg",
     { width: map.width, height: map.height, "aria-hidden": "true" },
     s("defs", {}, ["arrow", "arrow-taken", "arrow-wrong"].map(arrow)),
-    version.flows.map((flow) => track(flow, "")),
+    version.flows.map((flow) => track(flow, before(flow) ? "before" : "")),
     version.flows
       .filter((flow) => request?.taken.includes(flow.id) && !played.includes(flow))
       .map((flow) => track(flow, "taken")),
@@ -82,9 +84,14 @@ export async function drawDiagram(
       .map((node) => node.id),
   ];
   const put = (id) => {
-    const { held_by } = stepOf(request, id);
+    const { held_by, status } = stepOf(request, id);
     const { ply, department } = held_by.length ? people(held_by) : {};
-    const copy = department ? h("span", { class: "copy" }, department) : null;
+    const names = (request.tokens ?? []).filter((token) => token.node_id === id).map((token) => token.id);
+    const arriving = version.flows.filter((flow) => flow.target === id);
+    const arrived = arriving.filter((flow) => request.taken.includes(flow.id));
+    const waits = status === "joining" ? t.arrived(arrived.length, arriving.length) : null;
+    const notes = [names.join(" "), department, waits].filter(Boolean);
+    const copy = notes.map((note) => h("span", { class: "copy" }, note));
     const slip = h("span", { class: `slip ${ply ?? "blank"}` }, request.id, copy);
     const { x, y } = map.rests.get(id);
     slip.style.translate = `calc(${x}px - 50%) calc(${y}px - 50%)`;
@@ -97,7 +104,7 @@ export async function drawDiagram(
   for (const id of new Set([...sources, ...resting])) {
     if (!ahead.has(id)) at.set(id, put(id));
   }
-  const rejected = request.tasks.find((task) => task.task_id === request.returned_by);
+  const rejected = request.steps.find((step) => step.status === "rejected");
   const current = rejected?.node_id ?? resting[0];
   if (refusal) {
     const tags = nodes.get(refusal.nodeId ?? current)?.querySelector(".tags");

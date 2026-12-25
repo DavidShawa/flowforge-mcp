@@ -1,9 +1,12 @@
 import { listed } from "./board.js";
 import { refreshCalls, translateCalls } from "./calls.js";
+import { drawChecks } from "./checks.js";
 import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
 import { follow, showConnection } from "./feed.js";
 import { clock, moment, number } from "./format.js";
+import { hidePlayer, stop } from "./player.js";
+import { drawSteps } from "./steps.js";
 import { isView, onCalls, openView, writeAddress } from "./views.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
 
@@ -11,6 +14,9 @@ const $ = (id) => document.getElementById(id);
 
 let board = null;
 let selected = null; // {kind: "process", key, version} or {kind: "request", id}
+// While the stage shows the inside of the engine: the step or the path that was chosen, null when none
+// was yet, and whether its slip should travel.
+let inside = null; // {place, moving}
 let drawn = { key: null, nodes: new Set() };
 let drawing = 0; // counts drawings, so that an older one can tell it has been replaced
 const unseen = new Set();
@@ -58,7 +64,11 @@ async function receive(next, isBehind) {
   if ($("follow").checked && shown.length) {
     select(shown.at(-1)[1], { quietly: true });
   }
-  if (!selected || !exists(selected)) selected = fromAddress() ?? latest();
+  if (!selected || !exists(selected)) {
+    selected = fromAddress() ?? latest();
+    inside = fromAddress() && insideFromAddress();
+    if (inside) $("follow").checked = false;
+  }
   for (const [entry, subject] of shown) {
     if (!t.nothingCreated[deedOf(entry)] && address(subject) !== address(selected)) unseen.add(address(subject));
   }
@@ -99,6 +109,20 @@ function fromAddress() {
   return id && exists(subject) ? subject : null;
 }
 
+const INSIDE = { request: "steps", process: "checks" };
+
+/** The step of a request or the path of a version. Without a place, the view chooses one. */
+const insideAddress = (subject, place) =>
+  `${address(subject)}/${INSIDE[subject.kind]}${place ? `/${place}` : ""}`;
+
+function insideFromAddress() {
+  const parts = location.hash.slice(1).split("/");
+  const [view, place] = parts.slice(parts[0] === "request" ? 2 : 3);
+  return Object.values(INSIDE).includes(view) ? { place: Number(place) || null, moving: false } : null;
+}
+
+const stageAddress = () => (inside ? insideAddress(selected, inside.place) : address(selected));
+
 const exists = (subject) =>
   subject.kind === "request"
     ? Boolean(requestOf(subject.id))
@@ -132,6 +156,7 @@ function latest() {
 
 function select(subject, { quietly = false } = {}) {
   selected = subject;
+  inside = null;
   unseen.delete(address(subject));
   if (quietly) writeAddress(address(subject));
 }
@@ -143,9 +168,14 @@ addEventListener("hashchange", () => {
   openView();
   if (!board) return;
   // The link back to the stage has the address of what is on it already.
-  if (subject && address(subject) !== address(selected)) {
-    $("follow").checked = false;
+  if (subject && location.hash !== stageAddress()) {
+    stop();
+    const next = insideFromAddress();
+    if (next || address(subject) !== address(selected)) $("follow").checked = false;
     select(subject);
+    inside = next && { ...next, moving: next.place !== null };
+    // On a narrow screen, the diagram is above the list where the step was chosen.
+    if (next?.place) $("canvas").scrollIntoView({ block: "nearest" });
   }
   drawLists();
   drawStage();
@@ -251,7 +281,7 @@ function drawNavigation() {
     ),
   );
   $("jump").disabled = !board.processes.length;
-  $("view-board").href = address(selected);
+  $("view-board").href = stageAddress();
 }
 
 /** The version that is open, so that its process stays marked in the lists. */
@@ -327,40 +357,124 @@ async function drawStage(route = []) {
   const canvas = $("canvas");
   canvas.removeAttribute("aria-busy");
   $("stage").classList.toggle("empty", !selected);
+  $("stage").classList.toggle("inside", Boolean(inside));
+  drawWays();
+  if (!inside) hidePlayer();
   if (!selected) return drawEmpty(canvas);
 
   const request = selected.kind === "request" ? requestOf(selected.id) : null;
   const process = processOf(request?.process_key ?? selected.key);
   const version = versionOf(process, request?.version_no ?? selected.version);
   document.title = `${request?.id ?? process.name} · Flowforge`;
+  const stopped = () => mine !== drawing;
+  if (inside) return drawInside({ request, process, version, stopped });
   if (request) drawRequest(request, process, version);
   else drawProcess(process, version);
 
   const known = !request && drawn.key === process.key ? drawn.nodes : null;
   drawn = { key: request ? null : process.key, nodes: new Set(version.nodes.map(signature)) };
+  await drawCanvas(version, { request, refusal: request && refusalOn(request), route, known, stopped });
+}
+
+/** `wrong` are ids to mark besides those of the issues. */
+async function drawCanvas(version, { request, wrong = [], ...options }) {
+  const canvas = $("canvas");
   canvas.classList.toggle("draft", version.status === "draft");
-  const stopped = () => mine !== drawing;
   const played = drawDiagram(canvas, {
     version,
     request,
     people,
     assignee,
-    refusal: request && refusalOn(request),
-    route,
-    known,
-    legend: legend(),
-    stopped,
+    legend: legend(request?.taken_before?.length > 0),
+    ...options,
   });
-  markProblems(canvas, version);
+  markProblems(canvas, version, wrong);
   if (!version.nodes.length) render(canvas, h("p", { class: "start" }, t.noSteps));
   await played;
 }
 
-function legend() {
+function legend(startedAgain) {
   const entries = Object.entries(board.departments).map(([id, name]) =>
     h("li", {}, h("span", { class: `swatch ${plyOf(id)}` }), name),
   );
-  return h("div", { class: "legend" }, h("p", {}, t.departmentColours), h("ul", {}, entries));
+  const lines = [["before", t.oldPath], ["taken", t.newPath]].map(([marks, name]) =>
+    h("li", {}, h("span", { class: `line ${marks}` }), name),
+  );
+  return h(
+    "div",
+    { class: "legend" },
+    startedAgain ? h("ul", { class: "lines" }, lines) : null,
+    h("p", {}, t.departmentColours),
+    h("ul", {}, entries),
+  );
+}
+
+// --- The inside of the engine ---
+
+/** The links between what is on the stage and how the engine came to it. */
+function drawWays() {
+  const link = (href, text, here) => h("a", { href, "aria-current": here ? "true" : null }, text);
+  $("ways").setAttribute("aria-label", t.ways);
+  render(
+    $("ways"),
+    selected
+      ? [
+          link(address(selected), t.outsideOf[selected.kind], !inside),
+          link(insideAddress(selected), t.insideOf[selected.kind], inside),
+        ]
+      : null,
+  );
+}
+
+async function drawInside({ request, process, version, stopped }) {
+  const { place, moving } = inside;
+  drawn = { key: null, nodes: new Set() };
+  inside.moving = false; // when the page is drawn again for another reason, nothing travels
+  const page = {
+    request,
+    process,
+    version,
+    place,
+    moving,
+    stopped,
+    details: $("details"),
+    choices: $("choices"),
+    addressOf: (place) => insideAddress(selected, place),
+    go(place, moving) {
+      inside = { place, moving };
+      writeAddress(stageAddress());
+      $("view-board").href = stageAddress();
+      return drawStage();
+    },
+    drawHeading: request
+      ? (then, badge) => drawRequestHeading(then, process, version, badge)
+      : (badge) => drawProcessHeading(process, version, badge),
+    draw: (options) => drawCanvas(version, { ...options, stopped }),
+    nameOf,
+    words,
+    formChanges,
+    whereIs,
+  };
+  try {
+    await (request ? drawSteps(page) : drawChecks(page));
+    if (!stopped()) showChosen();
+  } catch (error) {
+    console.error(error);
+    if (stopped()) return;
+    hidePlayer();
+    render($("choices"));
+    render($("details"), h("p", { class: "problem" }, icon("refused"), t.insideNotRead));
+    await page.draw({ request });
+  }
+}
+
+/** Scrolls the list, and never the page, until the chosen row is in view. */
+function showChosen() {
+  const list = $("choices");
+  const row = list.querySelector("[aria-current]");
+  if (!row || list.scrollHeight <= list.clientHeight) return;
+  const [box, view] = [row.getBoundingClientRect(), list.getBoundingClientRect()];
+  if (box.top < view.top || box.bottom > view.bottom) list.scrollBy(0, box.top - view.top - view.height / 3);
 }
 
 function drawEmpty(canvas) {
@@ -388,9 +502,12 @@ function drawEmpty(canvas) {
   render($("details"));
 }
 
-function drawRequest(request, process, version) {
+const stepNameIn = (version) => (id) => version.nodes.find((node) => node.id === id).name;
+
+/** `badge` goes after the chips. */
+function drawRequestHeading(request, process, version, badge = null) {
   const applicant = board.people[request.applicant_id];
-  const stepName = (id) => version.nodes.find((node) => node.id === id).name;
+  const stepName = stepNameIn(version);
   const chips = {
     running: () =>
       holders(request).map(({ id, ply }) => h("span", { class: `chip ${ply}` }, t.waitingFor(stepName(id)))),
@@ -402,7 +519,7 @@ function drawRequest(request, process, version) {
   const rejected = request.tasks.find((task) => task.task_id === request.returned_by);
   render(
     $("heading"),
-    h("h1", {}, request.id, h("span", { class: "chips" }, chips, round)),
+    h("h1", {}, request.id, h("span", { class: "chips" }, chips, round, badge)),
     h(
       "p",
       {},
@@ -437,7 +554,11 @@ function drawRequest(request, process, version) {
       ),
     ),
   );
+}
 
+function drawRequest(request, process, version) {
+  drawRequestHeading(request, process, version);
+  const stepName = stepNameIn(version);
   const row = (task) => {
     const { text: names, ply } = people(task.acted_by ? [task.acted_by] : task.candidates);
     const decision = h(
@@ -506,7 +627,7 @@ function countersigns(request, version) {
     );
 }
 
-function drawProcess(process, version) {
+function drawProcessHeading(process, version, badge = null) {
   const name = (v) =>
     v.status === "draft"
       ? t.draftOf(v.version_no)
@@ -515,7 +636,7 @@ function drawProcess(process, version) {
         : t.version(v.version_no);
   render(
     $("heading"),
-    h("h1", {}, process.name),
+    h("h1", {}, process.name, badge && h("span", { class: "chips" }, badge)),
     process.versions.length === 1
       ? h("p", {}, name(version))
       : h(
@@ -525,7 +646,7 @@ function drawProcess(process, version) {
             h(
               "a",
               {
-                href: address(processSubject(process, v.version_no)),
+                href: (inside ? insideAddress : address)(processSubject(process, v.version_no)),
                 "aria-current": v === version ? "true" : null,
               },
               name(v),
@@ -533,7 +654,10 @@ function drawProcess(process, version) {
           ),
         ),
   );
+}
 
+function drawProcess(process, version) {
+  drawProcessHeading(process, version);
   const type = (field) =>
     field.options
       ? t.oneOf(anyOf(field.options))
@@ -584,8 +708,8 @@ function whereIs(issue, version) {
   return t.branch(flow.condition ?? (flow.is_default ? t.otherwise : null), nameAt(flow.source), nameAt(flow.target));
 }
 
-function markProblems(canvas, version) {
-  const ids = new Set(version.issues.map((issue) => issue.element_id));
+function markProblems(canvas, version, others) {
+  const ids = new Set([...version.issues.map((issue) => issue.element_id), ...others]);
   for (const element of canvas.querySelectorAll("[data-id]")) {
     element.classList.toggle("wrong", ids.has(element.dataset.id));
   }
