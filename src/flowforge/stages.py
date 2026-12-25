@@ -60,6 +60,9 @@ class Stages:
     def __init__(self) -> None:
         self._done: dict[StageName, dict[str, Any]] = {}
         self._since = time.perf_counter()
+        # The time of day at one reading of the stopwatch. The spans take their times from the
+        # stopwatch through it, because two readings of the time of day can be the same or swapped.
+        self._clock = time.time_ns() - round(self._since * 1e9)
 
     def __contains__(self, name: StageName | None) -> bool:
         return name in self._done
@@ -70,13 +73,16 @@ class Stages:
 
     def end(self, name: StageName, conclusion: Conclusion, fingerprint: str | None = None) -> None:
         now = time.perf_counter()
-        seconds, self._since = now - self._since, now
+        began, seconds, self._since = self._since, now - self._since, now
         before = self._done[name]["ms"] if name in self._done else 0.0
         stage = {"name": name, "conclusion": conclusion, "ms": before + seconds * 1000}
         if fingerprint is not None:
             stage["fingerprint"] = fingerprint[:FINGERPRINT_LENGTH]
         self._done[name] = stage
-        _add_span(name, conclusion, seconds)
+        _add_span(name, conclusion, self._at(began), self._at(now))
+
+    def _at(self, stopwatch: float) -> int:
+        return self._clock + round(stopwatch * 1e9)
 
     @contextmanager
     def cut_short(self, name: StageName | None) -> Iterator[None]:
@@ -103,12 +109,9 @@ def _why(error: Exception) -> Conclusion:
     return "busy" if isinstance(error, StoreBusy) else "failed"
 
 
-def _add_span(name: StageName, conclusion: Conclusion, seconds: float) -> None:
-    """Under the span that the SDK has open for the message."""
-    end = time.time_ns()
+def _add_span(name: StageName, conclusion: Conclusion, start: int, end: int) -> None:
+    """Under the span that the SDK has open for the message. The times are in nanoseconds."""
     span = _tracer.start_span(
-        f"flowforge {name}",
-        start_time=end - round(seconds * 1e9),
-        attributes={"flowforge.conclusion": conclusion},
+        f"flowforge {name}", start_time=start, attributes={"flowforge.conclusion": conclusion}
     )
     span.end(end)
