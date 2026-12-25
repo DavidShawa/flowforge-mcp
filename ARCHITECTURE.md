@@ -830,7 +830,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 - **怎么知道有变化**：`store/feed.py` 的 `Watcher` 每 0.25 秒读一次 `PRAGMA data_version`。别的连接提交过，这个数就会变。一个进程里打开的页面再多，也只有一个在看，大家轮流。没有页面打开就没有人看。MCP 订阅用的是同一个类，见 6.9 节。MCP server 不用为页面做任何事。
 - **推送什么**：`/events` 的第一帧是 `snapshot`，也就是整块内容：最多 100 张单据，最新的 200 条动态，再加上最新的 200 条不是查询的动态（最多往回找一万行），所以查询再多也挤不掉真正的操作。之后是 `delta`，只有变了的单据、流程里变了的版本和新的动态。
-- **读几次库**：一次改动只读一次库，读出的一帧发给所有连接，见 `web/stream.py`。每秒最多四帧，中间的提交合并成一帧。跟不上的连接下次也只收到一帧合并好的。
+- **读几次库**：一次改动只读一次库，读出的一帧发给所有连接，见 `web/stream.py`。每秒最多四帧，中间的提交合并成一帧。跟不上的连接下次也只收到一帧合并好的。谁都可以带任意一个 `Last-Event-ID` 来连，所以内存里最多只留最近用过的 8 帧，落后太多的连接共用同一份 `snapshot`。
 - **断线之后**：帧的 `id` 是它包含的最新一行审计的编号。浏览器重连时带上 `Last-Event-ID`，就从那里接着发。错过 200 行以上，或者没有这个编号，就重发 `snapshot`。`delta` 的 `after` 是起点那一行的时间，和页面手里的对不上，说明数据库重置过，页面就重新开始。
 - **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
 - **每一步站在哪里**：由服务端算好，放在单据的 `steps` 里，页面只管画。每个节点一项：`status`、`approved_by`、`waiting_for`、`rejected_by`、`cancelled_for`、`transfers`（每个任务最近一次转交）和 `held_by`（现在在谁手上，退回时是申请人）。`status` 有七种：`not_reached`、`pending`、`rejected`、`cancelled`、`approved`、`joining`（在汇合处等别的分支）、`passed`（不用人批的节点已经走过）。哪些任务还算数由引擎的 `standing_tasks()` 决定，再由 `views.py` 的 `standing_at()` 整理成名单。`get_instance` 的 `current_nodes` 用的是同一个函数，所以两边不会各说各话。

@@ -13,6 +13,7 @@ from flowforge.store import LogPlace, Store, Watcher, place_of
 from flowforge.web.board import read_board, read_delta
 
 STOP_SECONDS = 0.25  # how often a stream with no news asks whether the server is stopping
+MAX_FRAMES = 8  # kept for others who have got equally far
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,9 @@ class BoardStream:
 
     The watcher finds a change at most four times a second. What was committed in between is merged
     into one frame, and so is what a slow connection could not take in time.
+
+    Whoever is too far behind for a delta gets the one snapshot. Anyone can ask to go on after any
+    call, so only the MAX_FRAMES frames that were used last are kept.
     """
 
     def __init__(self, store: Store) -> None:
@@ -34,7 +38,9 @@ class BoardStream:
         self._followers = 0
         self._reading = anyio.Lock()  # for whoever changes the next three
         self._newest: LogPlace | None = None
-        self._frames: dict[LogPlace | None, _Frame] = {}  # up to the newest, by where they start
+        # Up to the newest, by where they start. The one that was used last is at the end. The
+        # snapshot is under None, and under the place of whoever got it instead of a delta.
+        self._frames: dict[LogPlace | None, _Frame] = {}
         self._moved = anyio.Event()
 
     @asynccontextmanager
@@ -73,9 +79,12 @@ class BoardStream:
 
     async def _frame_after(self, place: LogPlace | None) -> _Frame:
         async with self._reading:
-            if place not in self._frames:
-                self._keep(place, await to_thread.run_sync(self._read, place))
-            return self._frames[place]
+            frame = self._frames.get(place)
+            if frame is None:
+                snapshot = self._frames.get(None)
+                frame = await to_thread.run_sync(self._read, place, snapshot)
+            self._keep(place, frame)
+            return frame
 
     async def _look(self) -> None:
         async with self._reading:
@@ -89,11 +98,19 @@ class BoardStream:
             self._frames.clear()
             self._moved.set()
             self._moved = anyio.Event()
-        self._frames[start] = frame
+        for key in (start, None) if frame.event.event == "snapshot" else (start,):
+            self._frames.pop(key, None)
+            self._frames[key] = frame
+        while len(self._frames) > MAX_FRAMES:
+            del self._frames[next(iter(self._frames))]
 
-    def _read(self, after: LogPlace | None) -> _Frame:
+    def _read(self, after: LogPlace | None, snapshot: _Frame | None = None) -> _Frame:
+        """What came after that place. When a delta cannot tell it, that is `snapshot`, or else a
+        new one."""
         with self._store.read() as tx:
             delta = read_delta(tx, after) if after else None
+            if snapshot and not delta:
+                return snapshot
             board = delta or read_board(tx)
         place = after if delta else None  # unless there are calls
         if board.activity:

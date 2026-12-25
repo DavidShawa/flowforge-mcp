@@ -1,5 +1,6 @@
 """The stream of the live page: what it sends, how often it reads, and how the page applies it."""
 
+import gc
 import json
 import re
 import shutil
@@ -7,6 +8,7 @@ import socket
 import subprocess
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.client import HTTPResponse
@@ -17,6 +19,7 @@ from typing import Any, NamedTuple
 import pytest
 import uvicorn
 from definitions import PURCHASE, purchase
+from fastapi.sse import ServerSentEvent
 from office import Office
 from test_query_plans import plans, scans
 
@@ -25,6 +28,7 @@ from flowforge.examples import load_example
 from flowforge.store import Store, Tx, feed, newest_place
 from flowforge.web import board
 from flowforge.web.board import read_board, read_delta
+from flowforge.web.stream import MAX_FRAMES
 
 MOST_BYTES = 10_000  # of the frame after one call
 SCRIPT = Path(web.__file__).parent / "static/board.js"
@@ -256,6 +260,38 @@ def test_a_client_too_far_behind_gets_a_snapshot(
     with site.open(last) as stream:
         frame = next_frame(stream)
         assert frame.event == "snapshot" and len(frame.data["requests"]) == 4
+
+
+def test_whatever_ids_are_sent_only_a_few_frames_are_kept(
+    office: Office, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of 40 clients that come back at different places, those too far behind share one snapshot."""
+    boards = 0
+
+    def counted(tx: Tx) -> board.Board:
+        nonlocal boards
+        boards += 1
+        return read_board(tx)
+
+    def frames_in_memory() -> int:
+        gc.collect()
+        return sum(isinstance(thing, ServerSentEvent) for thing in gc.get_objects())
+
+    monkeypatch.setattr("flowforge.web.stream.read_board", counted)
+    monkeypatch.setattr(board, "MAX_ACTIVITY", 20)
+    for _ in range(40):
+        office.pending("maya")
+    before = frames_in_memory()
+    with site.open() as idle:
+        newest = int(next_frame(idle).id)
+        seen: Counter[str] = Counter()
+        for last in range(newest - 39, newest + 1):
+            with site.open(str(last)) as other:
+                seen[next_frame(other).event] += 1
+        assert seen == {"snapshot": 19, "delta": 21}
+        assert boards == 1
+        own = 1  # an open connection has the last frame that it was sent
+        wait_until(lambda: frames_in_memory() - before <= MAX_FRAMES + own)
 
 
 @pytest.mark.parametrize("last", ["0", "999", "-1", "x", "\u00b2", "9" * 30])
