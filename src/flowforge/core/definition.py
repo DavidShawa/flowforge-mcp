@@ -186,6 +186,9 @@ class ParallelGateway(Model):
 
 
 class SendTask(Model):
+    """Notifies its recipients and waits for nobody. A request that starts again, see resubmission,
+    notifies them again when it passes this step again, because its form has changed."""
+
     type: Literal["sendTask"]
     id: Text
     name: Text

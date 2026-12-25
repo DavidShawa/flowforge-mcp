@@ -17,11 +17,14 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from flowforge.core.directory import Department, Directory, Role, User
 from flowforge.seed import DEPARTMENTS, USERS
-from flowforge.store.schema import departments, metadata, users
+from flowforge.store.schema import departments, instance_routes, metadata, task_handovers, users
 from flowforge.store.texts import add_missing_texts, drop_outdated_texts
 
 Tx = Session
 BUSY_TIMEOUT_SECONDS = 5.0
+# Tables that an older file can lack, and that then say the same as empty ones: no request has been
+# handed over or has begun again. Only those that `flowforge verify` reads.
+EMPTY_WHEN_MISSING = (task_handovers, instance_routes)
 
 
 class StoreBusy(Exception):
@@ -75,8 +78,10 @@ class Store:
     def __init__(
         self, path: Path, busy_timeout: float = BUSY_TIMEOUT_SECONDS, *, read_only: bool = False
     ) -> None:
-        """`read_only` makes SQLite refuse every write, and a file that does not exist."""
+        """`read_only` makes SQLite refuse every write, and a file that does not exist. It can read
+        a file that an older version made, which initialize() would have to write to."""
         self._path = path
+        self._read_only = read_only
         self._busy_timeout = busy_timeout
         self._engine = create_engine(
             URL.create(
@@ -124,6 +129,8 @@ class Store:
     @contextmanager
     def read(self) -> Iterator[Tx]:
         with Session(self._engine) as tx:
+            if self._read_only:
+                _stand_in_for_missing_tables(tx.connection())
             yield tx
 
     @contextmanager
@@ -178,6 +185,15 @@ def _enforce_foreign_keys(connection: sqlite3.Connection, _record: object) -> No
 
 def _begin(conn: Connection) -> None:
     conn.exec_driver_sql(conn.get_execution_options().get("begin", "BEGIN"))
+
+
+def _stand_in_for_missing_tables(conn: Connection) -> None:
+    """Temporary tables are not in the file, and these end with the transaction."""
+    existing = set(conn.exec_driver_sql("SELECT name FROM main.sqlite_schema").scalars())
+    for table in EMPTY_WHEN_MISSING:
+        if table.name not in existing:
+            columns = ", ".join(table.columns.keys())
+            conn.exec_driver_sql(f"CREATE TEMP TABLE {table.name} ({columns})")
 
 
 def _create(conn: Connection) -> None:

@@ -1,7 +1,9 @@
 """The audit log alone leads to the stored state, and `flowforge verify` finds where it does not."""
 
 import json
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -318,6 +320,36 @@ def test_verify_counts_and_names_what_does_not_match_and_writes_nothing(
 
     some = flowforge(tmp_path, "verify", "--sample", "2", **env)
     assert "Replayed 2 of 3 requests" in some.stdout
+
+
+@pytest.mark.parametrize(
+    "missing", [["instance_routes"], ["instance_routes", "task_handovers"]], ids=len
+)
+def test_verify_reads_a_file_from_before_a_table_was_added_and_leaves_it_alone(
+    office: Office, tmp_path: Path, missing: list[str]
+) -> None:
+    """A file that lacks a table has nothing to tell in it: no request was handed over there."""
+    office.buy()
+    office.reject("maya", "Which model?")
+    office.resubmit(9000)
+    old = tmp_path / "backup" / "old.db"
+    old.parent.mkdir()
+    with closing(sqlite3.connect(office.path)) as conn:
+        conn.execute("VACUUM INTO ?", [str(old)])
+    execute(old, *(f"DROP TABLE {table}" for table in missing))
+    before = old.read_bytes()
+
+    result = flowforge(tmp_path, "verify", FLOWFORGE_DB=str(old))
+    assert result.returncode == 0, result.stderr
+    assert "matched:      1\nmismatched:   0\nunverifiable: 0\n" in result.stdout
+    assert old.read_bytes() == before
+
+
+def test_verify_refuses_a_database_that_lacks_what_every_version_had(tmp_path: Path) -> None:
+    execute(tmp_path / "flowforge.db", "CREATE TABLE notes (text)")
+    result = flowforge(tmp_path, "verify")
+    assert result.returncode == 1 and "no such table: instances" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_verify_refuses_a_file_that_is_missing_or_no_database(tmp_path: Path) -> None:

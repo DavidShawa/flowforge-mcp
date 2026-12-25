@@ -25,6 +25,7 @@ from test_exploration import OLIVIA, SEEDS, Form, all_forms, made
 from test_replay import results
 from test_web import board
 
+from flowforge.__main__ import find_principal
 from flowforge.core.definition import ValidatedDefinition
 from flowforge.core.directory import UserId
 from flowforge.core.engine import apply, handovers_of, rest_of_path, standing_tasks, start
@@ -45,7 +46,9 @@ from flowforge.core.state import (
 )
 from flowforge.core.validation import validate
 from flowforge.examples import load_example
+from flowforge.tools import reject_request
 from flowforge.usecases.authoring import _sha256
+from flowforge.usecases.resources import get_timeline
 
 REROUTE = {"resubmission": "reroute"}
 CONTINUE = {"resubmission": "continue"}
@@ -53,6 +56,7 @@ BUYING = definition(purchase() | REROUTE)
 SIGNING = definition(purchase(countersigned=True) | REROUTE)
 SUPPLIER = load_example("supplier_onboarding")
 ONBOARDING = definition(SUPPLIER | REROUTE)
+OLIVIA_IS_TOLD = {"kind": "user", "user_id": "olivia"}
 PRIVACY = {"supplier": "Bluefen Optics", "category": "goods", "annual_spend": 900}
 
 
@@ -430,6 +434,138 @@ def test_the_applicant_learns_before_and_after_whether_the_approvals_start_again
 
     office.reject("maya", "Which one?")
     assert "Approvals given since round 3 stay valid" in office.resubmit(500)["last_resubmission"]
+
+
+def test_the_description_of_a_rejection_is_true_for_both_settings() -> None:
+    """After a restart, the new path may not have the rejected step at all."""
+    said = " ".join((reject_request.__doc__ or "").split())
+    assert "asked again and approvals already given stay valid, or the request starts again" in said
+    assert "which may not have these steps, and no earlier approval counts" in said
+
+
+def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_path(
+    empty_office: Office,
+) -> None:
+    """The request does not know which of several fields has changed. The audit log does."""
+    office = empty_office
+    raw = purchase() | REROUTE
+    names = [f"limit_{number}" for number in range(30)]
+    raw["form_fields"] += [{"name": name, "type": "number"} for name in names]
+    flows = [flow for flow in raw["flows"] if flow["id"] != "to_finance"]
+    [to_finance] = [flow for flow in raw["flows"] if flow["id"] == "to_finance"]
+    others = [
+        to_finance | {"id": f"by_{name}", "condition": {"field": name, "op": "gt", "value": 5000}}
+        for name in names
+    ]
+    office.publish(raw | {"flows": [*flows, to_finance, *others]})
+    limits = dict.fromkeys(names, 1)
+    form = {"item": "Oscilloscope", "amount": 20_000} | limits
+    office.ok("dana", "start_process_instance", process_key=PURCHASE, form=form)
+    office.reject("maya", "Too expensive")
+
+    said = office.resubmit(500, **limits)["last_resubmission"]
+    assert "changed at least one of the values that decide the path: " in said
+    assert '"amount", "limit_0"' in said and "more. get_audit_log" in said
+    assert "limit_29" not in said and len(said) < 700
+    [row] = office.ok(
+        "maya", "get_audit_log", instance_id="REQ-0001", tool="resubmit_request"
+    )["rows"]  # fmt: skip
+    assert list(row["detail"]["changes"]) == ["amount"]
+
+
+def test_a_task_says_when_its_approval_no_longer_counts(lowered: Office) -> None:
+    def marked(view: Any) -> list[tuple[int, str, bool | None]]:
+        return [
+            (task["round"], task["status"], task.get("approval_no_longer_counts"))
+            for task in view["tasks"]
+        ]
+
+    assert marked(lowered.show("maya")) == [
+        (1, "approved", True),
+        (1, "rejected", None),
+        (2, "pending", None),
+    ]
+    assert marked(lowered.approve("maya"))[2] == (2, "approved", None)
+
+
+def test_an_approval_that_still_counts_after_a_resubmission_is_not_marked(office: Office) -> None:
+    office.buy(20_000)
+    office.approve("maya")
+    office.reject("fiona", "Too expensive")
+    tasks = office.resubmit(500)["tasks"]
+    assert [task["status"] for task in tasks] == ["approved", "rejected", "pending"]
+    assert not any("approval_no_longer_counts" in task for task in tasks)
+
+
+def test_the_list_of_waiting_tasks_says_that_a_request_came_back_and_how(
+    empty_office: Office,
+) -> None:
+    office = empty_office
+    office.publish(purchase() | REROUTE)
+    office.buy(20_000)
+
+    def sign(user: str) -> tuple[int, str | None]:
+        [item] = office.pending(user)
+        return item["round"], item.get("resubmitted")
+
+    assert sign("maya") == (1, None)
+    assert "resubmitted" not in office.pending("maya")[0]
+    office.approve("maya")
+    office.reject("fiona", "Too expensive")
+    office.resubmit(20_000)
+    assert sign("fiona") == (2, "continued where it was rejected")
+    office.reject("fiona", "Still too expensive")
+    office.resubmit(500)
+    assert sign("maya") == (3, "approvals started again")
+
+
+def test_whoever_words_a_comment_learns_which_approvals_count(lowered: Office) -> None:
+    task_id = lowered.task("maya")
+    context = lowered.ok("maya", "get_comment_context", task_id=task_id)
+    request = lowered.show("maya")
+    for fact in ("round", "approvals_count_from_round", "last_resubmission"):
+        assert context[fact] == request[fact]
+    assert context["approvals_count_from_round"] == 2
+    assert [(one["round"], one["comment"]) for one in context["earlier_comments"]] == [
+        (1, "Needed"),
+        (1, "Too expensive"),
+    ]
+
+
+def test_a_notification_that_is_passed_again_is_sent_and_shown_again(
+    empty_office: Office,
+) -> None:
+    """The people were told about other values, so they are told again."""
+    office = empty_office
+    raw = purchase() | REROUTE
+    raw["nodes"].append(
+        {"id": "announce", "type": "sendTask", "name": "Announce", "recipients": OLIVIA_IS_TOLD}
+    )
+    [first] = [flow for flow in raw["flows"] if flow["id"] == "to_manager"]
+    raw["flows"].append({"id": "to_announce", "source": first["source"], "target": "announce"})
+    first["source"] = "announce"
+    office.publish(raw)
+    office.buy(20_000)
+
+    def told() -> list[tuple[str, list[str], int]]:
+        return [
+            (one["node_id"], one["recipients"], one["times_notified"])
+            for one in office.show("dana")["notifications"]
+        ]
+
+    def told_by_the_timeline() -> int:
+        dana = find_principal(office.store, UserId("dana"))
+        with office.store.read() as tx:
+            events = get_timeline(tx, dana, "REQ-0001").data.events
+        return sum(one.step == "Announce" for event in events for one in event.then_notified)
+
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 1)], 1)
+    office.reject("maya", "Which one?")
+    office.resubmit(20_000)  # continues behind the step
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 1)], 1)
+    office.reject("maya", "Too expensive")
+    office.resubmit(500)
+    assert (told(), told_by_the_timeline()) == ([("announce", ["olivia"], 2)], 2)
 
 
 def test_a_request_that_continues_says_so_for_either_reason(office: Office) -> None:

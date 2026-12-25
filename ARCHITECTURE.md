@@ -536,9 +536,11 @@ POLICY: dict[ToolName, frozenset[Role]] = {
 | `last_resubmission` | 最近一次重新提交有没有让审批从头开始，为什么。第一轮是空的 |
 | `returned` | 只在 `returned` 状态下有值：`task_id`、`node_id`、`node_name`、`rejected_by`、`comment`，说明改哪些字段会让审批从头开始的 `on_resubmission`，以及告诉 agent 下一步怎么做的 `next_step` |
 | `current_nodes` | 在等审批的节点。每个带 `completion`、`approved_by`（谁批了）、`waiting_for`（还在等谁）。单据被退回时是空的 |
+| `tasks[].approval_no_longer_counts` | 只在从头重走之前的批准上出现，值是 `true`。这样的任务 `status` 仍是 `approved` |
 | `tasks[].cancelled_by` | 这个任务因哪个任务被驳回而取消 |
 | `tasks[].transfers` | 在这个任务上，谁转给了谁，附言是什么，从早到晚 |
 | `tasks[].inherited_transfers` | 重新提交前，在它替换的旧任务上发生的转交，内容同上 |
+| `notifications[].times_notified` | 这个节点通知了几次。从头重走又经过它时会再通知一次，所以可能大于 1 |
 | `reminders` | 申请人每次催办的时间和催了谁，从早到晚 |
 
 ### 6.3 返回信封与错误码
@@ -704,11 +706,11 @@ README 写明了这两点。
 
 ### 6.6 其余运行层工具
 
-- **待办** `list_pending_approvals`：被催过的任务在前，其余按单据从旧到新，默认 20 条，最多 50 条，`total_waiting` 说一共有多少条。排序用单据的先后，不用任务等了多久，因为任务什么时候开始等只有审计日志知道。`applicant` 按申请人的编号或名字的一部分筛选，`process_key` 按流程筛选，`total_waiting` 只算符合筛选的。没列完时，`note` 让 agent 把最后一条的任务编号填进 `after` 再调一次，直到 `note` 说列表到头了。`after` 指的任务不必还在等待，处理完一页再往下看也接得上。两次调用之间新来的任务或刚被催的任务可能排到前面去，最后一页的 `note` 会提醒这一点。
+- **待办** `list_pending_approvals`：被催过的任务在前，其余按单据从旧到新，默认 20 条，最多 50 条，`total_waiting` 说一共有多少条。排序用单据的先后，不用任务等了多久，因为任务什么时候开始等只有审计日志知道。`applicant` 按申请人的编号或名字的一部分筛选，`process_key` 按流程筛选，`total_waiting` 只算符合筛选的。没列完时，`note` 让 agent 把最后一条的任务编号填进 `after` 再调一次，直到 `note` 说列表到头了。`after` 指的任务不必还在等待，处理完一页再往下看也接得上。两次调用之间新来的任务或刚被催的任务可能排到前面去，最后一页的 `note` 会提醒这一点。每条都有 `round`，重新提交过的单据还有 `resubmitted`，说明审批是从头开始还是接着走。
 - **检索** `search_requests`：按状态、流程、和我的关系、文字筛选，条件都可以不填，填了就要同时满足。文字在单据编号和表单的值里找，不分大小写。新的在前，默认 20 条，最多 50 条，`total_matches` 说一共有多少条。没列完时用最后一笔单的编号作 `after` 接着查，直到 `note` 说列表到头了。人名不在文字检索的范围里，按申请人找待办用 `list_pending_approvals`。
 - **催办** `remind_approvers`：给这笔单上每个还没处理的任务的候选人记一条提醒。他们下次调 `list_pending_approvals` 时看到被催了几次、最近一次是什么时候。没有消息发到 server 外面。催几次都可以，每次记一条。
 - **审计查询** `get_audit_log`：可以再按人、工具、结果筛选。默认 50 行，最多 200 行。查询本身也会记一行。
-- **意见素材** `get_comment_context`：返回表单、当前步骤、这笔单上已有的意见和转交附言，以及同一条流程、同一步在别的单据上最近的五个决定。别的单据只取调用者看得到的。server 不写意见，写意见的是 agent，用户同意措辞后才能交上去。
+- **意见素材** `get_comment_context`：返回表单、当前步骤、从第几轮起的批准算数和原因、这笔单上已有的意见和转交附言，以及同一条流程、同一步在别的单据上最近的五个决定。别的单据只取调用者看得到的。server 不写意见，写意见的是 agent，用户同意措辞后才能交上去。
 - **干跑** `simulate_request`：调用真正发起时用的 `start()`，再用 `rest_of_path()` 假设人人批准，走到底。真正发起会被拒绝的，这里用同样的错误码拒绝。返回按顺序排列的节点：审批节点带审批人和 `completion`，条件网关带走了哪条线和原因，抄送节点带收件人，`comes_after` 说明哪些是并行的。单据、任务和通知都不会产生，只有一行审计。
 - **回测** `backtest_draft`：取最新的 `limit` 笔单，每笔在已发布版本和草稿上各跑一次 `start()` 加 `rest_of_path()`，比较两边的审批和抄送：步骤按节点编号认，还比较找的人和 `completion`，不比较先后。表单用最初提交的：第一轮的单据表单没变过，直接用；后面几轮的由 `store/history.py` 从审计记录还原，还原不了就用现在的，并在 `note` 里说明。版本里没有的字段先去掉，否则删掉一个可选字段会让填过它的单据全都算作被拒绝。单据按“差别”归类计数，例子是每类里最新的一笔，所以返回的大小和单据数无关。
 - **回测的进度和取消**：用例只认一个普通回调 `on_progress(done, total, message)`，每 50 笔调一次。`calls.report_progress()` 把它接到 SDK，并检查客户端有没有取消。取消时抛的不是 `Exception`，所以读事务直接结束，不写审计。工具在线程里跑，SDK 不会打断线程，所以别的工具被取消后仍会做完。
@@ -801,7 +803,7 @@ README 写明了这两点。
 
 `completion`、`min` 和 `resubmission` 存在定义的 JSON 里，没有加列。以前发布的版本没有这几项，读出来就是 `any`、没有最小值和 `continue`。`resubmission` 是默认值时也不写进去，所以旧代码仍能读这样的定义。含 `reroute` 的定义旧代码读不了，升级后要重启所有进程。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。`flowforge verify` 只读，不能建表，就用临时的空表代替缺的 `task_handovers` 和 `instance_routes`。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 

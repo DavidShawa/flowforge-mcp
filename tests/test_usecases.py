@@ -131,6 +131,7 @@ def test_a_purchase_of_8000_goes_through_the_manager_and_finance(store: Store, p
         "applicant_id": "dana",
         "applicant_name": "Dana Lee",
         "form": {"item": "Oscilloscope", "amount": 8000},
+        "round": 1,
         "transferred_to_you_by": None,
         "times_reminded": 0,
         "last_reminded_at": None,
