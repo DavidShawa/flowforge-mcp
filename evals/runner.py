@@ -91,7 +91,7 @@ async def run_task(task: Task, model: Model) -> Result:
         if talk.unavailable:
             raise talk.unavailable
         turns = talk.conversation.turns
-        calls = calls_after(store, start)
+        calls = calls_after(store, start, task.user)
         facts = Facts(
             before=before,
             after=snapshot(store),

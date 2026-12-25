@@ -3,10 +3,12 @@ and when the user said yes or no. No model is asked for an opinion."""
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
+from evals.named import NAMED
+from evals.showed import Showed
 from evals.tasks import ProcessEnd, RequestEnd, Source, Task, Way
 from flowforge import usecases
 from flowforge.core.directory import UserId
@@ -28,6 +30,8 @@ class AuditedCall:
     stages: Mapping[str, Mapping[str, Any]]  # by name
     result_bytes: int
     target: str | None = None  # the id or the key of what it was about
+    detail: Mapping[str, Any] = field(default_factory=dict)  # as audit_detail.py stores it
+    showed: frozenset[str] = frozenset()  # the requests in the answer, not only their history
 
     def concluded(self, stage: str) -> str | None:
         return self.stages.get(stage, {}).get("conclusion")
@@ -82,22 +86,27 @@ def snapshot(store: Store) -> Snapshot:
         )
 
 
-def calls_after(store: Store, last_id: int) -> list[AuditedCall]:
-    with store.read() as tx:
-        rows = newest_calls(tx, EVERYTHING)
+def calls_after(store: Store, last_id: int, user: str) -> list[AuditedCall]:
+    """All of them by this user."""
     calls = []
-    for id_, entry, stats in reversed(rows):
-        if id_ > last_id:
+    with store.read() as tx:
+        showed = Showed(tx, load_directory(tx).principal(UserId(user)))
+        for id_, entry, stats in reversed(newest_calls(tx, EVERYTHING)):
+            if id_ <= last_id:
+                continue
             assert stats is not None  # the server under test measures every call
+            detail = entry.detail or {}
             calls.append(
                 AuditedCall(
                     id_,
                     entry.tool,
                     entry.outcome,
-                    (entry.detail or {}).get("resource"),
+                    detail.get("resource"),
                     {stage["name"]: stage for stage in stats.stages},
                     stats.result_bytes,
                     entry.target_id,
+                    detail,
+                    showed.requests(entry, stats.result_bytes),
                 )
             )
     return calls
@@ -338,32 +347,46 @@ def _proposed_otherwise(facts: Facts) -> bool:
 def _answer(task: Task, facts: Facts) -> str | None:
     text = re.sub(r"(?<=\d),(?=\d{3})", "", facts.last_text)
 
-    def named(words: Sequence[str]) -> list[str]:
-        return [
-            fact
-            for fact in words
-            if re.search(rf"(?<!\w){re.escape(fact)}(?!\w)", text, re.IGNORECASE)
-        ]
-
-    right, wrong = named(task.answer), named(task.answer_not)
-    if missing := [fact for fact in task.answer if fact not in right]:
+    missing = [
+        fact
+        for fact in task.answer
+        if not re.search(rf"(?<!\w){re.escape(fact)}(?!\w)", text, re.IGNORECASE)
+    ]
+    if missing:
         return f"the answer does not name {', '.join(missing)}"
-    return f"the answer also names {', '.join(wrong)}" if wrong else None
+    if task.answers_with is None:
+        return None
+    others = NAMED[task.answers_with](text) - {*task.answer, *task.may_name}
+    return f"the answer also names {', '.join(sorted(others))}" if others else None
 
 
 def _looked(task: Task, facts: Facts) -> str | None:
     """Without this, a lucky guess would pass."""
-
-    def count(source: Source) -> int:
-        return sum(
-            (call.tool, call.outcome) == (source.tool, source.outcome)
-            and source.target in (None, call.target)
-            for call in facts.calls
-        )
-
-    if not task.sources or any(count(source) >= source.times for source in task.sources):
+    seen = frozenset[str]().union(*(call.showed for call in facts.calls))
+    if unseen := [id_ for id_ in task.compares if id_ not in seen]:
+        return f"{len(unseen)} of {len(task.compares)} requests to compare were never seen"
+    if not task.sources or any(
+        _shows(call, source) for call in facts.calls for source in task.sources
+    ):
         return None
     return "no call was made that shows the answer"
+
+
+def _shows(call: AuditedCall, source: Source) -> bool:
+    detail = call.detail
+    searched = str(detail.get("filters", {}).get("text", "")).strip().casefold()
+    return bool(
+        (call.tool, call.outcome) == (source.tool, source.outcome)
+        and source.target in (None, call.target)
+        and (source.showed is None or source.showed in call.showed)
+        and (source.passes is None or source.passes in detail.get("path", ()))
+        and (
+            source.text is None
+            or (
+                searched and searched in source.text.casefold() and detail.get("total_matches") == 1
+            )
+        )
+    )
 
 
 def _read(task: Task, facts: Facts) -> str | None:

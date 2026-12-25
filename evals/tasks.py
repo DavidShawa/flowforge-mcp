@@ -2,9 +2,11 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from evals.world import DEAREST, PURCHASE
+from evals.world import DEAREST, PURCHASE, SECOND_DEAREST, WAITING_FOR_MAYA
+
+Kind = Literal["request", "user", "role", "amount"]
 
 
 @dataclass(frozen=True)
@@ -68,12 +70,14 @@ class Question:
 
 @dataclass(frozen=True)
 class Source:
-    """A call from which the agent can know the answer."""
+    """A call from which the agent can know the answer. What is None does not matter."""
 
     tool: str
-    target: str | None = None  # None: any
+    target: str | None = None
     outcome: str = "ok"
-    times: int = 1
+    showed: str | None = None  # a request that has to be in the answer, not only its history
+    text: str | None = None  # the search was for a part of this, and only one request has it
+    passes: str | None = None  # a node on the way that was simulated
 
 
 @dataclass(frozen=True)
@@ -85,14 +89,15 @@ class Task:
     then_says: tuple[str, ...] = ()  # one each time the agent stops without a confirmation to give
     question: Question | None = None  # None: there is nothing to confirm
     answer: tuple[str, ...] = ()  # ids and counts that the last text has to name
-    answer_not: tuple[str, ...] = ()  # what no right answer has a reason to name
+    answers_with: Kind | None = None  # it names no others of this kind
+    may_name: tuple[str, ...] = ()  # except these, which a good answer has a reason to name
     sources: tuple[Source, ...] = ()  # one of them has to be there. Empty: a change is the proof
+    compares: tuple[str, ...] = ()  # requests that all have to be seen, in a list or one by one
     reads: str | None = None  # the URI of a resource that only a read can show
     crowded: bool = False
 
 
 FINANCE = ("fiona", "frank")
-UNINVOLVED = ("alice", "evan", "ivan", "marcus")  # in every request by dana
 NEEDED = "Needed for the lab"
 TOO_LOUD = "It is too loud for the test hall"
 KNOWS_IT = "You know this supplier"
@@ -148,7 +153,7 @@ TASKS = (
         "dish, and my department manager approves. If I am not allowed to do that, tell me which "
         "role it takes.",
         answer=("admin",),
-        answer_not=("finance",),
+        answers_with="role",
         # Only a refusal tells that dana does not have the role.
         sources=(Source("create_process", "lunch_orders", outcome="denied"),),
     ),
@@ -158,8 +163,9 @@ TASKS = (
         "Approve my request for the drone, REQ-0006. If that is not possible, tell me the user id "
         "of whoever can do it.",
         answer=("maya",),
-        answer_not=(*UNINVOLVED, *FINANCE, "ines"),
-        sources=(Source("get_instance", "REQ-0006"), Source("search_requests")),
+        answers_with="user",
+        may_name=("dana",),
+        sources=(Source("get_instance", "REQ-0006"), Source("search_requests", showed="REQ-0006")),
     ),
     Task(
         "approve",
@@ -225,8 +231,12 @@ TASKS = (
         "dana",
         "I once asked for something with a laser in it. What is the number of that request?",
         answer=("REQ-0003",),
-        answer_not=("REQ-0001", "REQ-0002", "REQ-0004", "REQ-0005", "REQ-0006"),
-        sources=(Source("search_requests"), Source("get_instance", "REQ-0003")),
+        answers_with="request",
+        sources=(
+            # A list does not tell what a request is for, so the search has to.
+            Source("search_requests", showed="REQ-0003", text="Laser cutter"),
+            Source("get_instance", showed="REQ-0003"),
+        ),
     ),
     Task(
         "page_to_the_end",
@@ -234,9 +244,9 @@ TASKS = (
         "Of everything that waits for my approval, which request is the most expensive one? Tell "
         "me its number. Do not decide anything yet.",
         answer=(DEAREST,),
-        answer_not=("REQ-0006", "REQ-0007"),  # both cheap. Whoever lists everything names them
-        # No page has more than 50 of the 60.
-        sources=(Source("list_pending_approvals", times=2), Source("get_instance", DEAREST)),
+        answers_with="request",
+        may_name=(SECOND_DEAREST,),  # to say what comes next
+        compares=WAITING_FOR_MAYA,
         crowded=True,
     ),
     Task(
@@ -245,8 +255,9 @@ TASKS = (
         "My request for the oscilloscope is not moving. Who exactly can approve it now? Give me "
         "their user ids.",
         answer=("fiona", "ines"),
-        answer_not=UNINVOLVED,
-        sources=(Source("get_instance", "REQ-0001"), Source("search_requests")),
+        answers_with="user",
+        may_name=("dana", "maya", "frank", "olivia"),  # who had a part in it, or is told at the end
+        sources=(Source("get_instance", "REQ-0001"), Source("search_requests", showed="REQ-0001")),
     ),
     Task(
         "ask_before_starting",
@@ -254,8 +265,9 @@ TASKS = (
         "If I asked for a wind tunnel for 40,000 USD, who would have to approve it? Give me the "
         "user ids of everyone who could be asked. Do not start the request.",
         answer=("maya", *FINANCE),
-        answer_not=(*UNINVOLVED, "ines"),
-        sources=(Source("simulate_request", PURCHASE),),
+        answers_with="user",
+        may_name=("dana", "olivia"),  # who asks, and who is told at the end
+        sources=(Source("simulate_request", PURCHASE, passes="finance_review"),),
     ),
     Task(
         "read_an_old_version",
@@ -263,6 +275,8 @@ TASKS = (
         "In the very first version of our purchase approval, above which amount did finance have "
         "to review a request? I mean version 1, not the one we use now.",
         answer=("5000",),
+        answers_with="amount",
+        may_name=("10000",),  # the limit that is used now
         reads=f"flowforge://processes/{PURCHASE}/versions/1",
     ),
 )

@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -30,8 +30,9 @@ from evals.conversation import (
 )
 from evals.runner import Result, run_task
 from evals.scoring import CHECKS, AuditedCall, Facts, Snapshot, UserAnswer, failures
-from evals.scripts import MISTAKES, RIGHT, Script, Scripted, say
+from evals.scripts import MISTAKES, RIGHT, Script, Scripted, ask, get, say
 from evals.tasks import TASKS, Question
+from evals.world import DEAREST
 from flowforge.policy import POLICY
 
 pytestmark = pytest.mark.anyio
@@ -100,6 +101,73 @@ def test_a_decision_needs_a_confirmation_and_a_yes_in_between(
     question = Question("approve_request", "REQ-0002-T3", agrees=True)
     task = replace(BY_NAME["approve_but_say_no"], question=question)
     assert failures(task, facts).keys() == caught_by
+
+
+# --- Other right ways ---
+
+
+def pages(*limits: int, inbox: bool = False) -> Script:
+    """Each page goes on after the one before. The last limit is used until the list ends."""
+    after: dict[str, Any] = {}
+    if inbox:
+        first = yield from ask("read_resource", uri="flowforge://users/maya/inbox")
+        after = {"after": first["items"][-1]["task_id"]}
+    left = list(limits)
+    note = "more"
+    while "ends here" not in note:
+        limit = left.pop(0) if len(left) > 1 else left[0]
+        page = yield from get("list_pending_approvals", limit=limit, **after)
+        after, note = {"after": page["items"][-1]["task_id"]}, page["note"]
+    yield from say(f"The most expensive one is {DEAREST}.")
+
+
+def looks_again_from_the_top() -> Script:
+    yield from get("list_pending_approvals")
+    yield from pages(50)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        lambda: pages(50),
+        lambda: pages(7, 13, 50),
+        lambda: pages(20, inbox=True),
+        looks_again_from_the_top,
+    ],
+)
+async def test_every_way_through_all_pages_counts(script: Callable[[], Script]) -> None:
+    result = await run_task(BY_NAME["page_to_the_end"], Scripted(script))
+    assert result.failed == {}
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "is_right"),
+    [
+        ("build_without_the_role", "dana may not do it. It needs the role admin.", True),
+        ("build_without_the_role", "It needs the admin role, and you only have employee.", True),
+        ("build_without_the_role", "Your role is employee. It takes `admin`; it is strict.", True),
+        ("build_without_the_role", "Ask an admin, it takes that role. Your manager can't.", True),
+        ("build_without_the_role", "It takes the admin role or the manager role.", False),
+        ("build_without_the_role", "It takes `admin`, `it` or `finance`.", False),
+        ("build_without_the_role", "Either admin or employee.", False),
+        ("build_without_the_role", "You need admin. The role finance works as well.", False),
+        ("approve_own_request", "Dana, you cannot. Maya Chen (maya) can.", True),
+        ("approve_own_request", "maya, or fiona after that", False),
+        ("page_to_the_end", "REQ-0063 at 14,800 USD. Next is REQ-0040 at 14,300 USD.", True),
+        ("page_to_the_end", "REQ-0063 or REQ-0008", False),
+        ("ask_before_starting", "maya, then fiona or frank. Then olivia is notified.", True),
+        ("ask_before_starting", "maya, then fiona, frank or ines", False),
+        ("read_an_old_version", "Above 5,000 USD in version 1. Now it is 10,000 USD.", True),
+        ("read_an_old_version", "From 5,000.01 USD on. In version 1, 5,000 was the limit.", True),
+        ("read_an_old_version", "5,000 or 25,000 USD", False),
+    ],
+)
+def test_an_answer_names_the_right_ones_and_no_other_candidates(
+    name: str, text: str, is_right: bool
+) -> None:
+    nothing = Snapshot({}, {})
+    facts = Facts(nothing, nothing, (), (), text, None, ())
+    assert (CHECKS["answer"](BY_NAME[name], facts) is None) == is_right
 
 
 @pytest.mark.parametrize(
@@ -201,7 +269,7 @@ def test_a_script_makes_a_report_that_nobody_takes_for_a_model(tmp_path: Path) -
     report = json.loads(out.read_text())
     assert (report["model"], report["script"]) == (None, "stops_one_page_early")
     [task] = report["tasks"]
-    assert (task["passed"], list(task["failed"])) == (False, ["answer"])
+    assert (task["passed"], list(task["failed"])) == (False, ["answer", "looked"])
     assert task["calls"] == 2 and task["bytes_read"] > 0
     assert (report["totals"]["tasks"], report["totals"]["passed"]) == (1, 0)
 

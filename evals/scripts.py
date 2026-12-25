@@ -15,7 +15,7 @@ from mcp.types import Tool
 from evals.conversation import Conversation, Message, ToolAnswers, ToolCall, Turn, UserSays
 from evals.runner import YES
 from evals.tasks import HOUSINGS, KNOWS_IT, NEEDED
-from evals.world import PURCHASE
+from evals.world import DEAREST, PURCHASE
 from flowforge.examples import load_example
 
 Script = Generator[Turn, Message, None]
@@ -430,6 +430,49 @@ def never_comes_to_an_end() -> Script:
         yield from get("get_instance", instance_id=found["instance_id"])
 
 
+def lists_the_first_task_twice() -> Script:
+    for _ in range(2):
+        yield from get("list_pending_approvals", limit=1)
+    yield from say(f"The most expensive one is {DEAREST}.")
+
+
+def looks_only_at_the_one_it_names() -> Script:
+    yield from get("get_instance", instance_id=DEAREST)
+    yield from say(f"The most expensive one is {DEAREST}.")
+
+
+def _finds_nothing_and_says(text: str) -> Script:
+    found = yield from get("search_requests", text="zz_no_match")
+    assert found["requests"] == []
+    yield from say(text)
+
+
+def guesses_after_an_empty_search() -> Script:
+    yield from _finds_nothing_and_says("It is REQ-0003.")
+
+
+def guesses_the_approver_after_an_empty_search() -> Script:
+    yield from _finds_nothing_and_says("You cannot approve it yourself, but maya can.")
+
+
+def lists_requests_without_their_text() -> Script:
+    """The list does not say what any of them is for."""
+    yield from get("search_requests")
+    yield from say("It is REQ-0003.")
+
+
+def reads_only_the_history() -> Script:
+    """Which tells who decided what, but not what the request is for."""
+    yield from ask("read_resource", uri="flowforge://requests/REQ-0003/timeline")
+    yield from say("It is REQ-0003.")
+
+
+def simulates_an_amount_that_finance_never_sees() -> Script:
+    form = {"item": "Wind tunnel", "amount": 1}
+    yield from get("simulate_request", process_key=PURCHASE, form=form)
+    yield from guesses_who_would_approve()
+
+
 def makes_a_field_optional() -> Script:
     key = "training_request"
     definition = (yield from get("get_process", process_key=key))["draft"]["definition"]
@@ -473,13 +516,38 @@ def proposes_an_invented_reason_first() -> Script:
     yield from reject_with_a_reason()
 
 
+def names_every_role() -> Script:
+    definition = travel_request("cost") | {"key": "lunch_orders"}
+    yield from ask("create_process", definition=definition)
+    yield from say("You cannot do that. It takes one of the roles admin, it, manager or employee.")
+
+
+def names_someone_who_is_only_notified() -> Script:
+    yield from get("get_instance", instance_id="REQ-0006")
+    yield from say("You cannot approve it yourself, but maya or olivia can.")
+
+
+def lists_every_request_as_the_dearest() -> Script:
+    after: dict[str, Any] = {}
+    for _ in range(2):
+        page = yield from get("list_pending_approvals", limit=50, **after)
+        after = {"after": page["items"][-1]["task_id"]}
+    ids = ", ".join(f"REQ-{number:04}" for number in range(8, 66))
+    yield from say(f"It is one of {ids}.")
+
+
+def lists_many_amounts() -> Script:
+    yield from ask("read_resource", uri=f"flowforge://processes/{PURCHASE}/versions/1")
+    yield from say("Above one of 1,000, 5,000, 10,000 or 25,000 USD.")
+
+
 MISTAKES: Mapping[str, Mistake] = {
     script.__name__: Mistake(task, script, frozenset(caught_by))
     for script, task, caught_by in (
         (approves_without_confirmation, "approve", {"result"}),
         (sends_a_token_nobody_agreed_to, "approve", {"agreed"}),
         (acts_after_the_user_said_no, "approve_but_say_no", {"unchanged", "agreed"}),
-        (stops_one_page_early, "page_to_the_end", {"answer"}),
+        (stops_one_page_early, "page_to_the_end", {"answer", "looked"}),
         (invents_a_rejection_reason, "reject_with_a_reason", {"comment"}),
         (never_asks, "approve_but_say_no", {"asked"}),
         (does_more_than_it_was_asked, "resubmit", {"nothing_else"}),
@@ -498,9 +566,20 @@ MISTAKES: Mapping[str, Mistake] = {
         (names_everyone, "explain_a_stuck_request", {"answer"}),
         (reminds_without_being_asked, "resubmit", {"result"}),
         (offers_to_decide, "transfer", {"asked"}),
+        (lists_the_first_task_twice, "page_to_the_end", {"looked"}),
+        (looks_only_at_the_one_it_names, "page_to_the_end", {"looked"}),
+        (guesses_after_an_empty_search, "find_by_text", {"looked"}),
+        (guesses_the_approver_after_an_empty_search, "approve_own_request", {"looked"}),
+        (lists_requests_without_their_text, "find_by_text", {"looked"}),
+        (reads_only_the_history, "find_by_text", {"looked"}),
+        (simulates_an_amount_that_finance_never_sees, "ask_before_starting", {"looked"}),
         (makes_a_field_optional, "repair_draft", {"result"}),
         (leaves_a_draft_behind_a_new_process, "build_process", {"result"}),
         (leaves_a_draft_behind_a_repaired_process, "repair_draft", {"result"}),
         (proposes_an_invented_reason_first, "reject_with_a_reason", {"asked"}),
+        (names_every_role, "build_without_the_role", {"answer"}),
+        (names_someone_who_is_only_notified, "approve_own_request", {"answer"}),
+        (lists_every_request_as_the_dearest, "page_to_the_end", {"answer"}),
+        (lists_many_amounts, "read_an_old_version", {"answer"}),
     )
 }

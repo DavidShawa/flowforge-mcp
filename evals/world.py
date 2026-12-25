@@ -15,6 +15,8 @@ PURCHASE = "purchase_approval"
 RETURN_REASON = "Say what it is for, and look for a cheaper one"
 WAITING_IN_A_CROWD = 60  # more than one answer can hold, whatever the limit
 DEAREST, SECOND_DEAREST = "REQ-0063", "REQ-0040"
+# In a crowded office. Those before are not hers to decide now.
+WAITING_FOR_MAYA = tuple(f"REQ-{number:04}" for number in range(5, 5 + WAITING_IN_A_CROWD))
 
 
 def training_request(field: str) -> dict[str, Any]:
