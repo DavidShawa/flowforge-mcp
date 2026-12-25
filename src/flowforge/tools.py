@@ -374,6 +374,8 @@ def list_pending_approvals(
     most 50. When there are more, data.note says how to get the next ones, until it says that the
     list ends.
 
+    resubmitted is only there when the request was rejected and came back. If its approvals started
+    again, those from earlier rounds no longer count, this user's own included.
     When transferred_to_you_by is set, that person handed the task to this user, with their comment.
     times_reminded and last_reminded_at show whether the applicant is waiting for an answer.
 

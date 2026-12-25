@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from flowforge.audit_detail import AuditDetail, Change
 from flowforge.core import engine
@@ -56,6 +56,8 @@ from flowforge.views import InstanceView, OpenStep, instance_view, last_resubmis
 PRECEDENTS = 5
 MAX_PENDING = 50
 
+Resubmitted = Literal["approvals started again", "continued where it was rejected"]
+
 
 class ReceivedFrom(BaseModel):
     user_id: str
@@ -72,6 +74,9 @@ class PendingApproval(BaseModel):
     applicant_id: str
     applicant_name: str
     form: dict[str, Scalar]
+    round: int
+    # Only there after a resubmission.
+    resubmitted: Resubmitted | None = Field(default=None, exclude_if=lambda how: how is None)
     transferred_to_you_by: ReceivedFrom | None  # None when the process itself chose you
     times_reminded: int  # how often the applicant asked for this task to be handled
     last_reminded_at: datetime | None
@@ -194,6 +199,8 @@ def list_pending_approvals(
                 applicant_id=record.state.applicant,
                 applicant_name=directory.users[record.state.applicant].name,
                 form=dict(record.state.form),
+                round=record.state.round,
+                resubmitted=_resubmitted(record.state),
                 transferred_to_you_by=_received_from(task, principal, directory),
                 times_reminded=len(reminded),
                 last_reminded_at=max(reminded, default=None),
@@ -233,6 +240,12 @@ def _more_waiting(total: int, limit: int, after: str | None, last: str) -> str:
         'process_key, or call search_requests with involvement "waiting_for_me" and a text of its '
         "form. get_instance then has the task_id of a request that it finds."
     )
+
+
+def _resubmitted(state: InstanceState) -> Resubmitted | None:
+    if state.round == 1:
+        return None
+    return "approvals started again" if state.started_again else "continued where it was rejected"
 
 
 def _received_from(task: Task, principal: Principal, directory: Directory) -> ReceivedFrom | None:

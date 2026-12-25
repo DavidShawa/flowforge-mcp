@@ -473,6 +473,28 @@ def test_a_restart_names_only_what_it_knows_about_the_fields_that_decide_the_pat
     assert list(row["detail"]["changes"]) == ["amount"]
 
 
+def test_the_list_of_waiting_tasks_says_that_a_request_came_back_and_how(
+    empty_office: Office,
+) -> None:
+    office = empty_office
+    office.publish(purchase() | REROUTE)
+    office.buy(20_000)
+
+    def sign(user: str) -> tuple[int, str | None]:
+        [item] = office.pending(user)
+        return item["round"], item.get("resubmitted")
+
+    assert sign("maya") == (1, None)
+    assert "resubmitted" not in office.pending("maya")[0]
+    office.approve("maya")
+    office.reject("fiona", "Too expensive")
+    office.resubmit(20_000)
+    assert sign("fiona") == (2, "continued where it was rejected")
+    office.reject("fiona", "Still too expensive")
+    office.resubmit(500)
+    assert sign("maya") == (3, "approvals started again")
+
+
 def test_whoever_words_a_comment_learns_which_approvals_count(lowered: Office) -> None:
     task_id = lowered.task("maya")
     context = lowered.ok("maya", "get_comment_context", task_id=task_id)
