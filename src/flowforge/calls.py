@@ -1,4 +1,7 @@
-"""Around every tool call: identity, role, confirmation, transaction, audit row, envelope."""
+"""Around every tool call: identity, role, confirmation, transaction, audit row, envelope.
+
+Reading a resource goes the same way, without a confirmation and an envelope.
+"""
 
 import logging
 from collections.abc import Callable, Mapping
@@ -8,12 +11,13 @@ from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 from pydantic import BaseModel
 
 from flowforge import confirm
-from flowforge.audit_detail import write_detail
+from flowforge.audit_detail import AuditDetail, write_detail
 from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, TokenRequired
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
@@ -88,16 +92,42 @@ AUDIT_OUTCOMES: Mapping[str, Outcome] = {
 
 
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
+    app = ctx.request_context.lifespan_context
+    answer = _audited(app, _tool_name(ctx), usecase, arguments)
+    if isinstance(answer, Done):
+        return ToolResult(ok=True, data=answer.data)
+    return ToolResult(ok=False, error=_error_info(answer))
+
+
+def read(app: App, tool: str, uri: str, usecase: Callable[..., Done[T]], **arguments: Any) -> str:
+    """The content of a resource, as JSON: the `data` of an answer, without the envelope.
+
+    `tool` is the one that tells the caller the same or the most similar thing. Its role applies,
+    and the audit row has its name, with the URI in the detail.
+    """
+    answer = _audited(app, tool, usecase, arguments, uri)
+    if isinstance(answer, Done):
+        return answer.data.model_dump_json()
+    error = _error_info(answer)
+    not_found = error.code == ErrorCode.NOT_FOUND
+    raise (ResourceNotFoundError if not_found else ResourceError)(error.message)
+
+
+def _audited(
+    app: App,
+    tool: str,
+    usecase: Callable[..., Done[T] | DomainError],
+    arguments: Mapping[str, Any],
+    uri: str | None = None,
+) -> Done[T] | Exception:
     """A DomainError that the use case raises rolls back. One that it returns is committed.
 
     A look-up holds the write lock only for its audit row. Without that row there is no answer.
     """
-    app = ctx.request_context.lifespan_context
     principal = resolve_principal(app)
-    tool = _tool_name(ctx)
 
     def audit(answer: Done[T] | Exception) -> AuditEntry:
-        return audit_entry(app.now(), principal, tool, arguments, answer)
+        return audit_entry(app.now(), principal, tool, arguments, answer, uri)
 
     answer: Done[T] | Exception
     try:
@@ -115,10 +145,7 @@ def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: An
         if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)
         answer = _audit_failure(app.store, audit(error), error)
-
-    if isinstance(answer, Done):
-        return ToolResult(ok=True, data=answer.data)
-    return ToolResult(ok=False, error=_error_info(answer))
+    return answer
 
 
 def _audit_failure(store: Store, entry: AuditEntry, error: Exception) -> Exception:
@@ -173,14 +200,20 @@ def audit_entry(
     tool: str,
     arguments: Mapping[str, Any],
     answer: Done[Any] | Exception,
+    uri: str | None = None,
 ) -> AuditEntry:
+    """`uri` is that of the resource, when no tool was called."""
     if isinstance(answer, Done):
         target = answer.target_type, answer.target_id
-        detail = write_detail(answer.detail)
+        read = {} if uri is None else {"resource": uri}
+        detail = write_detail(answer.detail.model_copy(update=read))
         return AuditEntry(at, principal.user_id, tool, *target, "ok", detail=detail)
     code = _error_info(answer).code
     outcome = AUDIT_OUTCOMES.get(code, "failed")
-    return AuditEntry(at, principal.user_id, tool, *_requested_target(arguments), outcome, code)
+    # Without the URI, the row of a refused inbox would not say whose it was.
+    refused = None if uri is None else write_detail(AuditDetail(resource=uri))
+    target = _requested_target(arguments)
+    return AuditEntry(at, principal.user_id, tool, *target, outcome, code, refused)
 
 
 def _requested_target(arguments: Mapping[str, Any]) -> tuple[TargetType | None, str | None]:

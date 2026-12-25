@@ -1,6 +1,6 @@
-"""The audit log: one row for each tool call."""
+"""The audit log: one row for each tool call and each resource read."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from typing import Any, Literal
@@ -49,6 +49,24 @@ def successes_on_instances(tx: Tx, ids: Sequence[InstanceId]) -> list[AuditEntry
         audit_log.c.target_id.in_(ids),
         audit_log.c.outcome == "ok",
     )
+
+
+def newest_successes(
+    tx: Tx, instance_id: InstanceId, tools: Collection[str], limit: int
+) -> list[AuditEntry]:
+    """The newest calls of these tools on one request, oldest first."""
+    rows = tx.execute(
+        select(*_audit_columns)
+        .where(
+            audit_log.c.target_type == "instance",
+            audit_log.c.target_id == instance_id,
+            audit_log.c.outcome == "ok",
+            audit_log.c.tool.in_(tools),
+        )
+        .order_by(audit_log.c.id.desc())
+        .limit(limit)
+    )
+    return [AuditEntry(**row._asdict()) for row in rows][::-1]
 
 
 def search_audit(

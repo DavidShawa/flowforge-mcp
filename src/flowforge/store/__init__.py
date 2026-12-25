@@ -7,6 +7,7 @@ from flowforge.store.audit import (
     insert_audit,
     list_audit,
     newest_audit,
+    newest_successes,
     search_audit,
     successes_on_instances,
 )
@@ -143,6 +144,7 @@ __all__ = [
     "newest_audit",
     "newest_instances",
     "newest_sign_in_events",
+    "newest_successes",
     "newest_versions",
     "next_instance_id",
     "no_instance",

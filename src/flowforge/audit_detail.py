@@ -73,6 +73,7 @@ class AuditDetail(BaseModel):
     is_replay: bool = False  # a repeated start, which created nothing
     filters: dict[str, str] = {}
     total_matches: int | None = None
+    resource: str | None = None  # the URI, when a resource was read and no tool was called
 
 
 def write_detail(detail: AuditDetail) -> dict[str, Any]:

@@ -617,6 +617,8 @@ def get_audit_log(
 
     detail has what the tool recorded, such as the comment, the values that a resubmission changed,
     and the events. It is empty for a call that did not succeed, and error_code says why it did not.
+    Reading a resource counts as a call of the tool that tells the same, with its URI in
+    detail.resource, even when it was refused.
     When data.note is set, there were more rows than the limit.
 
     Next: get_instance shows where the request stands now.

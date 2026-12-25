@@ -58,5 +58,9 @@
     {"filters": {"text": "osc"}, "total_matches": 1},
     {"filters": {"outcome": "ok"}},
     {"task_id": "REQ-0004-T2"}
+  ],
+  "resources": [
+    {"version_no": 1, "resource": "flowforge://processes/purchase_approval/versions/1"},
+    {"resource": "flowforge://users/maya/inbox"}
   ]
 }

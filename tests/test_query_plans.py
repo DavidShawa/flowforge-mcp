@@ -10,6 +10,9 @@ from definitions import PURCHASE
 from office import Office
 from sqlalchemy import Engine, event
 
+from flowforge import usecases
+from flowforge.__main__ import find_principal
+from flowforge.core.directory import UserId
 from flowforge.store import Store, visibility
 from flowforge.store.schema import metadata
 from flowforge.web.board import read_requests
@@ -84,6 +87,15 @@ def log(user: str, **arguments: Any) -> Callable[[Office], object]:
     return look(user, "get_audit_log", **arguments)
 
 
+def resource(usecase: Callable[..., object], user: str, *arguments: Any) -> Callable[[Office], Any]:
+    def call(office: Office) -> object:
+        principal = find_principal(office.store, UserId(user))
+        with office.store.read() as tx:
+            return usecase(tx, principal, *arguments)
+
+    return call
+
+
 FORM = {"item": "Oscilloscope", "amount": 8000}
 CALLS: dict[str, Callable[[Office], object]] = {
     "pending": look("fiona", "list_pending_approvals"),
@@ -105,6 +117,8 @@ CALLS: dict[str, Callable[[Office], object]] = {
     "log of a request, by tool": log("dana", instance_id="REQ-0001", tool="get_instance"),
     "log of a request, by outcome": log("dana", instance_id="REQ-0001", outcome="denied"),
     "log of a request, by actor": log("dana", instance_id="REQ-0001", actor="maya"),
+    "timeline": resource(usecases.get_timeline, "dana", "REQ-0001"),
+    "inbox": resource(usecases.get_inbox, "fiona", "fiona"),
     "log of a person": log("alice", actor="dana"),
     "log of refused calls": log("alice", outcome="denied"),
     "start": look(

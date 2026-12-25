@@ -22,12 +22,13 @@ flowchart LR
     subgraph process["src/flowforge"]
         http["http.py<br/>one port for everything"]
         server["server.py<br/>puts the MCP server together"]
-        tools["tools.py<br/>the 19 tools, all that an agent reads"]
+        tools["tools.py<br/>the 19 tools, all that an agent reads about them"]
+        resources["resources.py<br/>what can be read by URI"]
         calls["calls.py<br/>role, transaction, audit row, envelope"]
         signin["signin/<br/>OAuth server, sign-in page, passwords"]
         identity["identity.py<br/>who a request acts for"]
         confirm["confirm.py<br/>preview, fingerprint, token"]
-        usecases["usecases/<br/>one function per tool"]
+        usecases["usecases/<br/>one function per tool or resource"]
         policy["policy.py<br/>roles of each tool"]
         web["web/<br/>live page and REST, read-only"]
         views["views.py<br/>shapes that tools and the page share"]
@@ -45,7 +46,9 @@ flowchart LR
     http --> server
     http --> web
     server --> tools
+    server --> resources
     tools --> calls
+    resources --> calls
     calls --> confirm
     calls --> signin
     signin --> identity

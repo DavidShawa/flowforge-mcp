@@ -1,4 +1,4 @@
-"""Puts the MCP server together from the tools and the identity of its callers."""
+"""Puts the MCP server together from the tools, the resources and the identity of its callers."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +13,7 @@ from pydantic import AnyHttpUrl
 
 from flowforge.calls import App, is_failure
 from flowforge.identity import FixedTokens
+from flowforge.resources import CACHE_HINTS, add_resources
 from flowforge.signin import SignIn
 from flowforge.tools import INSTRUCTIONS, TOOLS
 
@@ -60,7 +61,9 @@ def build_server(app: App) -> MCPServer[App]:
         auth_server_provider=sign_in,
         token_verifier=tokens,
         auth=oauth(sign_in) if sign_in else NO_OAUTH if tokens else None,
+        cache_hints=CACHE_HINTS,
     )
     for tool, annotations in TOOLS.items():
         server.add_tool(tool, description=cleandoc(tool.__doc__ or ""), annotations=annotations)
+    add_resources(server, app)
     return server

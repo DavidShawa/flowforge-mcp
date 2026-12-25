@@ -27,7 +27,7 @@ from flowforge.core.state import (
 )
 from flowforge.web.board import read_board
 
-# By the commit that wrote them: one real detail for every shape that its database had.
+# By the commit or feature that wrote them: one real detail for every shape its database had.
 OLD: dict[str, list[dict[str, Any]]] = json.loads(
     (Path(__file__).parent / "audit_details.json").read_text("utf-8")
 )

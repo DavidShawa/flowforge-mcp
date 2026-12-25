@@ -1,4 +1,7 @@
-"""One function per tool. Each runs inside the caller's transaction and never commits."""
+"""One function per tool, and those that only resources need.
+
+Each runs inside the caller's transaction and never commits.
+"""
 
 from flowforge.usecases.authoring import (
     create_draft_from_published,
@@ -20,6 +23,12 @@ from flowforge.usecases.deciding import (
 )
 from flowforge.usecases.done import Done
 from flowforge.usecases.reading import get_audit_log, get_instance, search_requests
+from flowforge.usecases.resources import (
+    get_inbox,
+    get_process_version,
+    get_timeline,
+    list_processes,
+)
 from flowforge.usecases.simulating import simulate_request
 from flowforge.usecases.starting import start_process_instance
 
@@ -31,9 +40,13 @@ __all__ = [
     "get_audit_log",
     "get_comment_context",
     "get_definition_schema",
+    "get_inbox",
     "get_instance",
     "get_process",
+    "get_process_version",
+    "get_timeline",
     "list_pending_approvals",
+    "list_processes",
     "publish_process",
     "reject_request",
     "remind_approvers",
