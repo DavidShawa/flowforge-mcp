@@ -120,6 +120,7 @@ docs/demo.md             手动演示步骤，有测试照着跑
 .env.example             固定 token 的写法，默认注释掉，都是公开的假值
 Dockerfile、docker-compose.yml
 bench/                   压测：造数据、压力、争抢、瓶颈。不打包，数据只放在临时目录
+evals/                   评测：让模型做 14 件事，用库里的事实打分。不打包，见第 8 节
 docs/bench/baseline.json 改性能之前测到的基线
 .github/workflows/ci.yml 跑 scripts/check 和 scripts/check-image
 ```
@@ -762,7 +763,7 @@ README 写明了这两点。
 
 `completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 
@@ -843,6 +844,17 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 客户端一侧用 SDK 自带的进程内客户端。测试不依赖任何具体的 MCP 客户端产品。
 
+### 8.1 评测
+
+测试验证 server 的行为，`evals/` 验证 agent 用它能不能把事办成。server 不调模型，评测是它的一个客户端。
+
+- **一件事一个库**：每件事都在临时目录里新建数据库，起一个真的 `serve-http`，用固定 token 连上，结束或出错时停掉并删除。
+- **模型只有一个接口**：给出对话和工具列表，返回下一轮。`claude.py` 接 Anthropic Messages API，`anthropic` 包只在可选依赖组 `evals` 里。
+- **用户由数据扮演**：说什么、对确认答应还是拒绝，都写在 `tasks.py` 里。
+- **只按事实打分**：前后两份库的内容、审计行和它的各阶段，以及用户什么时候说了同意。指纹把一次执行和它的摘要对上，所以能查出用户同意之前就用掉的令牌。没有模型当裁判。
+- **不用模型也能证明打分是对的**：一份脚本把每件事都做对，另有九份各犯一个错。`tests/test_evals.py` 要求每个错误恰好被指定的检查抓到。
+- 还没有用真的模型跑过。
+
 ## 9. 第一阶段的构建顺序（已完成）
 
 每一步以一个能跑的检查收尾，过了再做下一步。
@@ -856,7 +868,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 ## 10. 决定
 
-以下各项都已由你确认：
+这些决定限定了设计的范围：
 
 - 确认保留 MCP elicitation，按客户端声明的协议能力选用，没有声明时走两步令牌。server 不为任何一个客户端做适配，也不验证某个客户端怎么呈现确认请求。
 - 多一个只读工具 `get_definition_schema`。
@@ -869,7 +881,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 ## 11. 仍未证明的事
 
 - Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。之后改过启动命令，也让 compose 不再需要 `.env`，这两处没有在容器里试过。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
-- Claude Code 连 HTTP 只手动测过一次，五个固定 token 都用过。自动测试用的是 SDK 自己的客户端。
+- Claude Code 只用固定 token 连过 HTTP，没有自动测试。它列不出资源模板，还会把 server 对资源的拒绝换成自己的一句话。各客户端试过什么，见 README 的 Clients 一节。自动测试用的是 SDK 自己的客户端。
+- `evals/` 还没有用真的模型跑过，所以不知道哪个模型能做成多少件。
 - 登录没有用 Claude Code 试过。手动试过的是：SDK 的 OAuth 客户端配真的 Chrome，两个人各一个会话，员工发起、经理批准；以及 MCP Inspector 2.20 的命令行方式。
 - Claude Code 对同一个地址的两个条目，会不会共用一次登录。它的文档只说“按端点保存登录”。演示文档因此让两个人各开一个会话，并写明共用时要先退出。
 - Claude Code 在非交互方式下不能登录，文档写明了。所以无人值守的验收仍然要用固定 token，或者先登录好再跑。
@@ -877,7 +890,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - `--public-url` 没有在真的 TLS 反向代理后面试过。自动测试只换 Host 头，看地址写得对不对。
 - 退出登录后，已经打开的订阅不会立刻断开，要到下一次该发通知时才以错误结束，那条通知不会发出去（实测）。新的请求会得到 401。
 - Claude Desktop 没有试过，也不打算试。
-- MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。它的网页界面没有打开过。
+- MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。2026-12-25 又用固定 token 和 stdio 试过列出和读取资源、资源模板和 prompt，都成功。它的网页界面没有打开过。
 
 原来的两条设计前提都已实测：
 

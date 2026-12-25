@@ -11,6 +11,8 @@ The recording is the real live page, following real tool calls. Everything in it
 - An admin describes a process, and the agent writes it as JSON with BPMN names. The server checks it and names each element that has to be fixed. A published version never changes, and a request finishes on the version it started with.
 - Steps can depend on conditions, run in parallel, or need everyone's approval. A rejection sends the request back to its applicant, who corrects the form and resubmits it.
 - Every call is checked against the role of the user and their place in the request. Refused calls are recorded too.
+- Besides the tools, a client can read [resources](#resources) by URI, follow their changes, and start an agent with a [prompt](#prompts).
+- Every call is measured stage by stage. The [live page](#live-page) shows where a call was stopped, how long each stage took and how big the answer was.
 
 ## Architecture
 
@@ -186,7 +188,40 @@ uv run --env-file .env flowforge serve-http
 
 The client sends one as `Authorization: Bearer TOKEN`.
 
-The automated tests sign in with the OAuth client of the MCP Python SDK. By hand, the same client signed in two people through Chrome, and the MCP Inspector 2.20 signed in from its command line. Claude Code was tested over HTTP with fixed tokens, but not with sign-in yet.
+The automated tests sign in with the OAuth client of the MCP Python SDK. By hand, the same client signed in two people through Chrome, and the MCP Inspector 2.20 signed in from its command line. Claude Code was tested over HTTP with fixed tokens, but not with sign-in yet. [Clients](#clients) has the details.
+
+## Clients
+
+The server follows the protocol and has no code for any one client. "Tested" means that somebody saw it work. The tests of the SDK client run with every change.
+
+| | MCP Python SDK 2.4.0, mode `auto` | MCP Python SDK 2.4.0, mode `legacy` | MCP Inspector 2.20.0, command line | Claude Code |
+| --- | --- | --- | --- | --- |
+| When | `scripts/check` | `scripts/check` | 2026-12-25, Node 24.21.0, macOS | Observed on 2026-12-25, version not recorded |
+| Protocol | 2026-07-28 | 2025-11-25 | 2025-11-25 | not recorded |
+| stdio | tested | tested | tested | not tested |
+| HTTP with a fixed token | tested | tested | tested | tested |
+| Sign-in through the browser | tested | tested | not tested in this run | not tested |
+| Tools | tested | tested | tested: list, call | tested |
+| A failed call | tested | tested | tested: shows the answer, exits with 5 | tested: shown as an error |
+| The answer `CONFIRMATION_REQUIRED` | tested | tested | not tested | tested: shown as a normal result |
+| Confirmation by elicitation | tested | tested | not tested | not tested |
+| List resources | tested | tested | tested | tested |
+| List resource templates | tested | tested | tested | not possible: the client has no way to do it |
+| Read a resource | tested | tested | tested | tested: every one, by its address |
+| A refused resource | tested | tested | tested: shows the message of the server | tested: the client shows a generic text of its own instead |
+| Prompts | tested | tested | tested: list, get | the agent did not start one by itself |
+| Follow changes | tested | not offered by this protocol | not tested | not tested |
+
+- The tests of the SDK client are `test_calls.py`, `test_cli.py`, `test_confirm.py`, `test_resources.py`, `test_prompts.py`, `test_subscriptions.py` and `test_sign_in.py` in `tests/`. Over stdio they call tools and follow changes. The rest runs in one process and over HTTP.
+- The Inspector asks for a newer Node than 24.21.0 and printed a warning about it. It worked. Without a token it stopped, because it had no terminal for the sign-in.
+- Any other client is not tested.
+
+To try the Inspector on a server that runs with `.env.example` as its `.env`:
+
+```sh
+npx @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:8322/mcp --transport http \
+  --method tools/list --header "Authorization: Bearer fake-demo-token-dana"
+```
 
 ## Docker
 
@@ -348,6 +383,10 @@ uv run python -m bench.race --mode http
 ```
 
 A dataset is made in a new directory under the temp directory and deleted when the run ends, unless you add `--keep`. The full one takes about 0.5 GB. Before it is made, a sample of 1% tells how big it will get, and the tool refuses more than 5 GB (`--max-gb`) or 10% of the free space. The tools take no database that they did not make, and no place inside a git checkout.
+
+## Evals
+
+`evals/` checks whether an agent gets its work done with this server. It has 14 tasks in the words of a user, and judges the end by facts from the database and the audit log. [evals/README.md](evals/README.md) tells how to run them with a model and an API key. No model has done them yet.
 
 ## Known limits
 
