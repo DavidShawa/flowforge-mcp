@@ -55,6 +55,7 @@ const en = {
   returnedTo: (who) => `Returned to ${who}`,
   rejection: "{who} rejected it at {step}. It waits for {applicant} to correct and resubmit it.",
   round: (no) => `Round ${no}`,
+  roundFromTheStart: (no) => `Round ${no}, from the start. Earlier approvals no longer count.`,
   origin: "{applicant}, {department}, on {process} version {version}",
   departmentColours: "Department colours",
   applicant: "Applicant",
@@ -108,6 +109,7 @@ const en = {
   becomes: "changed to",
   empty: "empty",
   unchanged: "The form was not changed.",
+  startedAgain: "The path depends on this, so all approvals started again.",
   unnamed: "a process without a key",
   nothingCreated: {
     repeated_start: "The idempotency key was the same, so no second request was created.",
@@ -286,6 +288,7 @@ const zh = {
   returnedTo: (who) => `已退回给 ${who}`,
   rejection: "{who} 在 {step} 驳回了。等 {applicant} 修改后重新提交。",
   round: (no) => `第 ${no} 轮`,
+  roundFromTheStart: (no) => `第 ${no} 轮，从头重走，之前的批准不再算数`,
   origin: "{applicant}（{department}）提交，按 {process} 第 {version} 版流转",
   departmentColours: "部门颜色",
   applicant: "申请人",
@@ -343,6 +346,7 @@ const zh = {
   becomes: "改为",
   empty: "未填",
   unchanged: "表单没有改动。",
+  startedAgain: "流程走向取决于这项改动，所以全部审批从头开始。",
   unnamed: "一个没有 key 的流程",
   nothingCreated: {
     repeated_start: "幂等键相同，没有再创建单据。",

@@ -454,8 +454,10 @@ function drawRequest(request, process, version) {
     );
     return [decision, ...task.transfers.map(transferRow)];
   };
+  const roundName = (no) =>
+    no > 1 && no === request.path_from_round ? t.roundFromTheStart(no) : t.round(no);
   const rounds = [...Map.groupBy(request.tasks, (task) => task.round)].map(([no, tasks]) => [
-    request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, t.round(no))) : null,
+    request.round > 1 ? h("tr", { class: "round" }, h("th", { colspan: 4, scope: "rowgroup" }, roundName(no))) : null,
     ...tasks.flatMap(row),
   ]);
   render(
@@ -686,6 +688,7 @@ function activityRow(entry) {
       h("p", {}, describe(entry)),
       entry.comment ? h("p", { class: "comment" }, t.quote(entry.comment)) : null,
       entry.changes ? formChanges(entry.changes) : null,
+      entry.started_again ? h("p", {}, t.startedAgain) : null,
       nothing ? h("p", {}, nothing) : null,
       h(
         "p",
