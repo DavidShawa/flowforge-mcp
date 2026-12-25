@@ -5,13 +5,16 @@ measured, and the result is stored beside the audit row.
 """
 
 import logging
+import math
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from concurrent.futures import CancelledError
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
+from anyio import current_effective_deadline, from_thread
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
@@ -168,6 +171,24 @@ NO_SOURCE: Mapping[str, str] = {}  # of a tool
 
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
     return _run(ctx, _current_request(), "execution", usecase, arguments)
+
+
+def report_progress(ctx: Ctx, done: int, total: int, message: str) -> None:
+    """From the thread of a tool. The client hears of it when it asked for progress.
+
+    When the client has cancelled the call, this ends it. What it raises is no Exception, so
+    nothing answers and no audit row is written.
+    """
+
+    async def send() -> None:
+        # A cancellation from before this moment does not reach the task that runs this, so the
+        # sending could wait forever for a client that has left. A later one ends the wait.
+        if current_effective_deadline() > -math.inf:
+            await ctx.report_progress(done, total, message)
+
+    with suppress(CancelledError):  # which is an Exception, unlike the one that follows
+        from_thread.run(send)
+    from_thread.check_cancelled()
 
 
 def _run(
