@@ -15,6 +15,7 @@ CHINESE = re.compile(r"[\u3400-\u9fff]+")
 ENGLISH_ONLY = [
     "src/**/*",
     "bench/*.py",
+    "evals/*",
     "tests/*.py",
     "scripts/*",
     ".github/workflows/*.yml",

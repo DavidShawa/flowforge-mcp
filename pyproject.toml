@@ -18,6 +18,7 @@ flowforge = "flowforge.__main__:main"
 
 [dependency-groups]
 dev = ["mypy>=1.15", "pytest>=8", "ruff>=0.11"]
+evals = ["anthropic>=2.25,<3"]  # only to run evals/ with a real model
 
 [build-system]
 requires = ["hatchling"]
@@ -28,7 +29,7 @@ packages = ["src/flowforge"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]  # the tests of bench/, which is not installed
+pythonpath = ["."]  # the tests of bench/ and evals/, which are not installed
 
 [tool.ruff]
 line-length = 100
@@ -39,4 +40,8 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
 strict = true
-files = ["src", "bench"]
+files = ["src", "bench", "evals"]
+
+[[tool.mypy.overrides]]
+module = "anthropic.*"
+ignore_missing_imports = true  # it is in an optional group

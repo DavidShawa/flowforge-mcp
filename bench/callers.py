@@ -165,8 +165,11 @@ class Server:
 
 
 @contextmanager
-def serving(dataset: Dataset, users: Iterable[str]) -> Iterator[Server]:
-    """`flowforge serve-http` on a free port, with a fixed token for each of these people."""
+def serving(dataset: Dataset, users: Iterable[str], **settings: str) -> Iterator[Server]:
+    """`flowforge serve-http` on a free port, with a fixed token for each of these people.
+
+    `settings` are more environment variables for it.
+    """
     tokens = {user: secrets.token_urlsafe(16) for user in sorted(set(users))}
     log = dataset.directory / LOG
     with log.open("w") as errors:
@@ -176,7 +179,8 @@ def serving(dataset: Dataset, users: Iterable[str]) -> Iterator[Server]:
             | {
                 "FLOWFORGE_DB": str(dataset.database),
                 "FLOWFORGE_TOKENS": ",".join(f"{user}={token}" for user, token in tokens.items()),
-            },
+            }
+            | settings,
             stdout=subprocess.PIPE,
             stderr=errors,
             text=True,
