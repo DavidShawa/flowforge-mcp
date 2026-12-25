@@ -26,6 +26,7 @@ from flowforge.store.confirmations import (
     mark_confirmation_used,
 )
 from flowforge.store.database import Store, StoreBusy, Tx, load_directory
+from flowforge.store.feed import Watcher
 from flowforge.store.instances import (
     TASK_ID,
     InstanceRecord,
@@ -120,6 +121,7 @@ __all__ = [
     "Tx",
     "UsedKey",
     "VersionRecord",
+    "Watcher",
     "candidates_of",
     "draft_of",
     "end_sign_ins",

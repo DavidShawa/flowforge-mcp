@@ -3,7 +3,6 @@
 The only file that uses the middleware of the SDK, which may change in any minor release.
 """
 
-import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
@@ -41,7 +40,7 @@ from flowforge.resources import (
     REQUEST_TIMELINE,
     USER_INBOX,
 )
-from flowforge.store import LogPlace, Tx, newest_place
+from flowforge.store import LogPlace, Tx, Watcher, newest_place
 from flowforge.usecases.changes import Changes, changes_after
 from flowforge.usecases.guards import (
     check_inbox_visible,
@@ -49,9 +48,6 @@ from flowforge.usecases.guards import (
     check_version_visible,
 )
 
-logger = logging.getLogger(__name__)
-
-POLL_SECONDS = 0.25  # as the live page
 # For one stream: two full pages of a list, with 50 requests on each and two URIs for each request.
 # A URI costs a look at the database when the stream opens, and a notice after a reset.
 MOST_URIS = 200
@@ -92,8 +88,7 @@ class Subscriptions(MethodMiddleware):
     """Give its `bus` and its `middleware` to the server.
 
     One look at the database finds the changes for every client of this process, whichever process
-    made them. The streams take turns at looking. So nothing looks when no stream is open, and
-    nothing is left to stop when the server ends.
+    made them.
     """
 
     def __init__(self, app: App) -> None:
@@ -106,7 +101,7 @@ class Subscriptions(MethodMiddleware):
         self._followed: dict[object, Sequence[str]] = {}  # by stream, without those of nothing
         self._last: LogPlace | None = None  # in the audit log, up to where the streams were told
         self._telling = anyio.Lock()  # for whoever moves it
-        self._turn = anyio.Lock()  # at looking
+        self._watcher = Watcher(app.store, self._tell)
 
     async def on_subscriptions_listen(
         self,
@@ -159,7 +154,7 @@ class Subscriptions(MethodMiddleware):
     async def _while_looking(self, serve: Callable[[], Any]) -> SubscriptionsListenResult:
         end: SubscriptionsListenResult | MCPError
         async with anyio.create_task_group() as tasks:
-            tasks.start_soon(self._look_for_changes)
+            tasks.start_soon(self._watcher.look)
             try:
                 end = await serve()
             except MCPError as error:  # the group would wrap it, and the client not see its text
@@ -169,22 +164,9 @@ class Subscriptions(MethodMiddleware):
             raise end
         return end
 
-    async def _look_for_changes(self) -> None:
-        async with self._turn:
-            with self._app.store.watch() as changed:
-                is_behind = is_failing = False
-                while True:
-                    try:
-                        is_behind = await to_thread.run_sync(changed) or is_behind
-                        if is_behind:
-                            async with self._telling:
-                                await self._tell_changes()
-                        is_behind = is_failing = False
-                    except Exception:
-                        if not is_failing:
-                            logger.exception("Changes could not be read. Trying again.")
-                        is_failing = True
-                    await anyio.sleep(POLL_SECONDS)
+    async def _tell(self) -> None:
+        async with self._telling:
+            await self._tell_changes()
 
     async def _tell_changes(self) -> None:
         changes = await to_thread.run_sync(self._changes)

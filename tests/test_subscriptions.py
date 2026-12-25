@@ -44,7 +44,7 @@ from test_web_server import FORM, connect, serving
 
 from flowforge import subscriptions
 from flowforge.seed import USERS as EVERYBODY
-from flowforge.store import Store, Tx
+from flowforge.store import Store, Tx, feed
 
 __all__ = ["filled"]  # a fixture
 
@@ -382,7 +382,7 @@ class WatchedStore(Store):
 
 @pytest.fixture
 def watched(filled: Office, monkeypatch: pytest.MonkeyPatch) -> WatchedStore:
-    monkeypatch.setattr(subscriptions, "POLL_SECONDS", 0.005)
+    monkeypatch.setattr(feed, "POLL_SECONDS", 0.005)
     return WatchedStore(filled.path)
 
 
