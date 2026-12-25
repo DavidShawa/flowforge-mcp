@@ -68,7 +68,7 @@ src/flowforge/
 		state.py         一笔单的状态、命令和事件，只有类型
 		engine.py        start()、apply()、advance()：从一个状态到下一个状态
 		directory.py     Principal、Directory
-		text.py          哪些字符看得见，一段文字算不算空白
+		text.py          哪些字符看得见，一段文字算不算空白，客户端自报的名字怎样才能给人看
 		errors.py        ErrorCode、DomainError
 	audit_detail.py      审计记录里 detail 的类型，以及写和读它的一对函数
 	examples/            三份示例定义（JSON）
@@ -647,7 +647,7 @@ README 写明了这两点。
 | --- | --- |
 | `audit_id` | 主键，指向 `audit_log.id` |
 | `stages` | JSON 数组，按调用第一次到达的顺序。每项有 `name`、`conclusion`、`ms`，预演和经过确认的执行还有 `fingerprint`（前 12 位） |
-| `protocol_version`、`client_name` | 这次请求的协议版本，客户端自报的名字。名字不可信，截到 100 个字符，客户端没说就是空的 |
+| `protocol_version`、`client_name` | 这次请求的协议版本，客户端自报的名字。名字不可信，所以存之前和登录页用同一个函数 `readable_name()` 处理：看不见的字符换成空格，截到 100 个字符。客户端没说，或者看上去是空白，就是空的 |
 | `transport` | `stdio` 或 `http`，由 `App.caller` 得出：进程只有一个用户就是 stdio |
 | `result_bytes` | 客户端拿到的那段文字有多少字节：工具是信封，资源是内容，被拒绝的资源是错误文字。MCP 消息里工具的信封出现两次，这里只算一次，也不算 JSON-RPC 的外壳 |
 

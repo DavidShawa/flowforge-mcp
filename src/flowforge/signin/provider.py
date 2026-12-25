@@ -24,8 +24,9 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyHttpUrl, ValidationError
 
 from flowforge.core.directory import UserId
+from flowforge.core.text import readable_name
 from flowforge.identity import FixedTokens
-from flowforge.signin.clients import PublicClient, check_addresses, public_client, readable_name
+from flowforge.signin.clients import PublicClient, check_addresses, public_client
 from flowforge.signin.memory import Expiring, Tries
 from flowforge.signin.passwords import is_right
 from flowforge.store import (

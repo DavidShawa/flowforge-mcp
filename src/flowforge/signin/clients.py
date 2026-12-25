@@ -6,10 +6,8 @@ from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import InvalidRedirectUriError, OAuthClientInformationFull
 from pydantic import AnyUrl
 
-from flowforge.core.text import is_blank, is_readable
 from flowforge.store import ClientRecord
 
-MAX_NAME = 100
 MAX_ADDRESSES = 10
 MAX_ADDRESS_LENGTH = 500
 
@@ -55,13 +53,6 @@ def check_addresses(addresses: list[AnyUrl]) -> list[str]:
             )
             raise RegistrationError("invalid_redirect_uri", problem)
     return [str(address) for address in addresses]
-
-
-def readable_name(name: str | None) -> str | None:
-    """The client chose it. People read it on the page and in a terminal."""
-    shown = "".join(character if is_readable(character) else " " for character in name or "")
-    shown = " ".join(shown.split())[:MAX_NAME]
-    return None if is_blank(shown) else shown
 
 
 def is_on_this_machine(address: AnyUrl) -> bool:

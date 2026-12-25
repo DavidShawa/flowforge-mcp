@@ -26,6 +26,7 @@ from flowforge.audit_detail import AuditDetail, write_detail
 from flowforge.confirm import Confirmed, ConfirmOutcome, Declined, Failed, TokenRequired
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.core.text import readable_name
 from flowforge.identity import FixedTokens, current_principal
 from flowforge.policy import READ_ONLY, require_role
 from flowforge.signin import SignIn
@@ -109,8 +110,6 @@ async def is_still_signed_in(app: App) -> bool:
 
 # --- The request that is being served ---
 
-MAX_CLIENT_NAME = 100  # The client chooses it, and every one of its calls stores it.
-
 
 @dataclass(frozen=True)
 class Request:
@@ -131,7 +130,7 @@ def serving(ctx: Ctx | None) -> Iterator[None]:
     request = Request()
     if ctx is not None:
         client = ctx.session.client_params
-        name = client.client_info.name[:MAX_CLIENT_NAME] if client else None
+        name = readable_name(client.client_info.name) if client else None
         request = Request(ctx.protocol_version, name)
     token = _request.set(request)
     try:

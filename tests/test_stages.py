@@ -18,8 +18,9 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from flowforge import stages, usecases
 from flowforge.__main__ import find_principal
-from flowforge.calls import MAX_CLIENT_NAME, App
+from flowforge.calls import App
 from flowforge.core.directory import UserId
+from flowforge.core.text import MAX_NAME
 from flowforge.identity import FixedTokens
 from flowforge.server import build_server
 from flowforge.store import Store, Tx
@@ -399,7 +400,7 @@ async def test_nothing_that_was_said_in_a_call_is_stored_here(waiting: Store, pa
 
     assert len(rows(path)) == 9
     assert rows(path)[-1].outcome == "ok"
-    assert {row.client_name for row in rows(path)} == {"n" * MAX_CLIENT_NAME}
+    assert {row.client_name for row in rows(path)} == {"n" * MAX_NAME}
     stored = [line for line in dump(path) if line.startswith('INSERT INTO "audit_log_stats"')]
     assert len(stored) == 9
     said = [secret, *tokens, *TOKENS, "Oscilloscope", "REQ-", PURCHASE]

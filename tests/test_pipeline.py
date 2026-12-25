@@ -19,7 +19,7 @@ from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.server import build_server
 from flowforge.stages import Conclusion, StageName
-from flowforge.store import Outcome, Store
+from flowforge.store import Outcome, Store, newest_calls
 from flowforge.web.pipeline import PASSED, STAGES, CallKind, StageStatus
 
 pytestmark = pytest.mark.anyio
@@ -89,6 +89,36 @@ async def test_a_look_up(office: Office, site: TestClient) -> None:
     spent = [stage["ms"] for stage in pipeline["stages"]]
     assert [ms is None for ms in spent] == [False, False, True, True, False, False]
     assert pipeline["total_ms"] == pytest.approx(sum(ms or 0 for ms in spent), abs=0.001)
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("", None),
+        ("   ", None),
+        ("\u202e\u200b\x00", None),
+        ("evil\x00\x1b[31m\r\n\u202eclient", "evil [31m client"),
+        ("\x00" * 100 + "desk", "desk"),
+        ("n" * 5000, "n" * 100),
+    ],
+)
+async def test_the_name_of_a_client_is_stored_as_people_can_read_it(
+    office: Office, site: TestClient, name: str, shown: str | None
+) -> None:
+    info = types.Implementation(name=name, version="1")
+    async with Client(server(office.store, "maya"), client_info=info) as maya:
+        await maya.call_tool("get_instance", {"instance_id": "REQ-0001"})
+    [call] = newest(site)
+    assert call["pipeline"]["client_name"] == shown
+    with office.store.read() as tx:
+        [(_, _, stats)] = newest_calls(tx, 1)
+    assert stats is not None and stats.client_name == shown
+
+
+def test_a_blank_name_from_an_older_version_is_no_name(office: Office, site: TestClient) -> None:
+    execute(office.path, "UPDATE audit_log_stats SET client_name = '  '")
+    [call] = newest(site)
+    assert call["pipeline"]["client_name"] is None
 
 
 async def test_a_refused_call_shows_where_it_was_stopped(office: Office, site: TestClient) -> None:

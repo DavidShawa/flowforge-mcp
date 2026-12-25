@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from flowforge.audit_detail import read_detail
+from flowforge.core.text import readable_name
 from flowforge.store import AuditEntry, CallStats, Outcome, Transport, Tx, newest_calls
 
 STAGES = ("identity", "policy", "rehearsal", "confirmation", "execution", "audit")
@@ -52,7 +53,7 @@ class Stage(BaseModel):
 class Pipeline(BaseModel):
     protocol_version: str | None
     transport: Transport
-    client_name: str | None  # what the client calls itself, so it can be any text
+    client_name: str | None  # what the client calls itself, made readable
     result_bytes: int
     total_ms: float  # of the stages. The SDK and the network come on top
     stages: list[Stage]  # always all of STAGES, in this order
@@ -98,7 +99,7 @@ def _pipeline(stats: CallStats, *, succeeded: bool) -> Pipeline:
     return Pipeline(
         protocol_version=stats.protocol_version,
         transport=stats.transport,
-        client_name=stats.client_name,
+        client_name=readable_name(stats.client_name),  # older code stored it as it came
         result_bytes=stats.result_bytes,
         total_ms=round(sum(stage["ms"] for stage in stats.stages), 3),
         stages=_stages({stage["name"]: stage for stage in stats.stages}, succeeded),
