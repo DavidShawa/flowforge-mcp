@@ -10,10 +10,11 @@ from sqlalchemy import ColumnElement, and_, func, insert, or_, select
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
 from flowforge.store.database import Tx
-from flowforge.store.schema import audit_log, is_not_ok, on_a_task, unindexed
+from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task, unindexed
 
 Outcome = Literal["ok", "denied", "failed", "confirmation_required", "declined"]
 TargetType = Literal["process", "instance", "task"]
+Transport = Literal["stdio", "http"]
 
 
 @dataclass(frozen=True)
@@ -28,8 +29,25 @@ class AuditEntry:
     detail: dict[str, Any] | None = None  # as stored. audit_detail.read_detail() reads it
 
 
-def insert_audit(tx: Tx, entry: AuditEntry) -> None:
-    tx.execute(insert(audit_log).values(asdict(entry)))
+@dataclass(frozen=True)
+class CallStats:
+    """How a call went, without anything that was said in it."""
+
+    stages: list[dict[str, Any]]  # as stored. stages.Stages makes it
+    protocol_version: str | None
+    transport: Transport
+    client_name: str | None  # what the client calls itself
+    result_bytes: int
+
+
+def insert_audit(tx: Tx, entry: AuditEntry) -> int:
+    """Returns the id of the row."""
+    id_: int = tx.scalars(insert(audit_log).values(asdict(entry)).returning(audit_log.c.id)).one()
+    return id_
+
+
+def insert_call_stats(tx: Tx, audit_id: int, stats: CallStats) -> None:
+    tx.execute(insert(audit_log_stats).values(audit_id=audit_id, **vars(stats)))
 
 
 _audit_columns = [audit_log.c[field.name] for field in fields(AuditEntry)]

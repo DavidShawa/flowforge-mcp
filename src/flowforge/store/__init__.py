@@ -2,9 +2,12 @@
 
 from flowforge.store.audit import (
     AuditEntry,
+    CallStats,
     Outcome,
     TargetType,
+    Transport,
     insert_audit,
+    insert_call_stats,
     list_audit,
     newest_audit,
     newest_audit_id,
@@ -91,6 +94,7 @@ from flowforge.store.visibility import (
 
 __all__ = [
     "AuditEntry",
+    "CallStats",
     "ClientRecord",
     "ConfirmationToken",
     "Decision",
@@ -108,6 +112,7 @@ __all__ = [
     "TASK_ID",
     "TargetType",
     "TokenKind",
+    "Transport",
     "Tx",
     "UsedKey",
     "VersionRecord",
@@ -121,6 +126,7 @@ __all__ = [
     "find_token",
     "ids_starting_with",
     "insert_audit",
+    "insert_call_stats",
     "insert_client",
     "insert_confirmation",
     "insert_draft",

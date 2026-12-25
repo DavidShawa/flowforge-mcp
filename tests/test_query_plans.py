@@ -20,7 +20,7 @@ from flowforge.web.board import read_requests
 
 GROWING = (
     "instances|instance_texts|tokens|tasks|task_candidates|task_handovers|notifications|reminders|"
-    "reminder_recipients|idempotency_keys|audit_log"
+    "reminder_recipients|idempotency_keys|audit_log|audit_log_stats"
 )
 SCAN = re.compile(rf"SCAN ({GROWING})\b")
 

@@ -216,6 +216,18 @@ audit_log = Table(
     Column("detail", JSON(none_as_null=True)),
 )
 
+# How the call of an audit row went. A row that older code wrote has none.
+audit_log_stats = Table(
+    "audit_log_stats",
+    metadata,
+    Column("audit_id", ForeignKey("audit_log.id"), primary_key=True),
+    Column("stages", JSON, nullable=False),
+    Column("protocol_version", String),
+    Column("transport", String, nullable=False),
+    Column("client_name", String),
+    Column("result_bytes", Integer, nullable=False),
+)
+
 # --- Sign-in over HTTP. The accounts are the rows of `users`. ---
 
 passwords = Table(
