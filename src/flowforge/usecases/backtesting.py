@@ -338,11 +338,12 @@ def _short(value: Scalar) -> Scalar:
 def _note(limit: int, total: int, unknown: int, cut: int) -> str | None:
     notes = []
     if total > limit:
-        more = f" To try more, raise limit, which can be up to {MAX_TRIED}."
-        notes.append(
-            f"Only the newest {limit} of {total} past requests were tried."
-            + (more if limit < MAX_TRIED else "")
+        more = (
+            f" To try more, raise limit, which can be up to {MAX_TRIED}."
+            if limit < MAX_TRIED
+            else " That is the most that one call tries, so the older ones cannot be tried."
         )
+        notes.append(f"Only the newest {limit} of {total} past requests were tried." + more)
     if unknown:
         notes.append(
             f"{unknown} of the requests were corrected after a rejection, and the audit log does "
