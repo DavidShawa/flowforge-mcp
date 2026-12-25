@@ -118,7 +118,7 @@ src/flowforge/
 		paths.py         一个流程版本的四级检查和走过的路径
 		fitting.py       长答案只留装得下的部分
 		stream.py        事件流：先发整块内容，再只发变化
-		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，answers.js 记住已经读过的答案，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
+		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，place.js 决定地址里的第几步算不算数，answers.js 记住已经读过的答案，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | verify | reset
 tests/

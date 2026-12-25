@@ -3,6 +3,7 @@ import { answerAbout } from "./answers.js";
 import { h, icon, render } from "./dom.js";
 import { duration, number } from "./format.js";
 import { labelOf } from "./geometry.js";
+import { filled, placeIn } from "./place.js";
 import { hidePlayer, showPlayer } from "./player.js";
 import { allOf, t } from "./words.js";
 
@@ -36,7 +37,7 @@ export async function drawChecks(page) {
   }
   // A path with a defect says more than one without.
   const faulty = 1 + runs.findIndex((run) => run.outcome !== "completed");
-  const place = Math.min(runs.length, Math.max(1, page.place ?? (faulty || 1)));
+  const place = placeIn(page.place, 1, runs.length) ?? (faulty || 1);
   const run = runs[place - 1];
   showPlayer({
     first: 1,
@@ -127,11 +128,10 @@ function levels(report, { version, whereIs }) {
 /** How much of what the search may use it did use. */
 function effort({ moves_used, max_moves, branches_ruled_out, runs }) {
   if (!runs.length) return null;
-  const share = (100 * moves_used) / max_moves;
   return [
     h("h2", {}, t.effortTitle),
     h("p", {}, t.effort(number(moves_used), number(max_moves))),
-    h("div", { class: "bar", "aria-hidden": "true" }, h("div", { style: `width: ${share}%` })),
+    h("div", { class: "bar", "aria-hidden": "true" }, h("div", { style: `width: ${filled(moves_used, max_moves)}%` })),
     branches_ruled_out ? h("p", {}, t.ruledOut(number(branches_ruled_out))) : null,
   ];
 }

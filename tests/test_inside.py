@@ -3,6 +3,8 @@ version with the paths that they walked."""
 
 import json
 import re
+import shutil
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, get_args
@@ -381,3 +383,27 @@ def test_everything_that_the_answers_name_has_words_in_both_languages() -> None:
     names += get_args(Run.model_fields["outcome"].annotation)
     names += get_args(Level.model_fields["outcome"].annotation)
     assert [name for name in names if len(re.findall(rf"\b{name}: ", words)) < 2] == []
+
+
+# --- What the page makes of it ---
+
+STATIC = Path(web.__file__).parent / "static"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="runs the script of the page in Node.js")
+def test_a_place_in_the_address_that_is_no_whole_number_in_range_is_none(tmp_path: Path) -> None:
+    (tmp_path / "place.mjs").write_text((STATIC / "place.js").read_text("utf-8"), "utf-8")
+    code = """
+        import { filled, placeIn } from "./place.mjs";
+        const texts = ["1.5", "0", "-1", "4", "x", "", undefined, "NaN", "Infinity", "2", "3"];
+        const places = texts.map((text) => placeIn(Number(text), 2, 3));
+        const bars = [0, 50_000, 100_000, 100_185].map((used) => filled(used, 100_000));
+        console.log(JSON.stringify([places, bars]));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", code], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    places, bars = json.loads(result.stdout)
+    assert places == [None] * 9 + [2, 3]
+    assert bars == [0, 50, 100, 100]

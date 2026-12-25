@@ -6,6 +6,7 @@ import { h, icon, render } from "./dom.js";
 import { follow, showConnection } from "./feed.js";
 import { clock, moment, number } from "./format.js";
 import { hidePlayer, stop } from "./player.js";
+import { placeIn } from "./place.js";
 import { drawSteps } from "./steps.js";
 import { isView, onCalls, openView, writeAddress } from "./views.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
@@ -118,7 +119,8 @@ const insideAddress = (subject, place) =>
 function insideFromAddress() {
   const parts = location.hash.slice(1).split("/");
   const [view, place] = parts.slice(parts[0] === "request" ? 2 : 3);
-  return Object.values(INSIDE).includes(view) ? { place: Number(place) || null, moving: false } : null;
+  if (!Object.values(INSIDE).includes(view)) return null;
+  return { place: placeIn(Number(place), 1, Infinity), moving: false };
 }
 
 const stageAddress = () => (inside ? insideAddress(selected, inside.place) : address(selected));

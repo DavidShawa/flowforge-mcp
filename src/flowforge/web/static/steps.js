@@ -3,6 +3,7 @@ import { answerAbout } from "./answers.js";
 import { labelOf } from "./geometry.js";
 import { h, icon, render } from "./dom.js";
 import { moment } from "./format.js";
+import { placeIn } from "./place.js";
 import { hidePlayer, showPlayer } from "./player.js";
 import { allOf, anyOf, sentence, t } from "./words.js";
 
@@ -22,7 +23,7 @@ export async function drawSteps(page) {
 
   const first = replay.steps[0].no;
   const last = replay.steps.at(-1).no;
-  const place = Math.min(last, Math.max(first, page.place ?? last));
+  const place = placeIn(page.place, first, last) ?? last;
   const step = replay.steps[place - first];
   const then = { ...request, ...step.after, at: step.after.tokens.map((token) => token.node_id) };
   const told = teller(page);
