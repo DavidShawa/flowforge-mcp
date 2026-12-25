@@ -263,6 +263,26 @@ def test_a_search_for_waiting_requests_can_be_continued_to_the_oldest(flooded: O
     ids = [hit["instance_id"] for view in views for hit in view["requests"]]
     assert ids == [f"REQ-{number:04}" for number in range(105, 0, -1)]
     assert {view["total_matches"] for view in views} == {105}
+    assert "list of 105 matches ends here" in views[-1]["note"]
+
+
+def test_a_search_that_is_continued_after_its_last_match_says_that_it_ends(busy: Office) -> None:
+    view = busy.ok("alice", "search_requests", after="REQ-0001")
+    assert (view["requests"], view["total_matches"]) == ([], 4)
+    assert "list of 4 matches ends here" in view["note"]
+
+
+def test_a_request_that_begins_to_match_while_someone_reads_on_is_where_the_last_note_says(
+    busy: Office,
+) -> None:
+    running = {"status": "running"}
+    [first] = busy.ok("alice", "search_requests", **running, limit=1)["requests"]
+    assert first["instance_id"] == "REQ-0004"
+    busy.buy(100)
+    rest = busy.ok("alice", "search_requests", **running, after="REQ-0004")
+    assert [hit["instance_id"] for hit in rest["requests"]] == ["REQ-0001"]
+    assert "since your first call can be nearer its start" in rest["note"]
+    assert found(busy, "alice", **running) == ["5", "4", "1"]
 
 
 def test_a_waiting_task_is_found_by_what_the_list_shows_about_it(flooded: Office) -> None:

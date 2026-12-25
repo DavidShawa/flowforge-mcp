@@ -544,14 +544,15 @@ def search_requests(
     and for an admin every request.
 
     waits_at names the steps that wait for an approval, and waits_for the people who can act now.
-    When data.note is set, there are more matches, and the note says how to get the next ones.
+    When there are more matches, data.note says how to get the next ones, until it says that the
+    list ends.
 
     To find a request that waits for this user by the name of its applicant, call
     list_pending_approvals with applicant instead.
 
     Next: call get_instance with an instance_id for the details. To decide on a request, take the
-    task_id of its pending task from there. An empty list means that this user can see no such
-    request, so try fewer filters or a shorter text.
+    task_id of its pending task from there. An empty list without a note means that this user can
+    see no such request, so try fewer filters or a shorter text.
     """
     return run(
         ctx,

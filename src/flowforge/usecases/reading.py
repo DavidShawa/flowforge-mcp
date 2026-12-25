@@ -101,11 +101,19 @@ def search_requests(
         after=None if after is None else InstanceId(after),
     )
     shown = matches[:limit]
+    note = None
+    if len(matches) > limit:
+        note = _more_matches(total, limit, after, last=shown[-1])
+    elif after is not None:
+        note = (
+            f"The list of {total} matches ends here. A request that was started or began to match "
+            "since your first call can be nearer its start."
+        )
     directory = load_directory(tx)
     view = FoundRequests(
         requests=[_found(one, directory) for one in load_instances(tx, shown)],
         total_matches=total,
-        note=_more_matches(total, limit, after, last=shown[-1]) if len(matches) > limit else None,
+        note=note,
     )
     filters = {
         "status": status,
