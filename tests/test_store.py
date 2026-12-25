@@ -798,6 +798,26 @@ def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> N
         save_instance(tx, replace(state, tasks=(approved, replace(second, status="cancelled"))))
 
 
+def test_a_save_writes_the_start_of_the_path_only_when_it_changed(store: Store, path: Path) -> None:
+    state = replace(running("REQ-0001", pending("T1", MAYA)), round=2, path_from_round=2)
+    with store.write() as tx:
+        insert_instance(tx, publish(tx, purchase()), state)
+    refuse = "BEGIN SELECT RAISE(ABORT, 'the route was written'); END"
+    execute(
+        path,
+        f"CREATE TRIGGER route_update BEFORE UPDATE ON instance_routes {refuse}",
+        f"CREATE TRIGGER route_delete BEFORE DELETE ON instance_routes {refuse}",
+    )
+    with store.write() as tx:
+        save_instance(tx, replace(state, round=3))
+        assert load_instance(tx, state.id).state.path_from_round == 2
+
+    execute(path, "DROP TRIGGER route_update", "DROP TRIGGER route_delete")
+    with store.write() as tx:
+        save_instance(tx, replace(state, round=4, path_from_round=4))
+        assert load_instance(tx, state.id).state.path_from_round == 4
+
+
 def test_a_state_that_lost_a_task_is_refused(store: Store) -> None:
     state = running("REQ-0001", pending("T1", MAYA))
     with store.write() as tx:

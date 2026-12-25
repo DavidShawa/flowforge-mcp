@@ -21,6 +21,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects import sqlite
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
@@ -155,8 +156,17 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
 def _save_route(tx: Tx, state: InstanceState) -> None:
     """The round only ever goes up, so a request that has no row yet needs none."""
     if state.path_from_round > 1:
-        row = {"instance_id": state.id, "path_from_round": state.path_from_round}
-        _replace(tx, instance_routes.c.instance_id == state.id, instance_routes, [row])
+        row = sqlite.insert(instance_routes).values(
+            instance_id=state.id, path_from_round=state.path_from_round
+        )
+        new = row.excluded.path_from_round
+        tx.execute(
+            row.on_conflict_do_update(
+                index_elements=[instance_routes.c.instance_id],
+                set_={"path_from_round": new},
+                where=instance_routes.c.path_from_round != new,
+            )
+        )
 
 
 def _save_tokens(tx: Tx, state: InstanceState, stored: Sequence[Token]) -> None:
