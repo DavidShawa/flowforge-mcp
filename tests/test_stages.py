@@ -294,14 +294,20 @@ class BusyOnce(Store):
     def __init__(self, path: Path, first: str) -> None:
         super().__init__(path, busy_timeout=0.05)
         self._other, self._first = Store(path), first
+        self.waited_ms = 0.0
 
     @contextmanager
     def _attempt(self, kind: str) -> Iterator[Tx]:
         begin = getattr(super(), kind)
         if self._first == kind:
             self._first = ""
-            with self._other.write(), begin() as tx:
-                yield tx
+            with self._other.write():
+                began = time.perf_counter()
+                try:
+                    with begin() as tx:
+                        yield tx
+                finally:
+                    self.waited_ms = 1000 * (time.perf_counter() - began)
         else:
             with begin() as tx:
                 yield tx
@@ -332,7 +338,8 @@ async def test_a_busy_database(
     first: str,
     expected: list[tuple[str, str]],
 ) -> None:
-    async with client_of(BusyOnce(path, first), user) as client:
+    store = BusyOnce(path, first)
+    async with client_of(store, user) as client:
         with one_more(path) as seen:
             await client.call_tool(tool, arguments)
     [row] = seen
@@ -343,9 +350,10 @@ async def test_a_busy_database(
         *expected,
         ("audit", "written"),
     ]
-    # The wait of at least 50 ms counts for the stage that needed the lock.
+    # The whole wait counts for the stage that needed the lock. The others may be slow too.
     waited = "audit" if tool == "get_instance" else expected[-1][0]
-    assert [stage["name"] for stage in row.stages if stage["ms"] >= 45] == [waited]
+    [spent] = [stage["ms"] for stage in row.stages if stage["name"] == waited]
+    assert spent >= store.waited_ms - 0.001 >= 45  # stored with three digits
 
 
 async def test_a_change_that_was_rolled_back_did_not_write(waiting: Store, path: Path) -> None:

@@ -449,12 +449,10 @@ async def test_a_change_during_a_failure_is_told_afterwards(
     async with clients(watched, "in process", "auto", (APPROVER,)) as one:
         async with following(one[APPROVER], REQUEST) as subscription:
             await watched.looked(3)
+            watched.is_broken = True
             await act(filled.approve, "maya")
-            assert await next_uri(subscription) == REQUEST
-            execute(filled.path, "ALTER TABLE audit_log RENAME TO misplaced")
             await watched.looked(20)
-            execute(filled.path, "ALTER TABLE misplaced RENAME TO audit_log")
-            await act(filled.approve, "frank")
+            watched.is_broken = False  # and nobody commits anything from here on
             assert await next_uri(subscription) == REQUEST
     logged = [record for record in caplog.records if "Changes could not be read" in record.message]
     assert len(logged) == 1
