@@ -22,6 +22,7 @@ from flowforge.core.state import (
     Event,
     FlowTaken,
     InstanceId,
+    InstanceRerouted,
     InstanceState,
     Reject,
     Resubmit,
@@ -158,11 +159,13 @@ class Maker:
         return self.flows[first]
 
 
-def made(seed: int, tasks: bool) -> tuple[ProcessDefinition, ExplorationReport, random.Random]:
+def made(
+    seed: int, tasks: bool, resubmission: str = "continue"
+) -> tuple[ProcessDefinition, ExplorationReport, random.Random]:
     """The first process of this seed whose graph is sound and whose runs are all in the report."""
     rng = random.Random(seed)
     while True:
-        defn = parse_definition(Maker(rng, tasks).make())
+        defn = parse_definition(Maker(rng, tasks).make() | {"resubmission": resubmission})
         report = explore(defn, DIRECTORY)
         references, graph, _, rules = report.levels
         assert references.outcome == rules.outcome == "passed", rules.issues
@@ -254,6 +257,28 @@ def test_without_approvals_the_explored_paths_are_exactly_those_of_the_forms() -
         assert explored_paths(report) == possible, f"seed {seed}"
 
 
+def test_when_a_change_starts_the_path_again_only_the_paths_of_the_forms_are_explored() -> None:
+    """With "reroute", an approval opens no other path. The explored ones are exactly those that a
+    single form takes, and a request that comes back with other forms ends on one of them."""
+    restarted = fewer = compared = 0
+    for seed in range(SEEDS):
+        defn, report, rng = made(seed, tasks=True, resubmission="reroute")
+        graph = ValidatedDefinition(defn)
+        forms = all_forms(defn)
+        explored = explored_paths(report)
+        possible = {taken_path(graph, *request_to_the_end(graph, [form], rng, 0)) for form in forms}
+        assert explored == possible, f"seed {seed}"
+        fewer += explored < explored_paths(made(seed, tasks=True)[1])
+        for returns in (1, 2, 4):
+            state, events = request_to_the_end(graph, forms, rng, returns)
+            restarts = [i for i, e in enumerate(events) if isinstance(e, InstanceRerouted)]
+            restarted += bool(restarts)
+            path = taken_path(graph, state, events[restarts[-1] :] if restarts else events)
+            compared += 1
+            assert path in explored, f"seed {seed} hides {path}"
+    assert restarted > SEEDS / 2 and fewer > SEEDS / 20 and compared == 3 * SEEDS
+
+
 def twins(between: str | None) -> Raw:
     """Two gateways in a row ask whether the cost is above 1,000. The first forks if it is, and the
     second joins if it is. `between` is a node between the two on each branch."""
@@ -333,6 +358,13 @@ def test_an_approval_between_them_lets_a_resubmission_change_the_answer() -> Non
         if [choice.flow for choice in run.choices] == ["left>costly", "right>cheap"]
     ]
     assert (stuck.outcome, stuck.waiting_at) == ("starved", ["costly", "cheap"])
+
+
+def test_the_same_process_is_sound_when_a_changed_answer_starts_it_again() -> None:
+    defn = parse_definition(twins("userTask") | {"resubmission": "reroute"})
+    assert isinstance(validate(defn, DIRECTORY), ValidatedDefinition)
+    report = explore(defn, DIRECTORY)
+    assert (report.runs_explored, report.branches_ruled_out) == (2, 2)
 
 
 def test_a_report_of_an_example() -> None:
