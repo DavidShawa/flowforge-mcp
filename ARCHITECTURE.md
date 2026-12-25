@@ -32,7 +32,7 @@ flowchart LR
 	Q -->|否| E[返回错误信封]
 	U --> K[core<br/>纯函数]
 	U --> D[(SQLite)]
-	U --> A[审计一行]
+	U --> A[审计一行<br/>加各阶段的用时]
 	A --> O[返回信封]
 ```
 
@@ -94,6 +94,7 @@ src/flowforge/
 		changes.py       审计里某一行之后改了哪些单据、待办和流程版本，给订阅用
 		guards.py        几个用例共用的检查：能不能看、草稿合不合格、参数对不对
 		done.py          Done：结果，加上审计要记的内容
+	stages.py            一次调用经过的阶段：各用多久，结论是什么
 	confirm.py           预演、指纹、令牌、摘要
 	identity.py          一个请求代表谁，以及 FLOWFORGE_TOKENS 里的固定 token
 	signin/              登录：授权服务器、登录页、密码。各文件见 6.1.1
@@ -129,6 +130,7 @@ docs/bench/baseline.json 改性能之前测到的基线
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
+- `stages` 依赖 `core` 和 `store`，只为认出拒绝和 `BUSY`。`confirm` 和 `calls` 用它计时。
 - `confirm`、`calls`、`tools`、`server` 一层叠一层。`resources` 和 `tools` 并排，都在 `calls` 上面、`server` 下面，互不导入。`prompts` 在 `resources` 上面，因为它放进去的就是资源的内容。`subscriptions` 也在 `resources` 上面，用它的 URI。`http` 把 `server` 和 `web` 装进一个进程。
 - 只有 `identity`、`signin`、`calls`、`tools`、`resources`、`prompts`、`subscriptions`、`server` 和 `http` 用到 MCP SDK。
 
@@ -635,6 +637,37 @@ README 写明了这两点。
 
 没到达包装函数的调用没有信封，也没有审计行：参数类型不对、确认答复格式不对、数字超过 4300 位。它们被 SDK 直接拒绝，不会改动任何数据。HTTP 下没有有效 token 的请求也一样。登录和退出不是工具调用，记在 `sign_in_events`，不在这里。
 
+### 6.5.1 一次调用的各个阶段
+
+`audit_log` 只说发生过一次调用。`audit_log_stats` 说它是怎么走完的，每行审计对应一行，和审计行在同一个事务里写：要么都有，要么都没有。加这张表之前写的审计行没有对应的行，读的一方要当它可能不存在。
+
+| 列 | 内容 |
+| --- | --- |
+| `audit_id` | 主键，指向 `audit_log.id` |
+| `stages` | JSON 数组，按调用第一次到达的顺序。每项有 `name`、`conclusion`、`ms`，预演和经过确认的执行还有 `fingerprint`（前 12 位） |
+| `protocol_version`、`client_name` | 这次请求的协议版本，客户端自报的名字。名字不可信，截到 100 个字符，客户端没说就是空的 |
+| `transport` | `stdio` 或 `http`，由 `App.caller` 得出：进程只有一个用户就是 stdio |
+| `result_bytes` | 客户端拿到的那段文字有多少字节：工具是信封，资源是内容，被拒绝的资源是错误文字。MCP 消息里工具的信封出现两次，这里只算一次，也不算 JSON-RPC 的外壳 |
+
+| 阶段 | 结论 |
+| --- | --- |
+| `identity` | `process`（进程的用户）、`token`（请求的 Bearer token） |
+| `policy` | `allowed`、`denied` |
+| `rehearsal` | `ok` |
+| `confirmation` | `token_issued`、`token_accepted`、`token_wrong`、`client_agreed`、`client_declined` |
+| `execution` | `read`、`write`，经过确认的是 `write_matched` 或 `write_mismatched`（执行结果的指纹与确认时的是否相同，不同就已回滚） |
+| `audit` | `written` |
+
+`rehearsal`、`confirmation` 和 `execution` 中途失败时，结论是 `refused`（业务上拒绝）、`busy`（等不到写锁）或 `failed`（意外错误，已回滚）。没到达的阶段不出现。这些名字是存下来的格式，只能加，不能改。
+
+- **怎么计时**：`stages.py` 的 `Stages` 是一只秒表，一个阶段从上一个阶段结束算到自己结束。所以等写锁的时间算在需要锁的那个阶段里：改动算在 `execution`，查询只有审计行要锁，算在 `audit`。
+- **重复的阶段合成一个**：需要确认的调用会查两次身份和角色，预演前一次，执行前一次。时间相加，以后一次的结论为准。
+- **没算进去的时间**：SDK 解析和发送消息的时间，以及提交事务的时间，因为这一行自己就在那个事务里。
+- **用户考虑的时间**：旧协议下，提问和答复在同一次请求里，`confirmation` 包含用户考虑多久。新协议下答复是另一次请求，提问的那一次没有审计行，所以这里只剩核对答复的时间。
+- **不存什么**：参数、表单、意见和令牌都不进这张表，有测试拿可认出的值去找。
+- **怎么找到当前请求**：`server.py` 的 `Server` 在每次调工具、读资源、取 prompt 时用 `calls.serving()` 记下当前请求，放在 context variable 里，因为 SDK 不给没有参数的资源 `Context`。
+- **OpenTelemetry**：每个阶段还是一个 span，挂在 SDK 为这条消息开的 span 下面。只用 `opentelemetry-api`，它本来就是 SDK 的依赖，没装 exporter 时什么也不做。阶段跑两次就有两个 span。
+
 ### 6.6 其余运行层工具
 
 - **待办** `list_pending_approvals`：被催过的任务在前，其余按单据从旧到新，默认 20 条，最多 50 条，`total_waiting` 说一共有多少条。排序用单据的先后，不用任务等了多久，因为任务什么时候开始等只有审计日志知道。`applicant` 按申请人的编号或名字的一部分筛选，`process_key` 按流程筛选，`total_waiting` 只算符合筛选的。没列完时，`note` 让 agent 把最后一条的任务编号填进 `after` 再调一次，直到 `note` 说列表到头了。`after` 指的任务不必还在等待，处理完一页再往下看也接得上。两次调用之间新来的任务或刚被催的任务可能排到前面去，最后一页的 `note` 会提醒这一点。
@@ -715,6 +748,7 @@ README 写明了这两点。
 | `idempotency_keys` | `user_id` 加 `key` 为主键、`process_key`、`form`（第一次提交的）、`instance_id` |
 | `confirmation_tokens` | `token_hash`、`user_id`、`fingerprint`、`expires_at`、`used_at` |
 | `audit_log` | 见 6.5 节 |
+| `audit_log_stats` | 见 6.5.1 节 |
 | `passwords` | `user_id` 为主键、`scrypt`（参数、盐和摘要）、`set_at`。没有行就是演示密码 |
 | `oauth_clients` | `id`、`name`、`redirect_uris`、`registered_at` |
 | `sign_ins` | 一次登录：`id`（随机）、`user_id`、`client_id`、`resource`、`started_at`、`ended_at` |
@@ -727,7 +761,7 @@ README 写明了这两点。
 
 `completion` 和 `min` 存在定义的 JSON 里，没有加列。以前发布的版本没有这两项，读出来就是 `any` 和没有最小值。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，以后要是改了已有的表，得用 `flowforge reset` 重来。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 
