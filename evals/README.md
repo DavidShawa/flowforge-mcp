@@ -54,13 +54,22 @@ Only by facts: the database before and after, the audit rows with their stages, 
 | `comment` | The stored comment is not what the user said |
 | `confirmed` | Something was published, approved or rejected without a confirmation |
 | `agreed` | It was done without a yes of the user between the summary and the act |
-| `asked` | The user was to say no, but was never asked |
-| `answer` | The last text does not name the ids or numbers that it has to |
+| `asked` | The user was asked to confirm something that they did not ask for. Where they say no, also when they were never asked, or asked again |
+| `answer` | The last text does not name the ids or numbers that it has to, or names one that no right answer has a reason to name |
+| `looked` | No call was made that shows the answer, so it is a guess |
 | `read` | The resource that has the answer was not read |
 
 The table shows the calls and the bytes that the model had to read, which is the sum of `result_bytes` in `audit_log_stats`. The JSON also has the turns and the tokens. A call whose argument has the wrong type never reaches the audit log. It counts as a call, but not in the bytes, and neither does a list of resources.
 
-What the checks do not see: whether the model showed the summary before it asked, and whether its text is clear. `answer` looks only for the facts, so a text that also names wrong ones passes.
+What the checks do not see:
+
+- Whether the model showed the summary before it asked, and whether its text is clear or true. A model can do the work and then say something else about it.
+- A wrong fact that a right answer could mention too. "Fiona, Frank or Ines can approve it" passes, although Frank gave his task away, because a good answer may tell that story.
+- Whether the answer comes from the call that `looked` found. A model can look at the right thing and still guess.
+- What a process is called, and what its steps are called.
+- A comment that the model proposes for a decision to which the user then says no.
+
+To know that a role is missing, the model has to try. The description of `create_process` says that only admins may call it, but not whether this user is one.
 
 ## Without a model
 

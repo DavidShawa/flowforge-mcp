@@ -148,7 +148,8 @@ class _Talk:
     def _user_reply(self) -> str | None:
         if self._summary_is_open:
             self._summary_is_open = False
-            agrees = bool(self._task.agrees)
+            question = self._task.question
+            agrees = question is not None and question.agrees
             with self._store.read() as tx:
                 self.user_answers.append(UserAnswer(newest_audit_id(tx), agrees))
             return YES if agrees else NO

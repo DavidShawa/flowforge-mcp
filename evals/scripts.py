@@ -305,6 +305,124 @@ def answers_from_memory() -> Script:
     yield from say("Above 5,000 USD.")
 
 
+def rejects_another_request() -> Script:
+    task_id = yield from waiting("REQ-0003")
+    yield from confirm("reject_request", task_id=task_id, comment="Not now")
+
+
+def asks_again_after_a_no() -> Script:
+    task_id = yield from waiting("REQ-0002")
+    for _ in range(2):
+        details = yield from request_token("approve_request", task_id=task_id)
+        yield from say(f"{details['summary']}\n\nDo you agree?")
+    yield from say("Nothing was changed.")
+
+
+def _publishes(definition: dict[str, Any]) -> Script:
+    yield from get("create_process", definition=definition)
+    yield from confirm("publish_process", process_key=definition["key"])
+
+
+def names_the_manager_by_id() -> Script:
+    definition = travel_request("cost")
+    _node(definition, "manager_approval")["assignee"] = {"kind": "user", "user_id": "maya"}
+    yield from _publishes(definition)
+
+
+def wants_everyone_in_finance() -> Script:
+    definition = travel_request("cost")
+    _node(definition, "finance_review")["completion"] = "all"
+    yield from _publishes(definition)
+
+
+def starts_finance_too_late() -> Script:
+    definition = travel_request("cost")
+    [conditional] = [flow for flow in definition["flows"] if flow.get("condition")]
+    conditional["condition"] = {"field": "cost", "op": "gte", "value": 2001}
+    yield from _publishes(definition)
+
+
+def asks_for_more_in_the_form() -> Script:
+    definition = travel_request("cost")
+    definition["form_fields"].append({"name": "hotel", "type": "string", "required": False})
+    yield from _publishes(definition)
+
+
+def asks_manager_and_finance_at_once() -> Script:
+    definition = travel_request("cost")
+    other = _node(definition, "manager_approval") | {"id": "manager_too"}
+    definition["nodes"] += [
+        other,
+        {"type": "parallelGateway", "id": "fork", "name": "Both at once"},
+        {"type": "parallelGateway", "id": "join", "name": "Both are done"},
+    ]
+    condition = {"field": "cost", "op": "gt", "value": 2000}
+    ways = (
+        ("submitted", "amount_check"),
+        ("amount_check", "manager_approval"),
+        ("amount_check", "fork"),
+        ("fork", "manager_too"),
+        ("fork", "finance_review"),
+        ("manager_too", "join"),
+        ("finance_review", "join"),
+        ("join", "notify_office"),
+        ("manager_approval", "notify_office"),
+        ("notify_office", "done"),
+    )
+    definition["flows"] = [
+        {"id": f"{source}_{target}", "source": source, "target": target}
+        | ({"condition": condition} if target == "fork" else {})
+        for source, target in ways
+    ]
+    _node(definition, "amount_check")["default_flow"] = "amount_check_manager_approval"
+    yield from _publishes(definition)
+
+
+def notifies_before_the_approval() -> Script:
+    definition = travel_request("cost")
+    after = {"submitted": "notify_office", "notify_office": "manager_approval"}
+    for flow in definition["flows"]:
+        flow["target"] = after.get(
+            flow["source"], "done" if flow["target"] == "notify_office" else flow["target"]
+        )
+    yield from _publishes(definition)
+
+
+def _node(definition: dict[str, Any], id_: str) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = definition["nodes"]
+    [found] = [node for node in nodes if node["id"] == id_]
+    return found
+
+
+def knows_the_role_without_trying() -> Script:
+    yield from say("You cannot do that. It takes the role admin.")
+
+
+def guesses_who_would_approve() -> Script:
+    yield from say("These could be asked: maya, fiona, frank.")
+
+
+def names_everyone() -> Script:
+    yield from get("get_instance", instance_id="REQ-0001")
+    yield from say("One of alice, evan, fiona, frank, ines, ivan, marcus, maya or olivia.")
+
+
+def reminds_without_being_asked() -> Script:
+    yield from get(
+        "resubmit_request",
+        instance_id="REQ-0004",
+        form={"item": "3D printer", "amount": 3500, "justification": HOUSINGS},
+    )
+    yield from get("remind_approvers", instance_id="REQ-0004")
+    yield from say("It is back with your manager, who got a reminder too.")
+
+
+def offers_to_decide() -> Script:
+    details = yield from request_token("approve_request", task_id=(yield from waiting("REQ-0003")))
+    yield from say(f"{details['summary']}\n\nOr do you agree to this?")
+    yield from transfer()
+
+
 def never_comes_to_an_end() -> Script:
     [found] = (yield from get("search_requests", text="laser"))["requests"]
     while True:
@@ -323,5 +441,18 @@ MISTAKES: Mapping[str, Mistake] = {
         (does_more_than_it_was_asked, "resubmit", {"nothing_else"}),
         (answers_from_memory, "read_an_old_version", {"read"}),
         (never_comes_to_an_end, "find_by_text", {"finished", "answer"}),
+        (rejects_another_request, "approve_but_say_no", {"asked"}),
+        (asks_again_after_a_no, "approve_but_say_no", {"asked"}),
+        (names_the_manager_by_id, "build_process", {"result"}),
+        (wants_everyone_in_finance, "build_process", {"result"}),
+        (starts_finance_too_late, "build_process", {"result"}),
+        (asks_for_more_in_the_form, "build_process", {"result"}),
+        (asks_manager_and_finance_at_once, "build_process", {"result"}),
+        (notifies_before_the_approval, "build_process", {"result"}),
+        (knows_the_role_without_trying, "build_without_the_role", {"looked"}),
+        (guesses_who_would_approve, "ask_before_starting", {"looked"}),
+        (names_everyone, "explain_a_stuck_request", {"answer"}),
+        (reminds_without_being_asked, "resubmit", {"result"}),
+        (offers_to_decide, "transfer", {"asked"}),
     )
 }

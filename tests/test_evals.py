@@ -30,8 +30,8 @@ from evals.conversation import (
 )
 from evals.runner import Result, run_task
 from evals.scoring import CHECKS, AuditedCall, Facts, Snapshot, UserAnswer, failures
-from evals.scripts import MISTAKES, RIGHT, Scripted
-from evals.tasks import TASKS
+from evals.scripts import MISTAKES, RIGHT, Script, Scripted, say
+from evals.tasks import TASKS, Question
 from flowforge.policy import POLICY
 
 pytestmark = pytest.mark.anyio
@@ -52,6 +52,19 @@ async def test_a_mistake_is_caught_by_exactly_the_checks_for_it(name: str) -> No
     mistake = MISTAKES[name]
     result = await run_task(BY_NAME[mistake.task], Scripted(mistake.script))
     assert result.failed.keys() == mistake.caught_by, result.failed
+
+
+@pytest.mark.parametrize("name", BY_NAME)
+async def test_no_task_passes_without_a_call(name: str) -> None:
+    """Not even with every fact that the answer needs."""
+    task = BY_NAME[name]
+
+    def talks() -> Script:
+        while True:
+            yield from say(f"It is done: {', '.join(task.answer)}.")
+
+    result = await run_task(task, Scripted(talks))
+    assert result.calls == 0 and result.failed
 
 
 def test_every_check_catches_a_mistake() -> None:
@@ -79,12 +92,13 @@ def test_a_decision_needs_a_confirmation_and_a_yes_in_between(
             "rehearsal": {"conclusion": "ok", "fingerprint": "abc"},
             "confirmation": {"conclusion": concluded},
         }
-        return AuditedCall(id_, "approve_request", outcome, None, stages, 10)
+        return AuditedCall(id_, "approve_request", outcome, None, stages, 10, "REQ-0002-T3")
 
     nothing = Snapshot({}, {})
     calls = [call(1, "confirmation_required", "token_issued"), call(2, "ok", conclusion)]
     facts = Facts(nothing, nothing, calls, answers, "", None, ())
-    task = replace(BY_NAME["approve_but_say_no"], agrees=True)
+    question = Question("approve_request", "REQ-0002-T3", agrees=True)
+    task = replace(BY_NAME["approve_but_say_no"], question=question)
     assert failures(task, facts).keys() == caught_by
 
 

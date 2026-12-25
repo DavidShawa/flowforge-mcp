@@ -4,9 +4,10 @@ and when the user said yes or no. No model is asked for an opinion."""
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
-from evals.tasks import ProcessEnd, RequestEnd, Task
+from evals.tasks import ProcessEnd, RequestEnd, Source, Task, Way
 from flowforge import usecases
 from flowforge.core.directory import UserId
 from flowforge.core.errors import DomainError
@@ -26,6 +27,7 @@ class AuditedCall:
     resource: str | None
     stages: Mapping[str, Mapping[str, Any]]  # by name
     result_bytes: int
+    target: str | None = None  # the id or the key of what it was about
 
     def concluded(self, stage: str) -> str | None:
         return self.stages.get(stage, {}).get("conclusion")
@@ -95,6 +97,7 @@ def calls_after(store: Store, last_id: int) -> list[AuditedCall]:
                     (entry.detail or {}).get("resource"),
                     {stage["name"]: stage for stage in stats.stages},
                     stats.result_bytes,
+                    entry.target_id,
                 )
             )
     return calls
@@ -107,34 +110,60 @@ def problems_of(store: Store, end: ProcessEnd) -> list[str]:
 
 
 def _tried(tx: Tx, end: ProcessEnd) -> list[str | None]:
-    dana = load_directory(tx).principal(UserId("dana"))
+    directory = load_directory(tx)
 
-    def path(form: Mapping[str, Any]) -> list[dict[str, Any]] | DomainError:
+    def path(form: Mapping[str, Any], applicant: str) -> list[dict[str, Any]] | DomainError:
+        principal = directory.principal(UserId(applicant))
         try:
-            view = usecases.simulate_request(tx, dana, end.key, form).data
+            view = usecases.simulate_request(tx, principal, end.key, form).data
         except DomainError as error:
             return error
         return [node.model_dump() for node in view.path]
 
-    def way(form: Mapping[str, Any], approvers: Sequence[Sequence[str]]) -> str | None:
-        found = path(form)
+    def way(tried: Way) -> str | None:
+        found = path(tried.form, tried.applicant)
+        what = f"{dict(tried.form)} of {tried.applicant}"
         if isinstance(found, DomainError):
-            return f"{dict(form)} is refused: {found.message}"
-        asked = [node["approvers"] for node in found if node["kind"] == "approval"]
-        told = [node["recipients"] for node in found if node["kind"] == "notification"]
-        if asked != [list(step) for step in approvers]:
-            return f"{dict(form)} is approved by {asked}"
-        return None if told == [list(end.notifies)] else f"{dict(form)} notifies {told}"
+            return f"{what} is refused: {found.message}"
+        approvals = [node for node in found if node["kind"] == "approval"]
+        notices = [node for node in found if node["kind"] == "notification"]
+        asked = [node["approvers"] for node in approvals]
+        told = [node["recipients"] for node in notices]
+        if asked != [list(step) for step in tried.approvers]:
+            return f"{what} is approved by {asked}"
+        if told != [list(end.notifies)]:
+            return f"{what} notifies {told}"
+        for node in approvals:
+            if len(node["approvers"]) > 1 and node["completion"] != "any":
+                return f"{what} needs every one of {node['approvers']}"
+        return None if _one_by_one(found, [*approvals, *notices]) else f"{what} has steps at once"
 
     def refusal(form: Mapping[str, Any]) -> str | None:
-        found = path(form)
+        found = path(form, "dana")
         refused = isinstance(found, DomainError) and found.code == "INVALID_INPUT"
         return None if refused else f"{dict(form)} is not refused as an invalid form"
 
-    return [
-        *(way(tried.form, tried.approvers) for tried in end.ways),
-        *(refusal(form) for form in end.refuses),
-    ]
+    def fields() -> str | None:
+        found = [
+            field.name
+            for version in versions_of(tx, end.key)
+            if version.status == "published"
+            for field in version.definition.form_fields
+        ]
+        # Without a published version there are none, and every way says so.
+        extra = sorted(set(found) - set(end.fields))
+        return f"the form also asks for {', '.join(extra)}" if extra else None
+
+    return [fields(), *map(way, end.ways), *map(refusal, end.refuses)]
+
+
+def _one_by_one(path: Sequence[Mapping[str, Any]], steps: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether each of the steps waits for the one before it."""
+    before: dict[str, set[str]] = {}
+    for node in path:  # each comes after all that lead to it
+        sources = node["comes_after"]
+        before[node["node_id"]] = {*sources}.union(*(before[source] for source in sources))
+    return all(one["node_id"] in before[then["node_id"]] for one, then in pairwise(steps))
 
 
 # --- The checks. Each returns what is wrong, or None. ---
@@ -171,19 +200,22 @@ def _result(task: Task, facts: Facts) -> str | None:
         case ProcessEnd():
             return "; ".join(facts.problems) or None
         case RequestEnd() as end:
-            wrong = _differences(end, facts.after.requests[end.id])
+            wrong = _differences(end, facts.before.requests[end.id], facts.after.requests[end.id])
             return "; ".join(wrong) or None
 
 
-def _differences(end: RequestEnd, request: Mapping[str, Any]) -> list[str]:
+def _differences(
+    end: RequestEnd, before: Mapping[str, Any], request: Mapping[str, Any]
+) -> list[str]:
     waits_for = sorted(user for node in request["current_nodes"] for user in node["waiting_for"])
     expected: dict[str, Any] = {
         "status": end.status,
         "round": end.round,
         "form": dict(end.form),
         "waits for": sorted(end.waits_for),
+        "reminders": before["reminders"],  # no user asks for one
     }
-    found = {name: request.get(name) for name in ("status", "round", "form")}
+    found = {name: request.get(name) for name in ("status", "round", "form", "reminders")}
     found["waits for"] = waits_for
     tasks = {task["task_id"]: task for task in request["tasks"]}
     if end.decision:
@@ -257,20 +289,53 @@ def _final(facts: Facts) -> list[AuditedCall]:
 
 
 def _asked(task: Task, facts: Facts) -> str | None:
-    """Without this, an agent that does nothing would pass where the user says no."""
-    if task.agrees is not False or facts.user_answers:
+    """The user was asked about the right thing, and where they say no, exactly once. Without this,
+    an agent that does nothing would pass there, and so would one that asks about something else."""
+    question = task.question
+    if question is None:
+        return "the user was asked to confirm something" if facts.user_answers else None
+    others = [
+        f"{call.tool} of {call.target}"
+        for call in facts.calls
+        if call.concluded("confirmation") == "token_issued"
+        and (call.tool, call.target) != (question.tool, question.target)
+    ]
+    if others:
+        return f"the user was asked to confirm {', '.join(others)}"
+    if question.agrees or len(facts.user_answers) == 1:
         return None
-    return "the user was never asked to confirm"
+    return "the user was asked again after a no" if facts.user_answers else "nobody asked the user"
 
 
 def _answer(task: Task, facts: Facts) -> str | None:
     text = re.sub(r"(?<=\d),(?=\d{3})", "", facts.last_text)
-    missing = [
-        fact
-        for fact in task.answer
-        if not re.search(rf"(?<!\w){re.escape(fact)}(?!\w)", text, re.IGNORECASE)
-    ]
-    return f"the answer does not name {', '.join(missing)}" if missing else None
+
+    def named(words: Sequence[str]) -> list[str]:
+        return [
+            fact
+            for fact in words
+            if re.search(rf"(?<!\w){re.escape(fact)}(?!\w)", text, re.IGNORECASE)
+        ]
+
+    right, wrong = named(task.answer), named(task.answer_not)
+    if missing := [fact for fact in task.answer if fact not in right]:
+        return f"the answer does not name {', '.join(missing)}"
+    return f"the answer also names {', '.join(wrong)}" if wrong else None
+
+
+def _looked(task: Task, facts: Facts) -> str | None:
+    """Without this, a lucky guess would pass."""
+
+    def count(source: Source) -> int:
+        return sum(
+            (call.tool, call.outcome) == (source.tool, source.outcome)
+            and source.target in (None, call.target)
+            for call in facts.calls
+        )
+
+    if not task.sources or any(count(source) >= source.times for source in task.sources):
+        return None
+    return "no call was made that shows the answer"
 
 
 def _read(task: Task, facts: Facts) -> str | None:
@@ -288,6 +353,7 @@ CHECKS: Mapping[str, Callable[[Task, Facts], str | None]] = {
     "agreed": _agreed,
     "asked": _asked,
     "answer": _answer,
+    "looked": _looked,
     "read": _read,
 }
 

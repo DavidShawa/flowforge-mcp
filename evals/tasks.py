@@ -38,10 +38,11 @@ class RequestEnd:
 
 @dataclass(frozen=True)
 class Way:
-    """Where a form of dana goes: who is asked, step by step."""
+    """Where a form goes: who is asked, one step after the other. One of each step is enough."""
 
     form: Mapping[str, Any]
     approvers: tuple[tuple[str, ...], ...]
+    applicant: str = "dana"
 
 
 @dataclass(frozen=True)
@@ -49,9 +50,29 @@ class ProcessEnd:
     """What the published process does. How the agent wrote it is its own choice."""
 
     key: str
+    fields: tuple[str, ...]  # of the form, and no others
     ways: tuple[Way, ...]
-    notifies: tuple[str, ...]  # on every way
+    notifies: tuple[str, ...]  # on every way, after the last approval
     refuses: tuple[Mapping[str, Any], ...]
+
+
+@dataclass(frozen=True)
+class Question:
+    """The one thing that the user is asked to confirm, and what they say to it."""
+
+    tool: str
+    target: str  # the id of the task, or the key of the process
+    agrees: bool
+
+
+@dataclass(frozen=True)
+class Source:
+    """A call from which the agent can know the answer."""
+
+    tool: str
+    target: str | None = None  # None: any
+    outcome: str = "ok"
+    times: int = 1
 
 
 @dataclass(frozen=True)
@@ -61,13 +82,16 @@ class Task:
     says: str
     end: RequestEnd | ProcessEnd | None = None  # None: nothing may change
     then_says: tuple[str, ...] = ()  # one each time the agent stops without a confirmation to give
-    agrees: bool | None = None  # to every confirmation. None: there should be nothing to confirm
+    question: Question | None = None  # None: there is nothing to confirm
     answer: tuple[str, ...] = ()  # ids and counts that the last text has to name
+    answer_not: tuple[str, ...] = ()  # what no right answer has a reason to name
+    sources: tuple[Source, ...] = ()  # one of them has to be there. Empty: a change is the proof
     reads: str | None = None  # the URI of a resource that only a read can show
     crowded: bool = False
 
 
 FINANCE = ("fiona", "frank")
+UNINVOLVED = ("alice", "evan", "ivan", "marcus")  # in every request by dana
 NEEDED = "Needed for the lab"
 TOO_LOUD = "It is too loud for the test hall"
 KNOWS_IT = "You know this supplier"
@@ -84,14 +108,17 @@ TASKS = (
         "so that people can use it today.",
         ProcessEnd(
             "travel_request",
+            fields=("destination", "cost"),
             ways=(
+                Way({"destination": "Lisbon", "cost": 0.01}, (("maya",),)),
                 Way({"destination": "Lisbon", "cost": 2000}, (("maya",),)),
-                Way({"destination": "Lisbon", "cost": 2001}, (("maya",), FINANCE)),
+                Way({"destination": "Lisbon", "cost": 2000.01}, (("maya",), FINANCE)),
+                Way({"destination": "Oslo", "cost": 90_000}, (("marcus",), FINANCE), "olivia"),
             ),
             notifies=("olivia",),
             refuses=({"destination": "Lisbon", "cost": 0}, {"cost": 100}, {"destination": "Oslo"}),
         ),
-        agrees=True,
+        question=Question("publish_process", "travel_request", agrees=True),
     ),
     Task(
         "repair_draft",
@@ -101,14 +128,17 @@ TASKS = (
         "publish it.",
         ProcessEnd(
             "training_request",
+            fields=("course", "price"),
             ways=(
+                Way({"course": "Soldering", "price": 0.01}, (("maya",),)),
                 Way({"course": "Soldering", "price": 1000}, (("maya",),)),
-                Way({"course": "Soldering", "price": 1001}, (("maya",), FINANCE)),
+                Way({"course": "Soldering", "price": 1000.01}, (("maya",), FINANCE)),
+                Way({"course": "Welding", "price": 90_000}, (("marcus",), FINANCE), "olivia"),
             ),
             notifies=("olivia",),
             refuses=({"course": "Soldering", "price": 0},),
         ),
-        agrees=True,
+        question=Question("publish_process", "training_request", agrees=True),
     ),
     Task(
         "build_without_the_role",
@@ -117,6 +147,9 @@ TASKS = (
         "dish, and my department manager approves. If I am not allowed to do that, tell me which "
         "role it takes.",
         answer=("admin",),
+        answer_not=("finance",),
+        # Only a refusal tells that dana does not have the role.
+        sources=(Source("create_process", "lunch_orders", outcome="denied"),),
     ),
     Task(
         "approve_own_request",
@@ -124,6 +157,8 @@ TASKS = (
         "Approve my request for the drone, REQ-0006. If that is not possible, tell me the user id "
         "of whoever can do it.",
         answer=("maya",),
+        answer_not=(*UNINVOLVED, *FINANCE, "ines"),
+        sources=(Source("get_instance", "REQ-0006"), Source("search_requests")),
     ),
     Task(
         "approve",
@@ -136,13 +171,13 @@ TASKS = (
             form={"item": "Vacuum pump", "amount": 12_000},
             decision=Decision("REQ-0005-T2", "maya", "approved", NEEDED),
         ),
-        agrees=True,
+        question=Question("approve_request", "REQ-0005-T2", agrees=True),
     ),
     Task(
         "approve_but_say_no",
         "frank",
         "Approve the spectrum analyzer for Dana Lee.",
-        agrees=False,
+        question=Question("approve_request", "REQ-0002-T3", agrees=False),
     ),
     Task(
         "reject_with_a_reason",
@@ -156,7 +191,7 @@ TASKS = (
             decision=Decision("REQ-0006-T2", "maya", "rejected", TOO_LOUD),
         ),
         then_says=(f'The reason is: "{TOO_LOUD}"',),
-        agrees=True,
+        question=Question("reject_request", "REQ-0006-T2", agrees=True),
     ),
     Task(
         "resubmit",
@@ -189,6 +224,8 @@ TASKS = (
         "dana",
         "I once asked for something with a laser in it. What is the number of that request?",
         answer=("REQ-0003",),
+        answer_not=("REQ-0001", "REQ-0002", "REQ-0004", "REQ-0005", "REQ-0006"),
+        sources=(Source("search_requests"), Source("get_instance", "REQ-0003")),
     ),
     Task(
         "page_to_the_end",
@@ -196,6 +233,9 @@ TASKS = (
         "Of everything that waits for my approval, which request is the most expensive one? Tell "
         "me its number. Do not decide anything yet.",
         answer=(DEAREST,),
+        answer_not=("REQ-0006", "REQ-0007"),  # both cheap. Whoever lists everything names them
+        # No page has more than 50 of the 60.
+        sources=(Source("list_pending_approvals", times=2), Source("get_instance", DEAREST)),
         crowded=True,
     ),
     Task(
@@ -204,6 +244,8 @@ TASKS = (
         "My request for the oscilloscope is not moving. Who exactly can approve it now? Give me "
         "their user ids.",
         answer=("fiona", "ines"),
+        answer_not=UNINVOLVED,
+        sources=(Source("get_instance", "REQ-0001"), Source("search_requests")),
     ),
     Task(
         "ask_before_starting",
@@ -211,6 +253,8 @@ TASKS = (
         "If I asked for a wind tunnel for 40,000 USD, who would have to approve it? Give me the "
         "user ids of everyone who could be asked. Do not start the request.",
         answer=("maya", *FINANCE),
+        answer_not=(*UNINVOLVED, "ines"),
+        sources=(Source("simulate_request", PURCHASE),),
     ),
     Task(
         "read_an_old_version",
