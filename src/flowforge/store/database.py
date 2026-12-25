@@ -72,11 +72,18 @@ class _Turns:
 class Store:
     """Owns the SQLite file. All datetimes in and out are timezone-aware UTC."""
 
-    def __init__(self, path: Path, busy_timeout: float = BUSY_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self, path: Path, busy_timeout: float = BUSY_TIMEOUT_SECONDS, *, read_only: bool = False
+    ) -> None:
+        """`read_only` makes SQLite refuse every write, and a file that does not exist."""
         self._path = path
         self._busy_timeout = busy_timeout
         self._engine = create_engine(
-            URL.create("sqlite", database=str(path)),
+            URL.create(
+                "sqlite", database=path.absolute().as_uri(), query={"mode": "ro", "uri": "true"}
+            )
+            if read_only
+            else URL.create("sqlite", database=str(path)),
             pool_size=0,  # No limit. The callers have few threads, and none has to wait for a read.
             # isolation_level None stops the driver from issuing its own BEGIN.
             connect_args={"timeout": busy_timeout, "isolation_level": None},

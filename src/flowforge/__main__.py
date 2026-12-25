@@ -2,11 +2,16 @@ import argparse
 import os
 import re
 import sys
+import time
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from getpass import getpass
 from pathlib import Path
+from random import sample
 from urllib.parse import urlsplit
+
+from sqlalchemy.exc import DatabaseError
 
 from flowforge.calls import App
 from flowforge.core.directory import Principal, UserId
@@ -17,12 +22,17 @@ from flowforge.store import (
     SignInEvent,
     SignInEventName,
     Store,
+    Verdict,
+    all_instances,
     load_directory,
     newest_sign_in_events,
+    verify_instances,
 )
 
 HOST_NAME = re.compile(r"[A-Za-z0-9._-]+")
 DEFAULT_PORTS = {"http": 80, "https": 443}
+VERIFIED_AT_ONCE = 500  # requests, which bounds the memory
+MAX_MISMATCHES = 20
 WHAT_HAPPENED: dict[SignInEventName, str] = {
     "signed_in": "signed in",
     "failed": "sign-in failed",
@@ -96,6 +106,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     events.add_argument(
         "--limit", type=int, default=50, help="how many to list, by default %(default)s"
     )
+    verify_ = commands.add_parser(
+        "verify",
+        help="replay every request from the audit log and compare it with what is stored. "
+        "Changes nothing. The exit status is 1 when one does not match",
+    )
+    verify_.add_argument(
+        "--sample",
+        type=at_least_one,
+        metavar="N",
+        help="replay only N requests, picked at random",
+    )
     commands.add_parser(
         "reset",
         help="delete all processes, requests, passwords and sign-ins, keep the seed users",
@@ -116,6 +137,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             with store.read() as tx:
                 for event in newest_sign_in_events(tx, max(arguments.limit, 0)):
                     print(sign_in_line(event))
+        case "verify":
+            verify(path, arguments.sample)
         case "watch":
             from flowforge import web  # the MCP servers start faster without it
 
@@ -245,6 +268,60 @@ def sign_in_line(event: SignInEvent) -> str:
     user = event.user_id or "(no such user)"
     client = event.client_name or "(no name)"
     return f"{event.at:%Y-%m-%d %H:%M:%SZ}  {user:14}  {client}  {WHAT_HAPPENED[event.event]}"
+
+
+def at_least_one(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number above 0.")
+    return int(text)
+
+
+def verify(path: Path, size: int | None) -> None:
+    if not path.is_file():
+        sys.exit(f"flowforge: there is no file {path}. FLOWFORGE_DB names the file to verify.")
+    verdicts: list[Verdict] = []
+    try:
+        # One transaction, so that a server can go on working and every request is of one moment.
+        with Store(path, read_only=True).read() as tx:
+            ids = all_instances(tx)
+            total = len(ids)
+            if size is not None and size < total:
+                ids = sample(ids, size)
+            began = time.perf_counter()
+            for first in range(0, len(ids), VERIFIED_AT_ONCE):
+                verdicts += verify_instances(tx, ids[first : first + VERIFIED_AT_ONCE])
+            seconds = time.perf_counter() - began
+    except DatabaseError as error:
+        sys.exit(
+            f"flowforge: {path} cannot be verified: {error.orig}. If an older version made this "
+            "file, start a server on it once, which adds the tables that it lacks."
+        )
+    print(f"Replayed {len(ids):,} of {total:,} requests in {path}.")
+    print("\n".join(verification_lines(verdicts)))
+    if verdicts:
+        print(f"{len(verdicts) / seconds:,.0f} requests per second, in {seconds:.1f} s.")
+    if any(verdict.result == "mismatched" for verdict in verdicts):
+        sys.exit(1)
+
+
+def verification_lines(verdicts: Sequence[Verdict]) -> list[str]:
+    counts = Counter(verdict.result for verdict in verdicts)
+    lines = [f"matched:      {counts['matched']:,}"]
+    if circular := sum(v.result == "matched" and not v.form_from_log for v in verdicts):
+        lines.append(
+            f"  {circular:,} of them were replayed from their stored form, because the log has none"
+        )
+    lines.append(f"mismatched:   {counts['mismatched']:,}")
+    wrong = [verdict for verdict in verdicts if verdict.result == "mismatched"]
+    lines += [f"  {v.instance_id}: {'; '.join(v.reasons)}" for v in wrong[:MAX_MISMATCHES]]
+    if len(wrong) > MAX_MISMATCHES:
+        lines.append(f"  and {len(wrong) - MAX_MISMATCHES:,} more")
+    lines.append(f"unverifiable: {counts['unverifiable']:,}")
+    unclear = [verdict for verdict in verdicts if verdict.result == "unverifiable"]
+    for reason, count in Counter(v.reasons[0] for v in unclear).most_common():
+        example = next(v.instance_id for v in unclear if v.reasons[0] == reason)
+        lines.append(f"  {count:,}: {reason}, such as {example}")
+    return lines
 
 
 def find_principal(store: Store, user_id: UserId) -> Principal:

@@ -96,6 +96,13 @@ def newest_instances(tx: Tx, limit: int) -> tuple[list[InstanceId], int]:
     return list(newest), tx.scalars(select(func.count()).select_from(instances)).one()
 
 
+def all_instances(tx: Tx) -> list[InstanceId]:
+    """Oldest first."""
+    return list(
+        tx.scalars(select(instances.c.id).order_by(func.length(instances.c.id), instances.c.id))
+    )
+
+
 def next_instance_id(tx: Tx) -> InstanceId:
     """`REQ-0001`, `REQ-0002`, ..."""
     newest = tx.scalar(select(instances.c.id).order_by(*newest_first(instances.c.id)).limit(1))

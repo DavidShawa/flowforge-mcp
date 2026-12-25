@@ -94,6 +94,12 @@ def read_detail(stored: Mapping[str, Any] | None) -> AuditDetail:
     return AuditDetail.model_validate(kept)
 
 
+def read_whole_detail(stored: Mapping[str, Any] | None) -> AuditDetail | None:
+    """None when this version cannot read all of it. For a reader that must not miss anything."""
+    detail = read_detail(stored)
+    return detail if write_detail(detail) == (stored or {}) else None
+
+
 def _listed(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
