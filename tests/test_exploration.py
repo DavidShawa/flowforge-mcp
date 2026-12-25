@@ -543,3 +543,57 @@ def test_long_lists_in_conditions_do_not_make_it_slow() -> None:
     report = explore(parse_definition(raw), DIRECTORY)
     assert time.perf_counter() - started < 3
     assert not report.all_explored and report.branches_ruled_out > 1000
+
+
+def test_a_gateway_that_excludes_thousands_of_values_does_not_make_the_rest_slow() -> None:
+    """Its default flow excludes 30,000 values, and 30 gateways after it read the same field. The
+    12 choices behind them make it as many walks as the limit allows."""
+
+    def among(name: str) -> Raw:
+        return {"field": "code", "op": "in", "value": [f"{name}_{i}" for i in range(100)]}
+
+    questions = {f"g{i}": {"field": f"g{i}", "op": "eq", "value": True} for i in range(12)}
+    gateways = [
+        ("wide", "meet", [among(f"wide{i}") for i in range(300)]),
+        *[(f"h{i}", f"h{i + 1}" if i < 29 else "g0", [among(f"h{i}")]) for i in range(30)],
+        *[(f"g{i}", f"g{i + 1}" if i < 11 else "met", [questions[f"g{i}"]]) for i in range(12)],
+    ]
+    role = {"kind": "role", "role": "it"}
+    kinds = {
+        "start": "startEvent", "meet": "sendTask", "met": "userTask", "fork": "parallelGateway",
+        "task": "userTask", "join": "parallelGateway", "end": "endEvent",
+    }  # fmt: skip
+    nodes = [
+        {"type": kind, "id": id_, "name": id_}
+        | {"userTask": {"assignee": role}, "sendTask": {"recipients": role}}.get(kind, {})
+        for id_, kind in kinds.items()
+    ]
+    straight = "start>wide meet>h0 met>fork fork>task fork>join task>join join>end".split()
+    flows: list[Raw] = [
+        dict(zip(("id", "source", "target"), (id_, *id_.split(">")), strict=True))
+        for id_ in straight
+    ]
+    for name, target, conditions in gateways:
+        default = {"id": f"{name}_no", "source": name, "target": target}
+        nodes.append(
+            {"type": "exclusiveGateway", "id": name, "name": name, "default_flow": default["id"]}
+        )
+        flows += [
+            default,
+            *[
+                {"id": f"{name}_{i}", "source": name, "target": target, "condition": condition}
+                for i, condition in enumerate(conditions)
+            ],
+        ]
+    fields = [{"name": "code", "type": "string"}] + [
+        {"name": name, "type": "boolean"} for name in questions
+    ]
+    raw = {"key": "wide", "name": "Wide", "form_fields": fields, "nodes": nodes, "flows": flows}
+    for resubmission in ("continue", "reroute"):
+        defn = parse_definition(raw | {"resubmission": resubmission})
+        assert (len(defn.nodes), len(defn.flows)) == (50, 392)
+        started = time.perf_counter()
+        report = explore(defn, DIRECTORY)
+        assert time.perf_counter() - started < 3
+        assert report.levels[2].issues[0].code == "TOO_MANY_PATHS"
+        assert MAX_MOVES <= report.moves_used < MAX_MOVES + 1000  # the last walk is finished

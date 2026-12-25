@@ -1,8 +1,8 @@
 import reprlib
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from itertools import chain
 from typing import Any, Literal
@@ -475,7 +475,7 @@ def _condition_operands(defn: ProcessDefinition) -> Iterator[Issue]:
                 "that is required.",
             )
         operators = OPERATORS[field.type]
-        values = condition.value if isinstance(condition.value, list) else [condition.value]
+        values = _values_of(condition)
         types = _fitting_types(field, condition.op, values)
         if condition.op not in operators:
             yield Issue(
@@ -558,95 +558,123 @@ def _people(defn: ProcessDefinition, directory: Directory) -> Iterator[Issue]:
                 )
 
 
-@dataclass(frozen=True)
-class _FieldDomain:
-    """The values that a form field can still have, once the answers of some gateways are known.
+def _usable_conditions(defn: ProcessDefinition) -> Mapping[str, Condition]:
+    """By flow id. A condition that is itself a mistake tells nothing, because its correction may
+    mean anything."""
+    wrong = {issue.element_id for issue in _condition_operands(defn)}
+    return {f.id: f.condition for f in defn.flows if f.condition and f.id not in wrong}
+
+
+def _values_of(condition: Condition) -> list[Scalar]:
+    return condition.value if isinstance(condition.value, list) else [condition.value]
+
+
+class _FormSets:
+    """Sets of forms, each as one number, so that to combine two of them is one operation however
+    many values the conditions list.
+
+    Conditions tell only so many values of a field apart: each one that they name, and what lies
+    between two neighbours. Each of these has a bit, in the order of the values, and a form set has
+    the bits of the values that its forms can have. The fields lie side by side in the number.
 
     Numbers and dates are taken as dense, so there is always a value between two others. For dates
     that keeps a branch that no date can take, and never drops one that a date can.
     """
 
-    only: frozenset[Scalar] | None = None  # None: any value. A set makes the rest superfluous
-    excluded: frozenset[Scalar] = frozenset()
-    # The number beside a bound says whether it belongs to the interval. It is chosen so that the
-    # larger lower bound, and the smaller upper one, is always the stricter.
-    low: tuple[Any, Literal[0, 1]] | None = None  # 0: included, 1: not
-    high: tuple[Any, Literal[0, 1]] | None = None  # 1: included, 0: not
+    def __init__(self, defn: ProcessDefinition, conditions: Iterable[Condition]) -> None:
+        named: defaultdict[str, set[Any]] = defaultdict(set)
+        for condition in conditions:
+            named[condition.field].update(_values_of(condition))
+        self._places: dict[str, Mapping[Any, int]] = {}  # of the bit of a value, by field
+        self._fields: dict[str, int] = {}  # by name, the bits of all values that it can have
+        self._lowest = 0  # of each field, the lowest bit
+        self._guards = 0  # of each field, a bit above its highest that is in no form set
+        start = 0
+        for field in defn.form_fields:
+            if field.name not in named:
+                continue
+            values = named[field.name] | set(self._only_values(field) or ())
+            if field.min is not None:
+                values.add(field.min)
+            places = {value: start + 2 * i + 1 for i, value in enumerate(sorted(values))}
+            guard = start + 2 * len(values) + 1
+            self._places[field.name] = places
+            self._fields[field.name] = self._possible(field, places, start, guard)
+            self._lowest |= 1 << start
+            self._guards |= 1 << guard
+            start = guard + 1
+        self.every = sum(self._fields.values())
 
-    @classmethod
-    def of(cls, field: FormField) -> "_FieldDomain":
-        if field.type == "enum":
-            return cls(only=frozenset(field.options or []))
-        if field.type == "boolean":
-            return cls(only=frozenset({True, False}))
-        return cls(low=None if field.min is None else (field.min, 0))
+    @staticmethod
+    def _only_values(field: FormField) -> list[Any] | None:
+        """None when it can also have values that no condition names."""
+        return [False, True] if field.type == "boolean" else field.options
 
-    @classmethod
-    def where(cls, condition: Condition, holds: bool) -> "_FieldDomain":
-        op, value = condition.op, condition.value
-        if op in DISCRETE:
-            values = frozenset(value if isinstance(value, list) else [value])
-            return cls(only=values) if (op != "ne") == holds else cls(excluded=values)
-        included = (op in ("gte", "lte")) == holds
-        if (op in ("gt", "gte")) == holds:
-            return cls(low=(value, 0 if included else 1))
-        return cls(high=(value, 1 if included else 0))
+    def _possible(self, field: FormField, places: Mapping[Any, int], start: int, guard: int) -> int:
+        only = self._only_values(field)
+        if only is not None:
+            return _bits(places[value] for value in only)
+        return _span(start if field.min is None else places[field.min], guard)
 
-    def __and__(self, other: "_FieldDomain") -> "_FieldDomain":
-        lows = [each.low for each in (self, other) if each.low is not None]
-        highs = [each.high for each in (self, other) if each.high is not None]
-        either = _FieldDomain(low=max(lows, default=None), high=min(highs, default=None))
-        if either.is_empty:
-            return _FieldDomain(only=frozenset())
-        sets = [each.only for each in (self, other) if each.only is not None]
-        if not sets:
-            return replace(either, excluded=self.excluded | other.excluded)
-        # The set alone says it all, and stays short where many exclusions add up.
-        left = frozenset.intersection(*sets) - self.excluded - other.excluded
-        return _FieldDomain(only=frozenset(value for value in left if either._spans(value)))
+    def meeting(self, condition: Condition) -> int:
+        """The bits of the values of its field that meet a condition."""
+        places, possible = self._places[condition.field], self._fields[condition.field]
+        at = [places[value] for value in _values_of(condition)]
+        match condition.op:
+            case "eq" | "in":
+                return possible & _bits(at)
+            case "ne":
+                return possible & ~_bits(at)
+            case "lt":
+                return possible & _span(0, at[0])
+            case "lte":
+                return possible & _span(0, at[0] + 1)
+            case "gt":
+                return possible & ~_span(0, at[0] + 1)
+            case "gte":
+                return possible & ~_span(0, at[0])
 
-    @property
-    def is_empty(self) -> bool:
-        if self.only is not None:
-            return not self.only
-        if self.low is None or self.high is None or self.low[0] < self.high[0]:
-            return False
-        return not self._spans(self.low[0]) or self.low[0] in self.excluded
+    def failing(self, condition: Condition) -> int:
+        return self._fields[condition.field] & ~self.meeting(condition)
 
-    def _spans(self, value: Any) -> bool:
-        above = self.low is None or self.low <= (value, 0)
-        return above and (self.high is None or (value, 1) <= self.high)
+    def has_any(self, forms: int) -> bool:
+        """Whether some value is left for every field. To take one away from a field that has none
+        borrows from the guard bit above it."""
+        return ((forms | self._guards) - self._lowest) & self._guards == self._guards
 
 
-_Form = Mapping[str, _FieldDomain]  # by field name. A field that is not in it can have any value
+def _span(first: int, end: int) -> int:
+    return (1 << end) - (1 << first)
 
 
-def _both(one: _Form, other: _Form) -> _Form:
-    shared = {name: one[name] & other[name] for name in one.keys() & other.keys()}
-    return {**one, **other, **shared}
+def _bits(places: Iterable[int]) -> int:
+    """In one go, because to add them one by one would copy the whole number for each."""
+    some = list(places)
+    octets = bytearray(max(some, default=0) // 8 + 1)
+    for place in some:
+        octets[place // 8] |= 1 << place % 8
+    return int.from_bytes(octets, "little")
 
 
-def _forms_by_branch(graph: ValidatedDefinition) -> Mapping[str, _Form]:
-    """What a form is like that takes a branch: it meets the condition and none before it. A
-    condition that is itself a mistake tells nothing, because its correction may mean anything."""
-    fields = {field.name: field for field in graph.definition.form_fields}
-    wrong = {issue.element_id for issue in _condition_operands(graph.definition)}
-    forms: dict[str, _Form] = {flow.id: {} for flow in graph.definition.flows}
+def _forms_by_branch(
+    graph: ValidatedDefinition, conditions: Mapping[str, Condition], sets: _FormSets
+) -> Mapping[str, int]:
+    """The forms that take a branch: those that meet its condition and none before it."""
+    forms = {flow.id: sets.every for flow in graph.definition.flows}
     for gateway in graph.nodes.values():
         if not isinstance(gateway, ExclusiveGateway):
             continue
-        branches = {flow.id: flow.condition for flow in graph.outgoing[gateway.id]}
+        branches = [flow.id for flow in graph.outgoing[gateway.id]]
         if gateway.default_flow not in branches:
             continue
-        del branches[gateway.default_flow]
-        so_far: _Form = {}
-        for flow_id, condition in branches.items():
+        so_far = sets.every
+        for flow_id in branches:
+            if flow_id == gateway.default_flow:
+                continue
             forms[flow_id] = so_far
-            if condition is not None and flow_id not in wrong:
-                name = condition.field
-                before = so_far.get(name, _FieldDomain.of(fields[name]))
-                forms[flow_id] = {**so_far, name: before & _FieldDomain.where(condition, True)}
-                so_far = {**so_far, name: before & _FieldDomain.where(condition, False)}
+            if condition := conditions.get(flow_id):
+                forms[flow_id] &= ~sets.failing(condition)
+                so_far &= ~sets.meeting(condition)
         forms[gateway.default_flow] = so_far
     return forms
 
@@ -671,8 +699,10 @@ def _every_path(graph: ValidatedDefinition) -> _Paths:
         for issue in chain(_starved_joins(graph, walk), _extra_tokens(graph, walk)):
             issues.setdefault((issue.code, issue.element_id), issue)
         if explored > MAX_REPORTED_RUNS:
+            if len(issues) == known:
+                continue
             sound = [place for place, run in enumerate(runs) if run.outcome == "completed"]
-            if len(issues) == known or not sound:
+            if not sound:
                 continue
             del runs[sound[-1]]
         runs.append(_run(graph, walk))
@@ -730,7 +760,9 @@ class _Walker:
 
     def __init__(self, graph: ValidatedDefinition) -> None:
         self._one_form = graph.definition.resubmission == "reroute"
-        self._forms = _forms_by_branch(graph)
+        conditions = _usable_conditions(graph.definition)
+        self._sets = _FormSets(graph.definition, conditions.values())
+        self._forms = _forms_by_branch(graph, conditions, self._sets)
         self._source: Mapping[str | None, str] = {f.id: f.source for f in graph.definition.flows}
         self._send_tasks = {n.id for n in graph.nodes.values() if isinstance(n, SendTask)}
         self._graph = _with_stops_at_send_tasks(graph)
@@ -747,7 +779,7 @@ class _Walker:
         entered: list[str] = []
         route: list[str] = []
         stretches: dict[str, str] = {}  # by node, named after the node where the stretch begins
-        forms: dict[str, _Form] = {}  # by stretch
+        forms: dict[str, int] = {}  # those that can have come this far, by stretch
 
         def has_room(node_id: str) -> bool:
             visits[node_id] += 1
@@ -770,14 +802,16 @@ class _Walker:
         def choose(gateway: ExclusiveGateway, token: Token) -> None:
             nonlocal ruled_out
             stretch = stretches[gateway.id] = stretch_along(token.arrived_via)
-            known = forms.get(stretch, {})
+            known = forms.get(stretch, self._sets.every)
             if gateway.id not in choices:
                 outgoing = graph.outgoing[gateway.id]
-                first, *others = [f for f in outgoing if self._is_possible(known, f)]
+                first, *others = [
+                    f for f in outgoing if self._sets.has_any(known & self._forms[f.id])
+                ]
                 ruled_out += len(outgoing) - len(others) - 1
                 untried.extend((*choices.values(), other) for other in others)
                 choices[gateway.id] = first
-            forms[stretch] = _both(known, self._forms[choices[gateway.id].id])
+            forms[stretch] = known & self._forms[choices[gateway.id].id]
 
         def decide(gateway: ExclusiveGateway, token: Token) -> SequenceFlow:
             # A second token at a gateway is a defect already, so it only follows the first.
@@ -819,13 +853,6 @@ class _Walker:
             leaving = tuple(t for t in at_tasks if has_room(t.node_id))
             released = frozenset(t.id for t in leaving)
             tokens = at_joins + leaving
-
-    def _is_possible(self, known: _Form, flow: SequenceFlow) -> bool:
-        branch = self._forms[flow.id]
-        return not any(
-            (known[name] & domain if name in known else domain).is_empty
-            for name, domain in branch.items()
-        )
 
 
 def _when(run: _Walk) -> str:
