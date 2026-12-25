@@ -1,11 +1,14 @@
 """Around every tool call: identity, role, confirmation, transaction, audit row, envelope.
 
-Reading a resource goes the same way, without a confirmation and an envelope.
+Reading a resource goes the same way, without a confirmation and an envelope. Every stage is
+measured, and the result is stored beside the audit row.
 """
 
 import logging
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
@@ -16,6 +19,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 from pydantic import BaseModel
+from pydantic_core import to_json
 
 from flowforge import confirm
 from flowforge.audit_detail import AuditDetail, write_detail
@@ -25,7 +29,19 @@ from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.identity import FixedTokens, current_principal
 from flowforge.policy import READ_ONLY, require_role
 from flowforge.signin import SignIn
-from flowforge.store import AuditEntry, Outcome, Store, StoreBusy, TargetType, insert_audit
+from flowforge.stages import StageName, Stages
+from flowforge.store import (
+    AuditEntry,
+    CallStats,
+    Outcome,
+    Store,
+    StoreBusy,
+    TargetType,
+    Transport,
+    Tx,
+    insert_audit,
+    insert_call_stats,
+)
 from flowforge.usecases import Done
 
 logger = logging.getLogger(__name__)
@@ -59,6 +75,11 @@ class App:
     now: Callable[[], datetime] = _utc_now
     always_use_tokens: bool = False
 
+    @property
+    def transport(self) -> Transport:
+        """How it was started: over stdio a process has one user, and over HTTP each request."""
+        return "stdio" if isinstance(self.caller, Principal) else "http"
+
 
 Ctx = Context[App, Any]
 
@@ -86,6 +107,43 @@ async def is_still_signed_in(app: App) -> bool:
     return found is not None and found.expires_at is None
 
 
+# --- The request that is being served ---
+
+MAX_CLIENT_NAME = 100  # The client chooses it, and every one of its calls stores it.
+
+
+@dataclass(frozen=True)
+class Request:
+    protocol_version: str | None = None
+    client_name: str | None = None
+    stages: Stages = field(default_factory=Stages)  # of a tool. A prompt can read twice
+
+
+_request: ContextVar[Request] = ContextVar("request")
+
+
+@contextmanager
+def serving(ctx: Ctx | None) -> Iterator[None]:
+    """Whatever runs inside belongs to this request, also in the threads that the SDK starts.
+
+    Not an argument, because the SDK gives no Context to a static resource.
+    """
+    request = Request()
+    if ctx is not None:
+        client = ctx.session.client_params
+        name = client.client_info.name[:MAX_CLIENT_NAME] if client else None
+        request = Request(ctx.protocol_version, name)
+    token = _request.set(request)
+    try:
+        yield
+    finally:
+        _request.reset(token)
+
+
+def _current_request() -> Request:
+    return _request.get(None) or Request()
+
+
 # --- One call: policy, transaction, audit row, envelope ---
 
 
@@ -107,11 +165,18 @@ AUDIT_OUTCOMES: Mapping[str, Outcome] = {
 
 
 def run(ctx: Ctx, usecase: Callable[..., Done[T] | DomainError], **arguments: Any) -> ToolResult[T]:
+    return _run(ctx, _current_request(), "execution", usecase, arguments)
+
+
+def _run(
+    ctx: Ctx,
+    request: Request,
+    attempt: StageName | None,
+    usecase: Callable[..., Done[T] | DomainError],
+    arguments: Mapping[str, Any],
+) -> ToolResult[T]:
     app = ctx.request_context.lifespan_context
-    answer = _audited(app, _tool_name(ctx), usecase, arguments)
-    if isinstance(answer, Done):
-        return ToolResult(ok=True, data=answer.data)
-    return ToolResult(ok=False, error=_error_info(answer))
+    return _envelope(_audited(app, request, _tool_name(ctx), attempt, usecase, arguments))
 
 
 def read(app: App, tool: str, uri: str, usecase: Callable[..., Done[T]], **arguments: Any) -> str:
@@ -120,7 +185,8 @@ def read(app: App, tool: str, uri: str, usecase: Callable[..., Done[T]], **argum
     `tool` is the one that tells the caller the same or the most similar thing. Its role applies,
     and the audit row has its name, with the URI in the detail.
     """
-    answer = _audited(app, tool, usecase, arguments, uri)
+    request = replace(_current_request(), stages=Stages())
+    answer = _audited(app, request, tool, "execution", usecase, arguments, uri)
     if isinstance(answer, Done):
         return answer.data.model_dump_json()
     error = _error_info(answer)
@@ -130,7 +196,9 @@ def read(app: App, tool: str, uri: str, usecase: Callable[..., Done[T]], **argum
 
 def _audited(
     app: App,
+    request: Request,
     tool: str,
+    attempt: StageName | None,
     usecase: Callable[..., Done[T] | DomainError],
     arguments: Mapping[str, Any],
     uri: str | None = None,
@@ -138,40 +206,87 @@ def _audited(
     """A DomainError that the use case raises rolls back. One that it returns is committed.
 
     A look-up holds the write lock only for its audit row. Without that row there is no answer.
+    `attempt` is the stage that the use case stands for, if any.
     """
-    principal = resolve_principal(app)
+    stages = request.stages
+    stages.resume()
+    principal = _identify(app, stages)
 
-    def audit(answer: Done[T] | Exception) -> AuditEntry:
-        return audit_entry(app.now(), principal, tool, arguments, answer, uri)
+    def row(answer: Done[T] | Exception, result_bytes: int) -> _Row:
+        entry = audit_entry(app.now(), principal, tool, arguments, answer, uri)
+        return _Row(entry, request, app.transport, result_bytes)
 
     answer: Done[T] | Exception
     try:
-        require_role(tool, principal)
+        _check_role(tool, principal, stages)
         if tool in READ_ONLY:
-            with app.store.read() as tx:
+            with stages.cut_short(attempt), app.store.read() as tx:
                 answer = usecase(tx, principal, **arguments)
+            stages.end("execution", "read")
+            result_bytes = _result_bytes(answer, uri)
             with app.store.write() as tx:
-                insert_audit(tx, audit(answer))
+                row(answer, result_bytes).insert(tx)
         else:
-            with app.store.write() as tx:
+            with stages.cut_short(attempt), app.store.write() as tx:
                 answer = usecase(tx, principal, **arguments)
-                insert_audit(tx, audit(answer))
+                if attempt not in stages:  # a confirmed use case has said itself how it ended
+                    stages.end("execution", "write")
+                row(answer, _result_bytes(answer, uri)).insert(tx)
     except Exception as error:
         if not isinstance(error, DomainError | StoreBusy):
             logger.exception("%s failed unexpectedly", tool)
-        answer = _audit_failure(app.store, audit(error), error)
+        answer = _audit_failure(app.store, row(error, _result_bytes(error, uri)), error)
     return answer
 
 
-def _audit_failure(store: Store, entry: AuditEntry, error: Exception) -> Exception:
+def _identify(app: App, stages: Stages) -> Principal:
+    principal = resolve_principal(app)
+    stages.end("identity", "process" if isinstance(app.caller, Principal) else "token")
+    return principal
+
+
+def _check_role(tool: str, principal: Principal, stages: Stages) -> None:
+    try:
+        require_role(tool, principal)
+    except DomainError:
+        stages.end("policy", "denied")
+        raise
+    stages.end("policy", "allowed")
+
+
+@dataclass(frozen=True)
+class _Row:
+    """An audit row, and how its call went. Neither is stored without the other."""
+
+    entry: AuditEntry
+    request: Request
+    transport: Transport
+    result_bytes: int
+
+    def insert(self, tx: Tx) -> None:
+        audit_id = insert_audit(tx, self.entry)
+        request = self.request
+        request.stages.end("audit", "written")
+        stats = CallStats(
+            request.stages.as_json(),
+            request.protocol_version,
+            self.transport,
+            request.client_name,
+            self.result_bytes,
+        )
+        insert_call_stats(tx, audit_id, stats)
+
+
+def _audit_failure(store: Store, row: _Row, error: Exception) -> Exception:
     """What the caller gets. When the row cannot be written, the log has it instead.
 
     A refusal can say what is stored, so the caller does not get it while its row has to wait. A
     look-up never gives it without the row, whatever the trouble is.
     """
+    entry = row.entry
     try:
         with store.write() as tx:
-            insert_audit(tx, entry)
+            row.insert(tx)
     except Exception as trouble:
         logger.error(
             "No audit row could be written for actor=%r tool=%r target=%r %r code=%r: %r",
@@ -187,6 +302,21 @@ def _audit_failure(store: Store, entry: AuditEntry, error: Exception) -> Excepti
         ):
             return trouble
     return error
+
+
+def _envelope(answer: Done[T] | Exception) -> ToolResult[T]:
+    if isinstance(answer, Done):
+        return ToolResult(ok=True, data=answer.data)
+    return ToolResult(ok=False, error=_error_info(answer))
+
+
+def _result_bytes(answer: Done[Any] | Exception, uri: str | None) -> int:
+    """Of the text that the client gets: the envelope of a tool, or what `read` gives or raises."""
+    if uri is None:
+        return len(to_json(_envelope(answer), fallback=str))  # as the SDK writes it
+    if isinstance(answer, Done):
+        return len(to_json(answer.data))
+    return len(_error_info(answer).message.encode())
 
 
 def _tool_name(ctx: Ctx) -> str:
@@ -257,11 +387,13 @@ def preview(
     ctx: Ctx, token: str | None, usecase: confirm.UseCase[Any], **arguments: str | None
 ) -> Checked:
     app = ctx.request_context.lifespan_context
+    stages = _current_request().stages
+    stages.resume()
     try:
-        principal, tool = resolve_principal(app), _tool_name(ctx)
-        require_role(tool, principal)
-        with app.store.preview() as tx:
-            return confirm.check(tx, principal, tool, usecase, arguments, token, app.now())
+        principal, tool = _identify(app, stages), _tool_name(ctx)
+        _check_role(tool, principal, stages)
+        with stages.cut_short("rehearsal"), app.store.preview() as tx:
+            return confirm.check(tx, principal, tool, usecase, arguments, token, app.now(), stages)
     except Exception as error:
         return Failed(error)
 
@@ -286,7 +418,9 @@ def confirmation(check: Callable[..., Checked]) -> Resolve:
             case _, AcceptedElicitation(data=None):  # nobody was asked
                 return checked
             case TokenRequired(fingerprint=fingerprint), AcceptedElicitation():
+                _current_request().stages.end("confirmation", "client_agreed")
                 return Confirmed(fingerprint)
+        _current_request().stages.end("confirmation", "client_declined")
         return Declined()
 
     return Resolve(decide)
@@ -304,4 +438,12 @@ def run_confirmed(
     ctx: Ctx, outcome: ConfirmOutcome, usecase: confirm.UseCase[confirm.View], **arguments: Any
 ) -> ToolResult[confirm.View]:
     now = ctx.request_context.lifespan_context.now
-    return run(ctx, confirm.confirmed(outcome, _tool_name(ctx), usecase, now), **arguments)
+    request = _current_request()
+    attempt: StageName | None = None  # what failed or was declined before is only told again
+    match outcome:
+        case Confirmed():
+            attempt = "execution"
+        case TokenRequired():
+            attempt = "confirmation"
+    limited = confirm.confirmed(outcome, _tool_name(ctx), usecase, now, request.stages)
+    return _run(ctx, request, attempt, limited, arguments)

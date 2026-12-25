@@ -14,6 +14,12 @@ from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
 
 ROOT = Path(__file__).parent.parent
+STATS = 'INSERT INTO "audit_log_stats"'
+
+
+def without_durations(made: Dataset) -> list[str]:
+    """Everything that is stored, except how long each call took, which is never the same twice."""
+    return [line for line in dump(made.database) if not line.startswith(STATS)]
 
 
 def test_the_seeded_rows_are_those_that_the_tools_store_for_the_same_calls(tmp_path: Path) -> None:
@@ -35,7 +41,9 @@ def test_the_seeded_rows_are_those_that_the_tools_store_for_the_same_calls(tmp_p
     done = {call.tool for call in calls}
     assert {"transfer_task", "reject_request", "resubmit_request", "remind_approvers"} <= done
     assert len(calls) + 2 * len(seed.PROCESSES) == 1500
-    assert sorted(dump(seeded.database)) == sorted(dump(replayed.database))
+    assert sorted(without_durations(seeded)) == sorted(without_durations(replayed))
+    # The seed tool measures no call of the past, as in a file from before there were durations.
+    assert sum(line.startswith(STATS) for line in dump(replayed.database)) == 1500
 
 
 def test_the_same_seed_makes_the_same_dataset(tmp_path: Path) -> None:
@@ -44,7 +52,7 @@ def test_the_same_seed_makes_the_same_dataset(tmp_path: Path) -> None:
         made = Dataset(tmp_path / name)
         made.directory.mkdir()
         seed.fill(made, 7, 30, 300)
-        dumps.append(dump(made.database))
+        dumps.append(without_durations(made))
     assert dumps[0] == dumps[1]
 
 

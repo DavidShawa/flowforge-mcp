@@ -30,6 +30,7 @@ flowchart LR
         signin["signin/<br/>OAuth server, sign-in page, passwords"]
         identity["identity.py<br/>who a request acts for"]
         confirm["confirm.py<br/>preview, fingerprint, token"]
+        stages["stages.py<br/>how long each stage of a call took"]
         usecases["usecases/<br/>one function per tool or resource"]
         policy["policy.py<br/>roles of each tool"]
         web["web/<br/>live page and REST, read-only"]
@@ -58,6 +59,8 @@ flowchart LR
     calls --> signin
     signin --> identity
     confirm --> usecases
+    confirm --> stages
+    stages --> store
     usecases --> policy
     usecases --> views
     web --> views
@@ -296,6 +299,20 @@ Publishing, approving and rejecting need a confirmation. The server first runs t
 The server guarantees that none of the three happens without a confirmation, and that it carries out what the summary described. If the result would differ by then, it changes nothing and refuses.
 
 The server cannot guarantee that a person confirmed. A client can answer an elicitation by itself, and an agent can send the token back without showing the summary.
+
+## Audit log
+
+Every tool call and every read of a resource leaves a row in `audit_log`: who called what, on which process or request, and how it ended. `get_audit_log` and the live page show these rows.
+
+Beside each row, `audit_log_stats` has how the call went:
+
+- **`stages`:** the stages that the call passed, in order, each with its time in milliseconds and its conclusion. They are `identity`, `policy`, `rehearsal`, `confirmation`, `execution` and `audit`. A stage that the call did not reach is missing.
+- **The client:** the protocol version, stdio or HTTP, and the name that the client gives itself.
+- **`result_bytes`:** the size of the answer.
+
+It has no arguments, form values, comments or tokens. Rows from before this table existed have no such data. No tool or page shows it yet, but you can query it with SQLite.
+
+If an OpenTelemetry exporter is installed, each stage is also a span under the one that the MCP SDK makes for the message.
 
 ## Run the checks
 

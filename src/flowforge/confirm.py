@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from flowforge.core.describe import literal
 from flowforge.core.directory import Directory, Principal, UserId
 from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.stages import FINGERPRINT_LENGTH, Stages
 from flowforge.store import (
     ConfirmationToken,
     Tx,
@@ -27,7 +28,6 @@ from flowforge.usecases.deciding import ApprovalView, RejectionView
 from flowforge.views import InstanceView, TaskView
 
 TOKEN_LIFETIME = timedelta(minutes=10)
-REFERENCE_LENGTH = 12
 
 NEXT_STEP = (
     "Show the summary to the user and wait for the answer. Call this tool again with the same "
@@ -78,10 +78,12 @@ def check(
     arguments: Mapping[str, str | None],
     token: str | None,
     now: datetime,
+    stages: Stages,
 ) -> Confirmed | TokenRequired:
     """Run the use case in a transaction that is rolled back, and look at the token if any."""
     view = usecase(preview, principal, **arguments).data
     fingerprint = _fingerprint(tool, principal, arguments, view)
+    stages.end("rehearsal", "ok", fingerprint)
     if token is None:
         return TokenRequired(_summary(view, load_directory(preview)), fingerprint)
 
@@ -93,16 +95,22 @@ def check(
         or issued.fingerprint != fingerprint  # covers the user and the arguments too
         or issued.expires_at <= now
     ):
+        stages.end("confirmation", "token_wrong")
         raise DomainError(
             ErrorCode.CONFIRMATION_INVALID,
             "The confirmation token is unknown, expired or already used, or what it confirmed is "
             f"not what this call would do now. {START_OVER}",
         )
+    stages.end("confirmation", "token_accepted")
     return Confirmed(fingerprint, token_hash)
 
 
 def confirmed(
-    outcome: ConfirmOutcome, tool: str, usecase: UseCase[View], now: Callable[[], datetime]
+    outcome: ConfirmOutcome,
+    tool: str,
+    usecase: UseCase[View],
+    now: Callable[[], datetime],
+    stages: Stages,
 ) -> Callable[..., Done[View] | DomainError]:
     """The use case, limited to the result that the user confirmed."""
 
@@ -117,16 +125,21 @@ def confirmed(
                     "Ask the user what to do instead of calling this again.",
                 )
             case TokenRequired():
-                return _issue_token(tx, principal, outcome, now())
+                required = _issue_token(tx, principal, outcome, now())
+                stages.end("confirmation", "token_issued")
+                return required
             case Confirmed(fingerprint, token_hash):
                 done = usecase(tx, principal, **arguments)
-                if _fingerprint(tool, principal, arguments, done.data) != fingerprint:
+                result = _fingerprint(tool, principal, arguments, done.data)
+                if result != fingerprint:
+                    stages.end("execution", "write_mismatched", result)
                     raise DomainError(
                         ErrorCode.CONFIRMATION_INVALID,
                         f"The situation changed after the user was asked. {START_OVER}",
                     )
                 if token_hash:
                     mark_confirmation_used(tx, token_hash, now())
+                stages.end("execution", "write_matched", result)
                 return done
 
     return run
@@ -134,7 +147,7 @@ def confirmed(
 
 def question(required: TokenRequired) -> str:
     """Ends with a reference, because the SDK compares the text to notice a changed question."""
-    return f"{required.summary}\nReference: {required.fingerprint[:REFERENCE_LENGTH]}"
+    return f"{required.summary}\nReference: {required.fingerprint[:FINGERPRINT_LENGTH]}"
 
 
 def _issue_token(

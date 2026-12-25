@@ -76,15 +76,18 @@ def answer(
     """
     app = App(store, principal, (lambda: now) if now else (lambda: datetime.now(UTC)))
     request = SimpleNamespace(lifespan_context=app, params={"name": tool})
-    ctx = cast(calls.Ctx, SimpleNamespace(request_context=request))
+    session = SimpleNamespace(client_params=None)
+    fake = SimpleNamespace(request_context=request, session=session, protocol_version=None)
+    ctx = cast(calls.Ctx, fake)
     function = getattr(tools, tool)
-    if check := CHECKS.get(tool):
-        wanted = [name for name in signature(check).parameters if name != "ctx"]
-        checked = check(ctx, **{name: arguments.get(name) for name in wanted})
-        if agrees and isinstance(checked, TokenRequired):
-            checked = Confirmed(checked.fingerprint)
-        function = partial(function, outcome=checked)
-    return cast(ToolResult[Any], function(ctx, **arguments))
+    with calls.serving(ctx):
+        if check := CHECKS.get(tool):
+            wanted = [name for name in signature(check).parameters if name != "ctx"]
+            checked = check(ctx, **{name: arguments.get(name) for name in wanted})
+            if agrees and isinstance(checked, TokenRequired):
+                checked = Confirmed(checked.fingerprint)
+            function = partial(function, outcome=checked)
+        return cast(ToolResult[Any], function(ctx, **arguments))
 
 
 # The tool that a thread of Direct runs, for whoever measures its transactions.

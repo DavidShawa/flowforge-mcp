@@ -1,17 +1,18 @@
 """Puts the MCP server together from the tools, the resources, the prompts and its callers."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from inspect import cleandoc
 from typing import Any
 
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import CallToolResult, InputRequiredResult
-from pydantic import AnyHttpUrl
+from mcp.types import CallToolResult, GetPromptResult, InputRequiredResult
+from pydantic import AnyHttpUrl, AnyUrl
 
-from flowforge.calls import App, is_failure
+from flowforge.calls import App, is_failure, serving
 from flowforge.identity import FixedTokens
 from flowforge.prompts import add_prompts
 from flowforge.resources import CACHE_HINTS, add_completion, add_resources
@@ -38,14 +39,32 @@ def oauth(sign_in: SignIn) -> AuthSettings:
 
 
 class Server(MCPServer[App]):
+    """Says which request is being served, and sets isError."""
+
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[App, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         """Sets isError from the envelope, which the SDK would send as a success every time."""
-        result = await super().call_tool(name, arguments, context)
+        with serving(context):
+            result = await super().call_tool(name, arguments, context)
         if isinstance(result, CallToolResult) and result.structured_content is not None:
             return result.model_copy(update={"is_error": is_failure(result.structured_content)})
         return result
+
+    async def read_resource(
+        self, uri: AnyUrl | str, context: Context[App, Any] | None = None
+    ) -> Iterable[ReadResourceContents] | InputRequiredResult:
+        with serving(context):
+            return await super().read_resource(uri, context)
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        context: Context[App, Any] | None = None,
+    ) -> GetPromptResult | InputRequiredResult:
+        with serving(context):
+            return await super().get_prompt(name, arguments, context)
 
 
 def build_server(app: App) -> MCPServer[App]:

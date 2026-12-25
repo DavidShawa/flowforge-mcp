@@ -24,7 +24,8 @@ MAY_IMPORT: dict[str, set[str]] = {
     "store": {"audit_detail", "core", "seed"},
     "views": {"core", "store"},
     "usecases": {"audit_detail", "core", "examples", "policy", "store", "views"},
-    "confirm": {"core", "store", "usecases", "views"},
+    "stages": {"core", "store"},
+    "confirm": {"core", "stages", "store", "usecases", "views"},
     "identity": {"core", "store"},
     "signin": {"core", "identity", "seed", "store"},
     "calls": {
@@ -34,6 +35,7 @@ MAY_IMPORT: dict[str, set[str]] = {
         "identity",
         "policy",
         "signin",
+        "stages",
         "store",
         "usecases",
     },
