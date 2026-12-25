@@ -307,6 +307,15 @@ The second view: one row for each call, separated by 1px rules, newest first. A 
 - **Fingerprints:** Two printed boxes side by side, then a check and a sentence when they match, or the refusal icon and a red sentence when they differ.
 - **Before the stages were measured:** A sentence, and no boxes.
 
+### Inside the Engine
+Two index tabs stand on the top edge of the diagram: how it stands, and how the engine came to it. The current tab is Sheet with a Rule border and joins the sheet below. The second one replaces the deck and adds a strip.
+- **Strip:** White, below the diagram: previous, play and next as primary buttons, a slider in Printing Blue, and the place in words at 700. A sentence below says what the step or path is. A path with a defect has it in red with the refusal icon. A disabled button is Soft Ink on Rule.
+- **Badge:** A white chip after the title with a check: the replay agrees with the database, or all checks passed. When that is not so, it is red with the refusal icon.
+- **Lists:** The steps or paths on the right, one row each. The current one is filled with Carbon Blue, like a version link. Rounds have the headings of the approvals table.
+- **What happened:** Four ruled rows: before, what somebody did, what the engine then did, after.
+- **Words:** A token is a copy of the request, and its engine name (K1, K2) is data in monospace. A path is walked by a test slip.
+- **Playing:** The slip travels when a step or path was chosen, or on play and next. The slider and previous draw the final state at once.
+
 ### Notice
 The newest call, shown at the top right for as long as it is a refused one. White, with a 1px red border, red text and the refusal icon.
 
@@ -321,13 +330,15 @@ The signature component. The request's route lies over the process.
 - **Countersign:** A white tag on the lower edge says that everyone must approve. Once somebody has approved, the step has one line with a check for those who have and one line for the rest. Each line is a name, or a count for several people, and the step name is then cut to one line.
 - **Draft:** Dashed task borders and dashed lines.
 - **Problem:** The step or line turns red. A label on it turns bold.
+- **Path before it started again:** Round Soft Ink dots at 3.5px, only step by step and with a line sample in the legend. The path since then is Ink.
+- **A path that gets stuck:** The join and the lines on which nothing arrives are red.
 - **Transferred:** A white tag on the lower edge with who handed the step over, an arrow and who received it. The note is on a second line, cut with an ellipsis at 128px. When several tasks of the step were transferred, the tag only counts them. It stays after the approval.
 - **Refused:** A red tag on the lower edge of the step names the person.
 - **Tags:** They stack below the step with 2px between them, in the order countersign, transfer, refusal. The diagram moves its steps apart when a stack would reach the next one.
 - **Legend:** Every diagram has one below it, with all departments and their plies.
 
 ### Slip
-A small tag with the request number. It rests on the top edge of a waiting step in that department's ply, with the department name after the number. It is white when no single department holds the request. While a request is returned, its slips stay at the steps they had reached and take the ply of the applicant's department.
+A small tag with the request number. It rests on the top edge of a waiting step in that department's ply, with the department name after the number. It is white when no single department holds the request. At a join it says how many branches have arrived. While a request is returned, its slips stay at the steps they had reached and take the ply of the applicant's department.
 
 The slip travels along the flows that the server recorded, 520ms per flow with `cubic-bezier(.45, 0, .15, 1)`, and the Ink route is drawn behind it. It separates into copies at a fork and becomes one again at the join. The colour changes on arrival. Under reduced motion or in a hidden tab the travel is skipped and the final state is drawn at once.
 

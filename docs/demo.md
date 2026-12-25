@@ -53,6 +53,8 @@ Expected: the agent reads `get_definition_schema`, whose example is a different 
 
 Expected: the draft is saved, and the report has one issue, `UNKNOWN_FIELD`, on the flow into the finance step. Publishing now would return `VALIDATION_FAILED`.
 
+On the live page, open the draft and choose **How it is checked**. Of the four checks, **Conditions and people** has failed and says why. The same view lists every path through the process and plays each one. If a parallel join could wait for ever, it would open on that path and show where it gets stuck.
+
 > Fix it so that it tests `amount` again.
 
 Expected: the draft is valid.
@@ -113,6 +115,8 @@ Expected: the request is still `running`, and only the finance review is left.
 > As finance, approve it.
 
 Expected: `completed`.
+
+On the live page, open `REQ-0003`, choose **Step by step** and press **Play**. The request splits into two copies, and the one from IT waits at the join until finance has approved. The badge beside the number says that the replay agrees with the database.
 
 ## 9. Change a published process while a request is running
 

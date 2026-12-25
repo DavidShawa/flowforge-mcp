@@ -39,6 +39,7 @@ The workflow system itself is built by the agent. Everything on screen was creat
 - An applicant can remind the approvers. The view shows how often, when last and whom.
 - A repeated start and a dry run create nothing, and the activity list says so.
 - A second view lists the newest calls and shows how the server handled each: the stages it passed, their times, and where a refused call was stopped.
+- A request can be replayed step by step from the audit log, and the view says whether the result is what the database has. A process shows its checks before publishing and every path they walked. Both are written for someone who has never heard of a token: the request goes on as copies, and a test slip walks the paths.
 - The interface is in Chinese and English, and starts in Chinese. Names, form fields and comments are data and are shown as they were written. Amounts are in USD.
 
 ## Brand Commitments

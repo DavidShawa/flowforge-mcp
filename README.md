@@ -120,6 +120,11 @@ Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest 
 - For a change that needs a confirmation, the fingerprint of the rehearsal beside the one at execution, and whether they match.
 - The protocol version, the transport, the name that the client gives itself, and whether MCP called the answer an error.
 
+Two tabs above the diagram show the inside of the engine:
+
+- **Step by step**, on a request, replays it from the audit log. A slider goes through the steps, and Play runs through them. Each step shows where the request was, what somebody did, what the engine then did, and where the request was after that. When it splits into parallel branches, every copy has a slip of its own, and one that waits at a join says how many branches have arrived. A request that started again shows its path before and since then. A badge says whether the replay ends in exactly what the database has stored.
+- **How it is checked**, on a process, shows the four checks before publishing, how much work the search took, and every path that it walked. Choose a path to play it. On a defective draft, it opens on a path that gets stuck, and marks the join and the branch that never arrives.
+
 A prompt has one line for each resource that it reads, with the name of the prompt. `design_process` reads nothing, so it has none.
 
 ## HTTP
@@ -246,6 +251,8 @@ The endpoints are read-only and need no token. `serve-http` has them on port 832
 | `GET /api/processes` | Every process with all its versions, drafts included |
 | `GET /api/requests` | The newest 100 requests, and how many older ones there are |
 | `GET /api/requests/{id}` | One request, for example `REQ-0001` |
+| `GET /api/requests/{id}/steps` | That request replayed from the audit log, one step for each call that moved it, and whether the result is what is stored |
+| `GET /api/processes/{key}/versions/{no}/paths` | The four checks of a version, drafts included, and the paths that they walked |
 | `GET /api/audit?limit=50` | The newest audit rows, up to 200, and how many there are in total |
 | `GET /api/pipeline?limit=100` | How the newest calls went, up to 200, newest first |
 
@@ -261,6 +268,11 @@ A request has its `tasks`, with the fields that `get_instance` returns except `n
 - `transfers` has the last transfer of each task, and `held_by` names who has the request there now. For a returned request, that is the applicant.
 
 The live page draws these values and works out none of them.
+
+Two answers can leave something out, so that they stay small:
+
+- `/steps` has the newest 100 steps at most, and only as many as fit into 500 kB, but always the newest one. `total_steps` counts all of them. `result` is `matched`, `mismatched` or `unverifiable`, as in `flowforge verify`, and `reasons` says why.
+- `/paths` has 256 `runs` at most, and only as many as fit into 500 kB. Those with a defect come before others when there is not room for all. `runs_explored` counts all that were walked. The issues of the four `levels` come on top.
 
 A call in `/api/pipeline` has `kind` (`tool`, `resource` or `prompt`), `name`, `resource` (the URI that was read), `actor_id`, `outcome`, `error_code` and `is_error`. Its `pipeline` has the client, `result_bytes`, `total_ms` and always all six `stages`. The `status` of a stage is `passed`, `stopped`, `not_needed` or `not_reached`. `pipeline` is null for a call from before the stages were measured.
 

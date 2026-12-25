@@ -114,8 +114,11 @@ src/flowforge/
 		board.py         一次事务读出页面要的全部内容
 		layout.py        流程图布局，纯函数
 		pipeline.py      最近的调用各自走完了哪些阶段
+		steps.py         一张单据从审计记录逐步重放，以及结果和数据库是否一致
+		paths.py         一个流程版本的四级检查和走过的路径
+		fitting.py       长答案只留装得下的部分
 		stream.py        事件流：先发整块内容，再只发变化
-		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
+		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，answers.js 记住已经读过的答案，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | verify | reset
 tests/
@@ -222,7 +225,7 @@ def validate(defn: ProcessDefinition, directory: Directory) -> ValidatedDefiniti
 def explore(defn: ProcessDefinition, directory: Directory) -> ExplorationReport
 ```
 
-`explore()` 做全部检查，并报告过程：四级检查各自的结果和耗时、走过的路径（最多列 256 条）、排除了多少条分支、用了多少步。`validate()` 只取其中的错误，所以两者不会不一致。
+`explore()` 做全部检查，并报告过程：四级检查各自的结果和耗时、走过的路径（最多列 256 条，每条带着依次经过的连线；256 条之后才首次出现的缺陷，会顶替一条没有缺陷的路径）、排除了多少条分支、用了多少步。`validate()` 只取其中的错误，所以两者不会不一致。
 
 `ValidatedDefinition` 放在 `definition.py`，因为 `engine` 和 `validation` 都要用它，而 `validation` 又要调 `engine.advance()`。它是冻结的包装，带好按节点索引的出入连线。引擎只接受这个类型，所以引擎内部不再检查定义是否合法。它只有两个来源：`validate()` 的返回值，以及 `store.published_definition()`。后者只接受已发布的版本：发布时校验过，之后不会再变，所以已发布就是证明。干跑草稿用的是校验返回的那个值。有一条测试检查别处没有自己构造它。
 
@@ -830,6 +833,10 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **什么都没创建的调用**：重试发起和干跑在动态里单独说明没有创建单据。它们也不会让单据或流程亮起“有变化”的圆点。
 - **调用怎么走完的**：“调用”视图列出最新的 100 次调用，数据来自 `/api/pipeline`，由 `pipeline.py` 从 `audit_log` 和 `audit_log_stats` 读出。六个阶段总是全部给出，每个阶段的 `status` 由服务端算好：`passed`、`stopped`（停在这里）、`not_needed`（没经过它就到了更后面的阶段）、`not_reached`。没有阶段记录的旧调用，`pipeline` 是空的，页面直说不知道。
 - **调用列表怎么更新**：不另外轮询。事件流说有变化，而且这个视图开着，页面才去取一次 `/api/pipeline`。取的过程中又有变化，只再取一次。没有变化或者视图没打开，就没有请求。调用写下后不再变，所以页面只在最前面加新的行，已经打开的行和键盘焦点都留在原处。
+- **逐步回放**：单据的“逐步回放”读 `/api/requests/{id}/steps`。`steps.py` 用 `store.frames()` 重放，每条命令一步：命令、之前的令牌、引擎事件、之后的样子。“之后”和 `RequestBoard` 字段同名，节点状态也由同一个 `steps_of()` 算，所以同一段画图代码能画任何一步，最后一步和实时页面一样。徽章是 `verify_instances()` 的结论。引擎拒绝了记录里的某条命令时，步骤到那里为止。`taken_before` 是最近一次从头重走之前的路径。
+- **发布前检查**：流程的“发布前检查”读 `/api/processes/{key}/versions/{no}/paths`，内容就是 `explore()` 的报告，已发布的版本也重新查一遍。页面把一条路径当成一张“试走单”来画。最近 16 份定义的报告留在内存里。
+- **这两个答案有多大**：步骤最多 100 步，取最新的；路径最多 256 条。两者都只留装得进 500 kB 的部分，见 `fitting.py`。装不下时，步骤留新的，但最新一步总在；路径先留有缺陷的。只有四级检查的错误另算，它们的数量受定义大小限制。
+- **这两个视图什么时候读**：打开时读一次。单据或流程版本变了，页面手里换成新的对象，才再读。拖动滑块不发请求。打开它们会关掉“跟随最新动态”，免得页面自己跳走。它们有自己的地址，例如 `#request/REQ-0001/steps/3`。
 - **哪些是 prompt**：prompt 读的每个资源各有一行审计，`detail.prompt` 是它的名字。这样的行 `kind` 是 `prompt`，`name` 是 prompt 的名字，`resource` 是读的 URI。不读数据的 `design_process` 没有行。记名字之前写的旧行仍显示为 `resource`，因为看不出来。
 - **这个查询的成本**：从审计表的末尾往回读，读够就停，每行再按主键取一次阶段记录。不给总数，因为数一遍要读完整张表。实测取 100 行，库里有一千行和一百万行时中位数都是 0.7 毫秒，包括解析。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
@@ -848,6 +855,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `/api/processes` | 全部流程和它们的每个版本，包括草稿 | 不要 |
 | `/api/requests` | 最新的 100 张单据，以及还有多少张更早的 | 不要 |
 | `/api/requests/{id}` | 一张单据，没有就是 404 | 不要 |
+| `/api/requests/{id}/steps` | 一张单据逐步重放的结果，见 7.1 节 | 不要 |
+| `/api/processes/{key}/versions/{no}/paths` | 一个版本的检查和走过的路径，见 7.1 节 | 不要 |
 | `/api/audit?limit=50` | 最新的审计记录，`limit` 是 1 到 200 | 不要 |
 | `/api/pipeline?limit=100` | 最新的调用各自走完了哪些阶段，`limit` 是 1 到 200，见 7.1 节 | 不要 |
 

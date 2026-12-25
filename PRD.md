@@ -286,6 +286,8 @@ server 会补全 `process_key`、`version_no` 和 `instance_id`，最多 100 个
 - 任务被转交时，节点和审批表都写明谁转给了谁、附言是什么。
 - 单据被催办时，显示催了几次、最近一次是什么时候、催了谁。
 - 每次工具调用的记录，包括被拒绝的。重试发起和干跑会注明没有创建单据。
+- 单据可以逐步回放：每一步之前在哪、谁做了什么、引擎接着做了什么、之后在哪。并行时每一联各有标签，先到汇合处的写明到了几条分支。从头重走过的单据同时画出新旧两条路径。徽章说明回放结果和数据库是否一致。
+- 流程可以看发布前的四项检查、搜索花了多少步，以及走过的每一条路径。选一条就在图上播放。有缺陷的草稿直接打开会卡住的那一条。
 - 页面只能看。其他操作都只能走 MCP 工具。
 - 页面不区分身份，能看到全部数据，所以 `flowforge watch` 只监听 127.0.0.1。
 
@@ -331,7 +333,7 @@ server 会补全 `process_key`、`version_no` 和 `instance_id`，最多 100 个
   - 检索、拟意见素材、转交、催办、审计查询，见 6.2 和 4.8。
   - simulate 干跑、幂等键，见 4.9。
   - Streamable HTTP：`flowforge serve-http`。一个进程，一个端口，默认 127.0.0.1:8322。MCP 在 `/mcp`，要登录。监听别人够得着的地址时，默认只有 `/mcp`、`/health` 和登录用的地址。远程客户端用的主机名或地址，用 `--allow-host` 加进来。只支持 IPv4。
-  - REST：`/health`、`/api/processes`、`/api/requests`、`/api/requests/{id}`、`/api/audit`、`/api/pipeline`。只能读，和页面在同一个端口，不要登录，显示全部数据，所以默认只给本机用。监听别人够得着的地址时，要加 `--with-page` 才有页面和 `/api/*`。
+  - REST：`/health`、`/api/processes`、`/api/requests`、`/api/requests/{id}`、`/api/requests/{id}/steps`、`/api/processes/{key}/versions/{no}/paths`、`/api/audit`、`/api/pipeline`。只能读，和页面在同一个端口，不要登录，显示全部数据，所以默认只给本机用。监听别人够得着的地址时，要加 `--with-page` 才有页面和 `/api/*`。
   - Docker 和 docker-compose 的文件。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
   - 英文 README，带架构图、工具清单、快速开始、演示 GIF 和已知限制。
   - 上面每一项的 pytest。
