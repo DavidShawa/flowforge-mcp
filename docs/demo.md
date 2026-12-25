@@ -31,7 +31,7 @@ Start the client in the repository root. `.mcp.json` registers five servers that
 | `flowforge-finance` | Frank Osei | finance |
 | `flowforge-it` | Ines Costa | it |
 
-In Claude Code, `/mcp` should list all five as connected, with 19 tools each.
+In Claude Code, `/mcp` should list all five as connected, with 20 tools each.
 
 Identity belongs to the connection, and no tool argument can change it. Registering all five in one client is a shortcut for the demo, because it lets the model choose who to act as. A real deployment gives each person one connection.
 
@@ -255,6 +255,12 @@ Expected: `PERMISSION_DENIED`. Only an admin can read it without naming a reques
 > As the admin, show me every call that was denied.
 
 Expected: the calls that were refused because of who made them, starting with the newest. The attempt by Ines Costa in step 6 is not one of them. It was answered with `NOT_FOUND`, so its outcome is `failed`.
+
+## 22. Try a change on past requests before publishing it
+
+> As the admin, change the purchase process so that finance reviews everything above 3,000 USD. Do not publish it. What would that have meant for our past requests?
+
+Expected: the agent uses `create_draft_from_published` and `update_process_draft`, then `backtest_draft`. Seven purchases were tried. Three take the same path, and four would also go to finance: `REQ-0001`, `REQ-0004`, `REQ-0005` and `REQ-0006`. The last one counts because it was first submitted with 4,000 USD, before it was corrected to 3,500. The comparison is with version 2, so it does not matter that `REQ-0001` and `REQ-0004` went to finance on version 1. Nothing was changed, and the draft is still a draft.
 
 ## Two people, two sessions
 

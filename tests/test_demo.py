@@ -13,6 +13,7 @@ from typing import Any
 
 import anyio
 import pytest
+from definitions import purchase
 from mcp import Client, StdioServerParameters, types
 
 from flowforge.core.directory import UserId
@@ -119,7 +120,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             for role in ROLES:
                 client = Client(parameters(role, database), elicitation_callback=demo.elicit)
                 demo.clients[role] = await stack.enter_async_context(client)
-                assert len((await client.list_tools()).tools) == 19
+                assert len((await client.list_tools()).tools) == 20
 
             # 1. An employee cannot build a process
             definition = load_example(key)
@@ -361,6 +362,20 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             assert [(row["tool"], row["error_code"]) for row in hidden["rows"]] == [
                 ("approve_request", "NOT_FOUND")
             ]
+
+            # 22. Try a change on past requests before publishing it
+            await demo.ok("admin", "create_draft_from_published", process_key=key)
+            stricter = purchase(3000)
+            await demo.ok("admin", "update_process_draft", process_key=key, definition=stricter)
+            report = await demo.ok("admin", "backtest_draft", process_key=key)
+            assert (report["published_version"], report["draft_version"]) == (2, 3)
+            counts = report["requests"]
+            assert (counts["tried"], counts["same_path"], counts["other_path"]) == (7, 3, 4)
+            [added] = report["added_steps"]
+            assert (added["node_id"], added["requests"]) == ("finance_review", 4)
+            [example] = report["examples"]
+            assert example["instance_id"] == "REQ-0006"
+            assert example["condition_values"] == {"amount": 4000}
 
 
 @pytest.mark.skipif(not shutil.which("sqlite3"), reason="needs the sqlite3 command")
