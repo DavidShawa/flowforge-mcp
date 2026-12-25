@@ -128,6 +128,37 @@ async def test_following_does_not_tell_what_is_hidden_from_what_does_not_exist(
                     assert one.honored == two.honored == types.SubscriptionFilter()
 
 
+@TRANSPORTS
+async def test_a_uri_that_is_sent_many_times_is_followed_once(
+    filled: Office, transport: str
+) -> None:
+    async with clients(filled.store, transport, "auto", (APPROVER,)) as one:
+        repeated = [REQUEST, INBOX, REQUEST] * subscriptions.MOST_URIS
+        async with following(one[APPROVER], *repeated, PROCESSES) as subscription:
+            assert subscription.honored.resource_subscriptions == [REQUEST, INBOX, PROCESSES]
+            await act(filled.ok, "dana", "remind_approvers", instance_id="REQ-0001")
+            assert {await next_uri(subscription) for _ in range(2)} == {REQUEST, INBOX}
+            assert await told(filled, subscription) == set()
+
+
+@TRANSPORTS
+async def test_a_stream_follows_only_so_many_uris(filled: Office, transport: str) -> None:
+    """Those that the user may not read count too, so the refusal tells nothing about them."""
+    most = subscriptions.MOST_URIS
+    missing = [f"flowforge://requests/REQ-{number}" for number in range(5000, 5000 + most)]
+    async with clients(filled.store, transport, "auto", (APPROVER,)) as one:
+        async with following(one[APPROVER], REQUEST, *missing[1:]) as subscription:
+            assert subscription.honored.resource_subscriptions == [REQUEST]
+        with pytest.raises(MCPError) as caught:
+            async with following(one[APPROVER], REQUEST, *missing):
+                pass
+        assert caught.value.error.code == types.INVALID_PARAMS
+        assert f"at most {most} URIs" in caught.value.error.message
+        assert f"has {most + 1}" in caught.value.error.message
+        async with following(one[APPROVER], REQUEST) as subscription:  # nothing else is lost
+            assert subscription.honored.resource_subscriptions == [REQUEST]
+
+
 # --- What a change tells ---
 
 

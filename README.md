@@ -321,6 +321,7 @@ A client that speaks protocol 2026-07-28 can follow these URIs with `subscriptio
 - A change to a request is told for the request and its timeline, and for the inbox of everyone who gets a task, loses one or is reminded of one.
 - A change to a version of a process is told for that version. Publishing one is also told for `flowforge://processes`. A new draft is not told there.
 - The acknowledgement lists the URIs that the client now follows. One that the user may not read is missing from it, in the same way as one that does not exist.
+- One subscription follows at most 200 different URIs. With more, it is refused with the error "Invalid params" (-32602), and nothing is followed. A URI that is sent twice counts once. A client can open another subscription for the rest.
 - The right to read is checked again before each notice. Whoever has lost it hears nothing. Over HTTP, the subscription of someone who still has it ends with an error at the next notice when its token has expired or its sign-in has ended. The client then subscribes again with a new token.
 - After `flowforge reset`, everything that a client follows and can still read is told once as changed.
 - Notices are not kept. After a break, a client reads what it follows again.

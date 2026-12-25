@@ -23,6 +23,7 @@ from mcp.server import (
 from mcp.server.context import ServerMiddleware
 from mcp.server.subscriptions import InMemorySubscriptionBus, ResourceUpdated
 from mcp.types import (
+    INVALID_PARAMS,
     INVALID_REQUEST,
     SubscriptionsListenRequestParams,
     SubscriptionsListenResult,
@@ -51,6 +52,9 @@ from flowforge.usecases.guards import (
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 0.25  # as the live page
+# For one stream: two full pages of a list, with 50 requests on each and two URIs for each request.
+# A URI costs a look at the database when the stream opens, and a notice after a reset.
+MOST_URIS = 200
 
 
 def _for_everyone(_tx: Tx, _principal: Principal) -> None:
@@ -111,10 +115,18 @@ class Subscriptions(MethodMiddleware):
         call_next: MethodHandler[SubscriptionsListenRequestParams, SubscriptionsListenResult],
     ) -> SubscriptionsListenResult:
         """Leaves out what the caller may not read. The acknowledgement lists what is left, and
-        there a hidden URI is missing in the same way as one that does not exist."""
-        uris = params.notifications.resource_subscriptions
+        there a hidden URI is missing in the same way as one that does not exist. The limit counts
+        those too, so that it does not tell them apart either."""
+        uris = list(dict.fromkeys(params.notifications.resource_subscriptions or ()))
         if not uris:
             return await call_next(ctx, params)
+        if len(uris) > MOST_URIS:
+            raise MCPError(
+                INVALID_PARAMS,
+                f"One subscription can follow at most {MOST_URIS} URIs, and this one has "
+                f"{len(uris)}. Nothing is followed now. Subscribe to fewer, and open another "
+                "subscription for the rest.",
+            )
         readable = await to_thread.run_sync(self._readable, uris)
         params.notifications.resource_subscriptions = readable
         if not readable:
