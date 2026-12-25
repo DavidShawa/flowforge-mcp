@@ -790,7 +790,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - 申请人不能审批自己的单。候选人集合排除申请人，为空时返回 `NO_ASSIGNEE`，所以部门经理自己提单会失败。
 - 第一阶段只做 stdio。Streamable HTTP 和 Docker 放在第二阶段，现在都写好了。
 - 流程图必须无环。退回修改由引擎处理，不靠连线回指。
-- 用 `mcp>=2.4,<3` 的 `MCPServer`。1.x 的 FastMCP 写法在当前 SDK 里已不存在。
+- 用 `mcp>=2.4,<2.5` 的 `MCPServer`。1.x 的 FastMCP 写法在当前 SDK 里已不存在。
 - 并行配对用穷举检查。它复用引擎，不写第二套图算法，保守之处见 5.2 节。
 
 ## 11. 仍未证明的事
