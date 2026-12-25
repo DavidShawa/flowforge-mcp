@@ -36,6 +36,7 @@ from flowforge.store.history import (
     Verdict,
     frames,
     load_histories,
+    verify_instance,
     verify_instances,
 )
 from flowforge.store.instances import (
@@ -202,6 +203,7 @@ __all__ = [
     "successes_after",
     "successes_on_instances",
     "tasks_awaiting",
+    "verify_instance",
     "verify_instances",
     "version_numbers",
     "versions_of",

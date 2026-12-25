@@ -41,6 +41,7 @@ from flowforge.store import (
 )
 
 FIRST = InstanceId("REQ-0001")
+OF_FIRST = "WHERE instance_id = 'REQ-0001'"
 AT = "WHERE target_id = 'REQ-0001' AND tool ="
 
 
@@ -214,6 +215,58 @@ def test_one_change_to_one_request_is_one_mismatch(three: Office, change: str, n
         "REQ-0001": "mismatched", "REQ-0002": "matched", "REQ-0003": "matched",
     }  # fmt: skip
     assert any(named in reason for reason in found["REQ-0001"].reasons)
+
+
+@pytest.fixture
+def told_twice(empty_office: Office) -> Office:
+    """REQ-0001 started again, so its first step has notified dana twice."""
+    definition = purchase() | {"resubmission": "reroute"}
+    first = {"type": "sendTask", "id": "receipt", "name": "Receipt"}
+    definition["nodes"].append(first | {"recipients": {"kind": "applicant"}})
+    [begin] = [flow for flow in definition["flows"] if flow["id"] == "to_manager"]
+    definition["flows"].append({"id": "told", "source": "receipt", "target": begin["target"]})
+    begin["target"] = "receipt"
+    office = empty_office
+    office.publish(definition)
+    office.buy()
+    office.approve("maya")
+    office.reject("frank", "Too much")
+    office.resubmit(3000)
+    office.approve("maya")
+    office.buy()
+    assert results(office) == {"REQ-0001": "matched", "REQ-0002": "matched"}
+    return office
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (
+            f"DELETE FROM notifications {OF_FIRST}",
+            "notified by receipt is [], and the replay gives ['dana', 'dana']",
+        ),
+        (
+            f"UPDATE notifications SET recipient_id = 'evan' {OF_FIRST} AND node_id = 'receipt'",
+            "notified by receipt is ['evan', 'evan'], and the replay gives",
+        ),
+        (
+            "DELETE FROM notifications WHERE id = (SELECT min(id) FROM notifications)",
+            "notified by receipt is ['dana'], and the replay gives ['dana', 'dana']",
+        ),
+        (
+            "INSERT INTO notifications (instance_id, node_id, recipient_id) "
+            "VALUES ('REQ-0001', 'finance_review', 'frank')",
+            "notified by finance_review is ['frank'], and the replay gives []",
+        ),
+    ],
+)
+def test_a_changed_notification_is_a_mismatch_that_says_who_was_notified(
+    told_twice: Office, change: str, named: str
+) -> None:
+    execute(told_twice.path, change)
+    found = verdicts(told_twice)
+    assert results(told_twice) == {"REQ-0001": "mismatched", "REQ-0002": "matched"}
+    assert named in "; ".join(found["REQ-0001"].reasons)
 
 
 def test_true_and_1_are_different_values_of_a_form(empty_office: Office) -> None:

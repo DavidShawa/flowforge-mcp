@@ -1,5 +1,6 @@
 """Run a request again from its first form and its commands, one frame at a time."""
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, fields
 
@@ -56,6 +57,20 @@ def differences(stored: InstanceState, replayed: InstanceState) -> list[str]:
     if forms[0] != forms[1]:
         found.append(_differs("form", *forms))
     return found + _task_differences(stored.tasks, replayed.tasks)
+
+
+def notification_differences(
+    stored: Mapping[str, Counter[UserId]], replayed: Mapping[str, Counter[UserId]]
+) -> list[str]:
+    """Where two records of who was notified differ, in words. Each has, by node, how many times
+    each person was. A name is there as often as that."""
+    lists = (
+        (node_id, *(sorted(sent.get(node_id, Counter()).elements()) for sent in (stored, replayed)))
+        for node_id in dict.fromkeys([*stored, *replayed])
+    )
+    return [
+        _differs(f"notified by {node}", one, other) for node, one, other in lists if one != other
+    ]
 
 
 def _task_differences(stored: tuple[Task, ...], replayed: tuple[Task, ...]) -> list[str]:

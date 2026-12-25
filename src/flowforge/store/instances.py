@@ -280,6 +280,7 @@ def _as_one_text(query: Select[Any]) -> Select[str]:
 # Built once, because building one takes longer than running them for one request.
 _tokens = _as_one_text(select(tokens).where(tokens.c.instance_id.in_(_given)))
 _tasks = _as_one_text(select(tasks).where(tasks.c.instance_id.in_(_given)))
+_notifications = _as_one_text(select(notifications).where(notifications.c.instance_id.in_(_given)))
 _candidates, _handovers = (
     _as_one_text(select(table).join(tasks).where(tasks.c.instance_id.in_(_given)))
     for table in (task_candidates, task_handovers)
@@ -372,22 +373,29 @@ def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notif
             )
 
 
+def count_notifications(
+    tx: Tx, ids: Sequence[InstanceId]
+) -> Mapping[InstanceId, Mapping[str, Counter[UserId]]]:
+    """Of each request, by node, how many times each person was notified. The nodes are in the order
+    in which they first notified someone."""
+    recipients: dict[InstanceId, defaultdict[str, Counter[UserId]]] = {
+        id_: defaultdict(Counter) for id_ in ids
+    }
+    for row in sorted(_rows(tx, _notifications, ids), key=itemgetter("id")):
+        recipients[row["instance_id"]][row["node_id"]][row["recipient_id"]] += 1
+    return recipients
+
+
 def load_notifications(
     tx: Tx, ids: Sequence[InstanceId]
 ) -> Mapping[InstanceId, Sequence[NotifiedSoFar]]:
     """Of each request, in the order in which its steps first notified someone."""
-    recipients: dict[InstanceId, defaultdict[str, Counter[UserId]]] = {
-        id_: defaultdict(Counter) for id_ in ids
-    }
-    sent = select(notifications).where(notifications.c.instance_id.in_(_given))
-    for row in tx.execute(sent.order_by(notifications.c.id), _ids(ids)):
-        recipients[row.instance_id][row.node_id][UserId(row.recipient_id)] += 1
     return {
         id_: [
             NotifiedSoFar(node_id, frozenset(people), max(people.values()))
             for node_id, people in by_node.items()
         ]
-        for id_, by_node in recipients.items()
+        for id_, by_node in count_notifications(tx, ids).items()
     }
 
 
