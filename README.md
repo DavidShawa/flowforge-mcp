@@ -407,7 +407,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
 - **A request cannot be withdrawn.** It ends only when it is completed.
-- **The validator is strict about parallel branches.** When two gateways test the same field, it can refuse a process whose bad path no real form would take.
+- **The validator expects another form after every approval.** A rejected request can come back with other values. So two gateways that test the same field have to agree only when no approval lies between them. With an approval between them, forks and joins have to pair up for every combination of their branches. In rare cases the validator still refuses a process for a path that no request takes, for example when only a date between two neighbouring days would lead there.
 
 ## License
 
