@@ -74,6 +74,7 @@ from flowforge.store import (
     save_instance,
     search_audit,
     tasks_awaiting,
+    texts,
 )
 from flowforge.store.texts import SEPARATOR
 
@@ -955,6 +956,19 @@ def test_a_search_finds_any_part_of_an_id_or_of_one_value_in_any_case(
         if any(text.casefold() in str(v).casefold() for v in (f"REQ-000{number}", *form.values()))
     ]
     assert find(store, text) == expected
+
+
+def test_every_text_that_is_missing_is_added_however_many_there_are(
+    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        for number in range(1, 8):
+            insert_instance(tx, version_id, running(f"REQ-{number:04d}", form={"item": "Desk"}))
+    execute(path, "DELETE FROM instance_texts WHERE instance_id <> 'REQ-0004'")
+    monkeypatch.setattr(texts, "ADDED_AT_ONCE", 2)
+    store.initialize()
+    assert len(find(store, "desk")) == 7
 
 
 def test_no_folded_text_has_the_separator() -> None:
