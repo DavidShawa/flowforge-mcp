@@ -22,7 +22,7 @@ from flowforge.store.audit import (
     successes_after,
     successes_on_instances,
 )
-from flowforge.store.backends import StoreBusy, lock_sign_ins
+from flowforge.store.backends import POSTGRES_DRIVER, StoreBusy, lock_sign_ins
 from flowforge.store.confirmations import (
     ConfirmationToken,
     find_confirmation,
@@ -125,6 +125,7 @@ __all__ = [
     "Involvement",
     "LogPlace",
     "Outcome",
+    "POSTGRES_DRIVER",
     "ProcessRecord",
     "Reminder",
     "SignInEvent",
