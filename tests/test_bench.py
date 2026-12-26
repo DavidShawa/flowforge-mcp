@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from databases import dump
 
-from bench import crowd, dataset, load, race, seed
+from bench import crowd, dataset, load, race, seed, stats
 from bench.callers import answer
 from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
@@ -176,6 +176,19 @@ def test_one_contender_wins_each_race(tmp_path: Path, mode: Any) -> None:
         assert outcome["winners_in_database_of_each_run"] == [1], name
     codes = [outcome["by_code"] for outcome in report.values()]
     assert codes == [{"INVALID_STATE": 99, "ok": 1}, {"ok": 50}, {"INVALID_STATE": 15, "ok": 1}]
+
+
+def test_callers_of_several_servers_race_for_one_database(tmp_path: Path) -> None:
+    made = seed.make(tmp_path / "data", seed=7, scale=0.001, cap=GIGABYTE)
+    report = race.race_report(made, "http", runs=1, approvals=30, starts=20, servers=2)["races"]
+    assert [outcome["misses_of_each_run"] for outcome in report.values()] == [[[]]] * 3
+    codes = [outcome["by_code"] for outcome in report.values()]
+    assert codes == [{"INVALID_STATE": 29, "ok": 1}, {"ok": 20}, {"INVALID_STATE": 15, "ok": 1}]
+
+
+def test_a_report_does_not_have_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["race", "--url", "postgresql+psycopg://me:secret@host/data"])
+    assert stats.arguments_without_password() == "--url postgresql+psycopg://me:PASSWORD@host/data"
 
 
 @pytest.mark.parametrize("mode", ["direct", "http"])

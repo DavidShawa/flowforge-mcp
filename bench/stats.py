@@ -3,14 +3,24 @@
 import math
 import os
 import platform
+import re
+import shlex
 import sqlite3
 import statistics
 import subprocess
+import sys
+import time
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any
+
+from sqlalchemy import text
+
+from bench.dataset import Dataset
+from flowforge.store import database_name
 
 
 @dataclass(frozen=True)
@@ -90,6 +100,15 @@ def by_operation(runs: Sequence[Run]) -> dict[str, Any]:
     return result
 
 
+def now() -> str:
+    return f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
+
+
+def arguments_without_password() -> str:
+    """How this command was called, for a report that others read."""
+    return re.sub(r"(://[^:@/ ]*):[^@/ ]*@", r"\1:PASSWORD@", shlex.join(sys.argv[1:]))
+
+
 def machine() -> dict[str, Any]:
     def shown(*command: str) -> str | None:
         try:
@@ -113,4 +132,45 @@ def machine() -> dict[str, Any]:
         "commit": shown("git", "rev-parse", "HEAD"),
         "last_commit_that_changed_the_product": shown("git", "log", "-1", "--format=%H", "src"),
         "product_has_uncommitted_changes": bool(shown("git", "status", "--porcelain", "src")),
+    }
+
+
+SETTINGS = ("max_connections", "shared_buffers", "synchronous_commit", "fsync")
+CAVEAT = (
+    "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with "
+    "all cores of the machine. PostgreSQL is another process that is reached over a socket{where}. "
+    "So a difference belongs to this setup and does not say which database is faster."
+)
+
+
+def database(dataset: Dataset) -> dict[str, Any]:
+    """What answers the statements, where it runs, and how far away it is."""
+    with dataset.store().read() as tx:
+        product = database_name(tx)
+        if dataset.url is None:
+            return {"product": product, "runs_in": "the server process", "virtual_machine": None}
+        settings = {name: tx.scalar(text(f"SHOW {name}")) for name in SETTINGS}
+        trips = []
+        for _ in range(1000):
+            began = time.perf_counter()
+            tx.execute(text("SELECT 1")).all()
+            trips.append(time.perf_counter() - began)
+    machine = dataset.virtual_machine
+    where = (
+        f". Here it runs in a Linux virtual machine with {machine.cores} cores and "
+        f"{machine.memory_gb} GB, behind a forwarded port"
+        if machine
+        else ""
+    )
+    return {
+        "product": product,
+        "runs_in": "a virtual machine" if machine else "a process of its own",
+        "virtual_machine": asdict(machine) if machine else None,
+        "settings": settings,
+        "driver": f"psycopg {version('psycopg')}",
+        "round_trip_ms": {
+            "median": milliseconds(statistics.median(trips)),
+            "p99": milliseconds(percentile(trips, 0.99)),
+        },
+        "caveat": CAVEAT.format(where=where),
     }

@@ -1,5 +1,6 @@
 """Where a dataset lives, how big it may get, and that nothing else is ever written or deleted."""
 
+import argparse
 import json
 import shutil
 import signal
@@ -9,10 +10,12 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from flowforge.store import Store
+from sqlalchemy import URL, make_url
+
+from flowforge.store import Store, newest_instances
 
 ROOT = Path(__file__).resolve().parent.parent
 DATABASE = "flowforge.db"
@@ -42,8 +45,18 @@ class Manifest:
 
 
 @dataclass(frozen=True)
+class VirtualMachine:
+    """Of a database that does not run on the machine of the server itself."""
+
+    cores: int
+    memory_gb: int
+
+
+@dataclass(frozen=True)
 class Dataset:
     directory: Path
+    url: URL | None = None  # of its copy in PostgreSQL, which is then used instead of the file
+    virtual_machine: VirtualMachine | None = None  # in which PostgreSQL runs
 
     @property
     def database(self) -> Path:
@@ -58,7 +71,12 @@ class Dataset:
         (self.directory / MANIFEST).write_text(text, "utf-8")
 
     def store(self) -> Store:
-        return Store(self.database)
+        return Store(self.url or self.database)
+
+    def environment(self) -> dict[str, str]:
+        """What makes a server use this database, whatever the shell names."""
+        url = self.url.render_as_string(hide_password=False) if self.url else ""
+        return {"FLOWFORGE_DB": str(self.database), "FLOWFORGE_DATABASE_URL": url}
 
 
 def _main_checkout() -> Path | None:
@@ -117,6 +135,38 @@ def existing_dataset(directory: Path) -> Dataset:
             "write to a dataset and delete it, so they take no other database."
         )
     return dataset
+
+
+def add_postgres_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--url",
+        type=make_url,
+        help="use the copy of --dataset that flowforge copy-to-postgres made in this database. The "
+        "load tests write to it",
+    )
+    parser.add_argument("--vm-cores", type=int, help="of the virtual machine of PostgreSQL")
+    parser.add_argument("--vm-memory-gb", type=int, help="of the virtual machine of PostgreSQL")
+
+
+def in_postgres(dataset: Dataset, options: argparse.Namespace) -> Dataset:
+    """The dataset itself, or with --url its copy there."""
+    if options.url is None:
+        return dataset
+    if options.dataset is None:
+        raise Refused("--url needs --dataset, the directory from which that database was copied.")
+    if (options.vm_cores is None) != (options.vm_memory_gb is None):
+        raise Refused("--vm-cores and --vm-memory-gb belong together.")
+    machine = VirtualMachine(options.vm_cores, options.vm_memory_gb) if options.vm_cores else None
+    copy = replace(dataset, url=options.url, virtual_machine=machine)
+    with copy.store().read() as tx:
+        _, stored = newest_instances(tx, 1)
+    if stored < dataset.manifest.requests:
+        raise Refused(
+            f"{options.url.render_as_string()} has {stored} requests, and the dataset has "
+            f"{dataset.manifest.requests}. Copy it there first: flowforge copy-to-postgres "
+            f"--from {dataset.database} --to URL"
+        )
+    return copy
 
 
 def delete(dataset: Dataset) -> None:

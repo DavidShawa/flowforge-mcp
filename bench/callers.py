@@ -7,12 +7,13 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from inspect import signature
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol, cast
 
@@ -31,6 +32,7 @@ from flowforge.core.directory import Principal, UserId
 from flowforge.store import Store, load_directory
 
 LOG = "server.log"
+OTHER_LOG = "server-{number}.log"  # of the second server and those after it
 
 # What the tools run before they ask, with the arguments that each takes.
 CHECKS: Mapping[str, Callable[..., calls.Checked]] = {
@@ -145,10 +147,16 @@ class Http:
 
 
 @dataclass(frozen=True)
-class Server:
+class Address:
+    """What a client needs to know of a server."""
+
     url: str
-    process: subprocess.Popen[str]
     tokens: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class Server(Address):
+    process: subprocess.Popen[str]
 
     def cpu_seconds(self) -> float:
         shown = subprocess.run(
@@ -165,22 +173,21 @@ class Server:
 
 
 @contextmanager
-def serving(dataset: Dataset, users: Iterable[str], **settings: str) -> Iterator[Server]:
+def serving(
+    dataset: Dataset, users: Iterable[str], *, log: str = LOG, **settings: str
+) -> Iterator[Server]:
     """`flowforge serve-http` on a free port, with a fixed token for each of these people.
 
     `settings` are more environment variables for it.
     """
     tokens = {user: secrets.token_urlsafe(16) for user in sorted(set(users))}
-    log = dataset.directory / LOG
-    with log.open("w") as errors:
+    log_file = dataset.directory / log
+    with log_file.open("w") as errors:
         process = subprocess.Popen(
             [sys.executable, "-m", "flowforge", "serve-http", "--port", "0"],
             env=os.environ
-            | {
-                "FLOWFORGE_DB": str(dataset.database),
-                "FLOWFORGE_DATABASE_URL": "",  # or a server would write to the one of the shell
-                "FLOWFORGE_TOKENS": ",".join(f"{user}={token}" for user, token in tokens.items()),
-            }
+            | dataset.environment()
+            | {"FLOWFORGE_TOKENS": ",".join(f"{user}={token}" for user, token in tokens.items())}
             | settings,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -192,8 +199,8 @@ def serving(dataset: Dataset, users: Iterable[str], **settings: str) -> Iterator
                 if line.startswith("MCP: "):
                     break
             else:
-                raise RuntimeError(f"serve-http did not start: {log.read_text()}")
-            yield Server(line.split()[1], process, tokens)
+                raise RuntimeError(f"serve-http did not start: {log_file.read_text()}")
+            yield Server(line.split()[1], tokens, process)
         finally:
             process.terminate()
             try:
@@ -204,8 +211,28 @@ def serving(dataset: Dataset, users: Iterable[str], **settings: str) -> Iterator
 
 
 @contextmanager
+def serving_with(count: int, dataset: Dataset, users: Iterable[str]) -> Iterator[list[Server]]:
+    """That many servers on one database."""
+    everyone = list(users)
+    _forget_logs(dataset)
+    logs = [LOG, *(OTHER_LOG.format(number=number) for number in range(2, count + 1))]
+    with ExitStack() as running:
+        yield [running.enter_context(serving(dataset, everyone, log=log)) for log in logs]
+
+
+def _logs(dataset: Dataset) -> list[Path]:
+    return sorted(dataset.directory.glob("server*.log"))
+
+
+def _forget_logs(dataset: Dataset) -> None:
+    for log in _logs(dataset):
+        log.unlink()
+
+
+@contextmanager
 def logging_here(dataset: Dataset) -> Iterator[None]:
     """For direct calls: what the server would log goes into the same file."""
+    _forget_logs(dataset)
     handler = logging.FileHandler(dataset.directory / LOG, mode="w")
     logger = logging.getLogger("flowforge")
     logger.addHandler(handler)
@@ -220,7 +247,7 @@ def logging_here(dataset: Dataset) -> Iterator[None]:
 
 def logged(dataset: Dataset) -> dict[str, Any]:
     """Since the last start: calls that left no audit row, and what was behind INTERNAL_ERROR."""
-    lines = (dataset.directory / LOG).read_text("utf-8").splitlines()
+    lines = [line for log in _logs(dataset) for line in log.read_text("utf-8").splitlines()]
     failures = Counter(
         line.split(":")[0]
         for before, line in zip(lines, lines[1:], strict=False)
@@ -231,7 +258,7 @@ def logged(dataset: Dataset) -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def connected(server: Server, user: str, agrees: bool) -> AsyncIterator[Http]:
+async def connected(server: Address, user: str, agrees: bool) -> AsyncIterator[Http]:
     headers = {"Authorization": f"Bearer {server.tokens[user]}"}
     async with create_mcp_http_client(headers=headers) as http:
         transport = streamable_http_client(server.url, http_client=http)
@@ -245,7 +272,7 @@ async def connected(server: Server, user: str, agrees: bool) -> AsyncIterator[Ht
 
 @asynccontextmanager
 async def callers(
-    dataset: Dataset, server: Server | None, users: list[UserId], *, agrees: bool = True
+    dataset: Dataset, server: Address | None, users: list[UserId], *, agrees: bool = True
 ) -> AsyncIterator[list[Caller]]:
     """One caller per entry, over HTTP when there is a server. A user can have several."""
     if server is None:
@@ -258,7 +285,7 @@ async def callers(
 
 @asynccontextmanager
 async def _all_connected(
-    server: Server, users: list[UserId], agrees: bool
+    server: Address, users: list[UserId], agrees: bool
 ) -> AsyncIterator[list[Caller]]:
     # Each connection lives in a task of its own, because its cancel scopes have to nest.
     clients: dict[int, Caller] = {}

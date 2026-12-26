@@ -9,8 +9,8 @@ import json
 import os
 import time
 from collections import deque
-from collections.abc import Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from random import Random
@@ -19,9 +19,16 @@ from typing import Any, Literal
 import anyio
 from sqlalchemy import func, select
 
-from bench.callers import Caller, Server, callers, logged, logging_here, serving
+from bench.callers import Caller, Server, callers, logged, logging_here, serving_with
 from bench.company import ITEMS, purchase_form
-from bench.dataset import Dataset, deleted_afterwards, existing_dataset, refusals_as_exit
+from bench.dataset import (
+    Dataset,
+    add_postgres_options,
+    deleted_afterwards,
+    existing_dataset,
+    in_postgres,
+    refusals_as_exit,
+)
 from bench.seed import add_seed_options, make_from
 from bench.stats import Run, Sample, by_operation, summary, throughput
 from flowforge.core.directory import Role, UserId
@@ -279,10 +286,14 @@ async def mixed(
 # --- Reports ---
 
 
-def serving_for(
-    dataset: Dataset, mode: Mode, users: Sequence[UserId]
-) -> AbstractContextManager[Server | None]:
-    return serving(dataset, users) if mode == "http" else logging_here(dataset)
+@contextmanager
+def serving_for(dataset: Dataset, mode: Mode, users: Sequence[UserId]) -> Iterator[Server | None]:
+    if mode == "http":
+        with serving_with(1, dataset, users) as [server]:
+            yield server
+    else:
+        with logging_here(dataset):
+            yield None
 
 
 def single_report(dataset: Dataset, mode: Mode, seed: int, runs: int, rounds: int) -> Any:
@@ -337,11 +348,13 @@ def main() -> None:
     parser.add_argument(
         "--dataset", type=Path, help="a directory that bench.seed kept. By default a new one"
     )
+    add_postgres_options(parser)
     add_seed_options(parser)
     options = parser.parse_args()
     with refusals_as_exit():
         dataset = existing_dataset(options.dataset) if options.dataset else make_from(options, None)
         with deleted_afterwards(dataset, options.keep):
+            dataset = in_postgres(dataset, options)
             report = (
                 single_report(dataset, options.mode, options.seed, options.runs, options.rounds)
                 if options.workload == "single"
