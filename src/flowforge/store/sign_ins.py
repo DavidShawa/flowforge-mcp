@@ -82,7 +82,6 @@ def insert_client(tx: Tx, client: ClientRecord) -> None:
         select(oauth_clients.c.id)
         .where(oauth_clients.c.id.not_in(select(sign_ins.c.client_id)))
         .order_by(oauth_clients.c.registered_at.desc(), oauth_clients.c.id)
-        .limit(-1)
         .offset(MAX_UNUSED_CLIENTS)
     )
     tx.execute(delete(oauth_clients).where(oauth_clients.c.id.in_(unused)))
@@ -153,10 +152,16 @@ def find_token(tx: Tx, token_hash: str, kind: TokenKind) -> tuple[SignInToken, S
     return SignInToken(**token._asdict()), SignInRecord(**sign_in._asdict())
 
 
-def mark_token_used(tx: Tx, token_hash: str, at: datetime) -> None:
-    tx.execute(
-        update(sign_in_tokens).where(sign_in_tokens.c.token_hash == token_hash).values(used_at=at)
+def mark_token_used(tx: Tx, token_hash: str, at: datetime) -> bool:
+    """Whether this is its first use. One statement looks and marks, so of two uses at once only one
+    is the first."""
+    marked = tx.scalar(
+        update(sign_in_tokens)
+        .where(sign_in_tokens.c.token_hash == token_hash, sign_in_tokens.c.used_at.is_(None))
+        .values(used_at=at)
+        .returning(sign_in_tokens.c.token_hash)
     )
+    return marked is not None
 
 
 # --- The record of what happened ---
@@ -171,7 +176,7 @@ def insert_sign_in_event(tx: Tx, event: SignInEvent) -> None:
         alike = user_id.is_(None) if event.user_id is None else user_id.is_not(None)
         failed = and_(sign_in_events.c.event == "failed", alike)
         newest = select(sign_in_events.c.id).where(failed).order_by(sign_in_events.c.id.desc())
-        older = newest.limit(-1).offset(MAX_FAILED_EVENTS)
+        older = newest.offset(MAX_FAILED_EVENTS)
         tx.execute(delete(sign_in_events).where(sign_in_events.c.id.in_(older)))
 
 

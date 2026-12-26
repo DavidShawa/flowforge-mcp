@@ -16,12 +16,12 @@ from flowforge.store import (
     InstanceRecord,
     Tx,
     UsedKey,
-    find_key,
     insert_instance,
     insert_key,
     insert_notifications,
     load_directory,
     load_instance,
+    lock_and_find_key,
     next_instance_id,
     published_definition,
 )
@@ -84,7 +84,7 @@ def _replay(
             f"An idempotency_key needs 1 to {MAX_KEY_LENGTH} characters that are not all blank. "
             "Nothing was changed. Use a new unique text, or leave idempotency_key out.",
         )
-    used = find_key(tx, principal.user_id, key)
+    used = lock_and_find_key(tx, principal.user_id, key)
     if used is None:
         return None
     if used.process_key != process_key or not _same_form(used.form, form):

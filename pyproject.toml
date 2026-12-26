@@ -13,11 +13,14 @@ dependencies = [
     "uvicorn>=0.35",
 ]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2"]  # for FLOWFORGE_DATABASE_URL. SQLite needs nothing
+
 [project.scripts]
 flowforge = "flowforge.__main__:main"
 
 [dependency-groups]
-dev = ["mypy>=1.15", "pytest>=8", "ruff>=0.11"]
+dev = ["mypy>=1.15", "psycopg[binary]>=3.2", "pytest>=8", "ruff>=0.11"]
 evals = ["anthropic>=2.25,<3"]  # only to run evals/ with a real model
 
 [build-system]

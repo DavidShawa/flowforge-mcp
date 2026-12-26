@@ -7,7 +7,7 @@ from datetime import datetime
 
 from flowforge.core.directory import UserId
 from flowforge.seed import DEMO_PASSWORD
-from flowforge.store import Store, end_sign_ins, replace_password
+from flowforge.store import Store, end_sign_ins, lock_sign_ins, replace_password
 
 MIN_LENGTH = 8
 COST, BLOCK, PARALLEL = 2**14, 8, 5  # 16 MB and roughly a tenth of a second
@@ -51,5 +51,6 @@ def set_password(store: Store, user_id: UserId, password: str, at: datetime) -> 
     salt = secrets.token_bytes(16)
     scrypt = _write(salt, _scrypt(password, salt, COST, BLOCK, PARALLEL))
     with store.write() as tx:
+        lock_sign_ins(tx)
         replace_password(tx, user_id, scrypt, at)
         end_sign_ins(tx, "password_changed", at, user_id=user_id)

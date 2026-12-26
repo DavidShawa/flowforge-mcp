@@ -11,6 +11,7 @@ from sqlalchemy import CTE, ColumnElement, Select, Subquery, exists, func, or_, 
 from flowforge.audit_detail import read_detail
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId, TaskApproved, TaskId, TaskRejected
+from flowforge.store.backends import unindexed
 from flowforge.store.database import Tx
 from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
@@ -25,7 +26,6 @@ from flowforge.store.schema import (
     task_candidates,
     task_handovers,
     tasks,
-    unindexed,
 )
 from flowforge.store.texts import has_text
 
@@ -266,6 +266,7 @@ def recent_decisions(
             _visible_to(viewer),
         )
         .order_by(audit_log.c.id.desc())
+        .execution_options(yield_per=FEW)  # or PostgreSQL would send all of them at once
     )
     decisions = (
         Decision(
@@ -280,4 +281,6 @@ def recent_decisions(
         for event in detail.events
         if isinstance(event, TaskApproved | TaskRejected) and event.node_id == node_id
     )
-    return list(islice(decisions, limit))
+    newest = list(islice(decisions, limit))
+    rows.close()
+    return newest

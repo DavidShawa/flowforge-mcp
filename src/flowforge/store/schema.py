@@ -1,9 +1,11 @@
 """The tables. Every datetime goes in and comes out as timezone-aware UTC."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Column,
     ColumnElement,
     DateTime,
@@ -12,13 +14,15 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
-    String,
+    Sequence,
     Table,
     TypeDecorator,
     UniqueConstraint,
     func,
     literal_column,
 )
+
+from flowforge.store.backends import REQUEST_NUMBERS, RowNumber, Text, any_case
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -45,21 +49,27 @@ def _deferred_fk(target: str, name: str) -> ForeignKey:
     return ForeignKey(target, name=name, use_alter=True, deferrable=True, initially="DEFERRED")
 
 
+def only_where(condition: ColumnElement[bool]) -> dict[str, Any]:
+    """For an index of only these rows."""
+    return {"sqlite_where": condition, "postgresql_where": condition}
+
+
 metadata = MetaData()
+Sequence(REQUEST_NUMBERS, data_type=BigInteger, metadata=metadata)  # SQLite makes none
 
 departments = Table(
     "departments",
     metadata,
-    Column("id", String, primary_key=True),
-    Column("name", String, nullable=False),
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
     Column("manager_id", _deferred_fk("users.id", "fk_department_manager"), nullable=False),
 )
 
 users = Table(
     "users",
     metadata,
-    Column("id", String, primary_key=True),
-    Column("name", String, nullable=False),
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
     Column("department_id", ForeignKey("departments.id"), nullable=False),
     Column("roles", JSON, nullable=False),
 )
@@ -67,18 +77,18 @@ users = Table(
 processes = Table(
     "processes",
     metadata,
-    Column("key", String, primary_key=True),
-    Column("name", String, nullable=False),
+    Column("key", Text, primary_key=True),
+    Column("name", Text, nullable=False),
     Column("current_version_id", _deferred_fk("process_versions.id", "fk_process_current_version")),
 )
 
 process_versions = Table(
     "process_versions",
     metadata,
-    Column("id", Integer, primary_key=True),
+    Column("id", RowNumber, primary_key=True),
     Column("process_key", ForeignKey("processes.key"), nullable=False),
     Column("version_no", Integer, nullable=False),
-    Column("status", String, nullable=False),
+    Column("status", Text, nullable=False),
     Column("definition", JSON, nullable=False),
     UniqueConstraint("process_key", "version_no"),
 )
@@ -89,17 +99,16 @@ Index(
     "one_draft_per_process",
     process_versions.c.process_key,
     unique=True,
-    sqlite_where=is_draft,
-    postgresql_where=is_draft,
+    **only_where(is_draft),
 )
 
 instances = Table(
     "instances",
     metadata,
-    Column("id", String, primary_key=True),
+    Column("id", Text, primary_key=True),
     Column("version_id", ForeignKey("process_versions.id"), nullable=False),
     Column("applicant_id", ForeignKey("users.id"), nullable=False),
-    Column("status", String, nullable=False),
+    Column("status", Text, nullable=False),
     Column("form", JSON, nullable=False),
     Column("round", Integer, nullable=False),
     Column("next_seq", Integer, nullable=False),
@@ -110,7 +119,7 @@ instance_texts = Table(
     "instance_texts",
     metadata,
     Column("instance_id", ForeignKey("instances.id"), primary_key=True),
-    Column("folded", String, nullable=False),
+    Column("folded", Text, nullable=False),
 )
 
 # Only of requests that have begun again at the start event. A request without a row never has.
@@ -125,25 +134,25 @@ tokens = Table(
     "tokens",
     metadata,
     Column("instance_id", ForeignKey("instances.id"), primary_key=True),
-    Column("id", String, primary_key=True),
+    Column("id", Text, primary_key=True),
     Column("position", Integer, nullable=False),
-    Column("node_id", String, nullable=False),
-    Column("arrived_via", String),
+    Column("node_id", Text, nullable=False),
+    Column("arrived_via", Text),
 )
 
 tasks = Table(
     "tasks",
     metadata,
-    Column("id", String, primary_key=True),
+    Column("id", Text, primary_key=True),
     Column("instance_id", ForeignKey("instances.id"), nullable=False),
     Column("position", Integer, nullable=False),
     # Not a foreign key: a task outlives its token.
-    Column("token_id", String, nullable=False),
-    Column("node_id", String, nullable=False),
+    Column("token_id", Text, nullable=False),
+    Column("node_id", Text, nullable=False),
     Column("round", Integer, nullable=False),
-    Column("status", String, nullable=False),
+    Column("status", Text, nullable=False),
     Column("acted_by", ForeignKey("users.id")),
-    Column("comment", String),
+    Column("comment", Text),
     Column("cancelled_by", _deferred_fk("tasks.id", "fk_task_cancelled_by")),
 )
 
@@ -161,22 +170,22 @@ task_handovers = Table(
     Column("position", Integer, primary_key=True),
     Column("from_user", ForeignKey("users.id"), nullable=False),
     Column("to_user", ForeignKey("users.id"), nullable=False),
-    Column("comment", String),
+    Column("comment", Text),
 )
 
 notifications = Table(
     "notifications",
     metadata,
-    Column("id", Integer, primary_key=True),
+    Column("id", RowNumber, primary_key=True),
     Column("instance_id", ForeignKey("instances.id"), nullable=False),
-    Column("node_id", String, nullable=False),
+    Column("node_id", Text, nullable=False),
     Column("recipient_id", ForeignKey("users.id"), nullable=False),
 )
 
 reminders = Table(
     "reminders",
     metadata,
-    Column("id", Integer, primary_key=True),
+    Column("id", RowNumber, primary_key=True),
     Column("instance_id", ForeignKey("instances.id"), nullable=False),
     Column("at", UtcDateTime, nullable=False),
 )
@@ -193,7 +202,7 @@ idempotency_keys = Table(
     "idempotency_keys",
     metadata,
     Column("user_id", ForeignKey("users.id"), primary_key=True),
-    Column("key", String, primary_key=True),
+    Column("key", Text, primary_key=True),
     Column("process_key", ForeignKey("processes.key"), nullable=False),
     # As first submitted. The form of the request changes when it is resubmitted.
     Column("form", JSON, nullable=False),
@@ -203,9 +212,9 @@ idempotency_keys = Table(
 confirmation_tokens = Table(
     "confirmation_tokens",
     metadata,
-    Column("token_hash", String, primary_key=True),
+    Column("token_hash", Text, primary_key=True),
     Column("user_id", ForeignKey("users.id"), nullable=False),
-    Column("fingerprint", String, nullable=False),
+    Column("fingerprint", Text, nullable=False),
     Column("expires_at", UtcDateTime, nullable=False),
     Column("used_at", UtcDateTime),
 )
@@ -213,14 +222,14 @@ confirmation_tokens = Table(
 audit_log = Table(
     "audit_log",
     metadata,
-    Column("id", Integer, primary_key=True),
+    Column("id", RowNumber, primary_key=True),
     Column("at", UtcDateTime, nullable=False),
     Column("actor_id", ForeignKey("users.id"), nullable=False),
-    Column("tool", String, nullable=False),
-    Column("target_type", String),
-    Column("target_id", String),
-    Column("outcome", String, nullable=False),
-    Column("error_code", String),
+    Column("tool", Text, nullable=False),
+    Column("target_type", Text),
+    Column("target_id", Text),
+    Column("outcome", Text, nullable=False),
+    Column("error_code", Text),
     Column("detail", JSON(none_as_null=True)),
 )
 
@@ -230,9 +239,9 @@ audit_log_stats = Table(
     metadata,
     Column("audit_id", ForeignKey("audit_log.id"), primary_key=True),
     Column("stages", JSON, nullable=False),
-    Column("protocol_version", String),
-    Column("transport", String, nullable=False),
-    Column("client_name", String),
+    Column("protocol_version", Text),
+    Column("transport", Text, nullable=False),
+    Column("client_name", Text),
     Column("result_bytes", Integer, nullable=False),
 )
 
@@ -242,15 +251,15 @@ passwords = Table(
     "passwords",
     metadata,
     Column("user_id", ForeignKey("users.id"), primary_key=True),
-    Column("scrypt", String, nullable=False),
+    Column("scrypt", Text, nullable=False),
     Column("set_at", UtcDateTime, nullable=False),
 )
 
 oauth_clients = Table(
     "oauth_clients",
     metadata,
-    Column("id", String, primary_key=True),
-    Column("name", String),
+    Column("id", Text, primary_key=True),
+    Column("name", Text),
     Column("redirect_uris", JSON, nullable=False),
     Column("registered_at", UtcDateTime, nullable=False),
 )
@@ -259,10 +268,10 @@ sign_ins = Table(
     "sign_ins",
     metadata,
     # Random, so that a code from before a reset can never point to a later sign-in.
-    Column("id", String, primary_key=True),
+    Column("id", Text, primary_key=True),
     Column("user_id", ForeignKey("users.id"), nullable=False),
     Column("client_id", ForeignKey("oauth_clients.id"), nullable=False),
-    Column("resource", String, nullable=False),
+    Column("resource", Text, nullable=False),
     Column("started_at", UtcDateTime, nullable=False),
     Column("ended_at", UtcDateTime),
 )
@@ -270,9 +279,9 @@ sign_ins = Table(
 sign_in_tokens = Table(
     "sign_in_tokens",
     metadata,
-    Column("token_hash", String, primary_key=True),
+    Column("token_hash", Text, primary_key=True),
     Column("sign_in_id", ForeignKey("sign_ins.id"), nullable=False),
-    Column("kind", String, nullable=False),
+    Column("kind", Text, nullable=False),
     Column("expires_at", UtcDateTime, nullable=False),
     Column("used_at", UtcDateTime),
 )
@@ -280,25 +289,19 @@ sign_in_tokens = Table(
 sign_in_events = Table(
     "sign_in_events",
     metadata,
-    Column("id", Integer, primary_key=True),
+    Column("id", RowNumber, primary_key=True),
     Column("at", UtcDateTime, nullable=False),
     # Empty when nobody has the name that was typed. It could be a password, so it is not kept.
     Column("user_id", ForeignKey("users.id")),
     # A copy, because a client that never led to a sign-in is deleted.
-    Column("client_name", String),
-    Column("event", String, nullable=False),
+    Column("client_name", Text),
+    Column("event", Text, nullable=False),
 )
 
 # --- Indexes ---
 # SQLite has no statistics about these tables, so it takes any index on a column that a query
 # compares, even when nearly every row matches. That is slower than reading the table. So there is
 # none for the requests that are completed or for the calls that succeeded.
-
-
-def unindexed(column: Column[str]) -> ColumnElement[str]:
-    """The same values, but SQLite does not look them up in an index. For a condition that should
-    only filter what a better index has found."""
-    return column.concat("")
 
 
 # Literals, because SQLite uses a partial index only when the query repeats its condition as text.
@@ -309,15 +312,16 @@ is_pending = tasks.c.status == literal_column("'pending'")
 
 Index("instances_by_age", func.length(instances.c.id), instances.c.id)
 Index("instances_by_applicant", instances.c.applicant_id)
-Index("instances_open", instances.c.status, sqlite_where=is_open)
+Index("instances_open", instances.c.status, **only_where(is_open))
 Index("tasks_by_instance", tasks.c.instance_id)
 Index("tasks_by_actor", tasks.c.acted_by)
-Index("tasks_pending", tasks.c.status, tasks.c.id, sqlite_where=is_pending)
+Index("tasks_pending", tasks.c.status, tasks.c.id, **only_where(is_pending))
 Index("task_candidates_by_user", task_candidates.c.user_id, task_candidates.c.task_id)
 Index("task_handovers_by_giver", task_handovers.c.from_user)
 Index("notifications_by_instance", notifications.c.instance_id)
 Index("reminders_by_instance", reminders.c.instance_id)
-Index("audit_log_by_target", audit_log.c.target_id)
-Index("audit_log_by_task", func.lower(audit_log.c.target_id), sqlite_where=on_a_task)
+# A caller can type a target of any length, and only this kind of index takes it on PostgreSQL.
+Index("audit_log_by_target", audit_log.c.target_id, postgresql_using="hash")
+Index("audit_log_by_task", any_case(audit_log.c.target_id), **only_where(on_a_task))
 Index("audit_log_by_actor", audit_log.c.actor_id)
-Index("audit_log_not_ok", audit_log.c.outcome, sqlite_where=is_not_ok)
+Index("audit_log_not_ok", audit_log.c.outcome, **only_where(is_not_ok))

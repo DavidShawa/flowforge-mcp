@@ -1,0 +1,535 @@
+"""SQLite and PostgreSQL: everything in which the two differ. The rest of store/ is for both.
+
+SQLite has one writer at a time. PostgreSQL has many, so a transaction there locks what it is about
+to change, before its first look at it. Every transaction locks in this order, so that no two can
+wait for each other: an idempotency key, a process, a request. The sign-ins have a lock of their own
+and touch none of these.
+"""
+
+import json
+import re
+import sqlite3
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
+from functools import cache, partial
+from pathlib import Path
+from typing import Any, Protocol
+
+from sqlalchemy import (
+    JSON,
+    URL,
+    BigInteger,
+    Boolean,
+    ColumnElement,
+    Connection,
+    Engine,
+    ExceptionContext,
+    Integer,
+    MetaData,
+    Select,
+    String,
+    Table,
+    create_engine,
+    event,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+)
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateIndex, CreateTable
+from sqlalchemy.sql.functions import FunctionElement
+
+POSTGRES_DRIVER = "postgresql+psycopg"
+
+
+class StoreBusy(Exception):
+    """A lock was not free within the busy timeout. Nothing was changed."""
+
+
+class Backend(Protocol):
+    name: str  # for people. It never has a password in it
+    reader: Engine  # its transactions see one state of the database, and cannot change it
+    writer: Engine
+
+    def turn(self) -> AbstractContextManager[None]:
+        """Around every transaction of the writer."""
+
+    def prepare(self) -> None:
+        """Before the tables are created."""
+
+    def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
+        """Those that are missing, and their indexes. Safe to run from five processes at once.
+
+        `anew` drops all of them first.
+        """
+
+    def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
+        """Lets a read-only transaction read these as empty when an older version made the file."""
+
+    def watch(self) -> AbstractContextManager[Callable[[], bool]]:
+        """Yields a function that says whether anyone has committed since its last call. It may say
+        so without a reason. The first call says yes."""
+
+
+# --- SQLite ---
+
+
+class _Turns:
+    """One caller at a time, in the order in which they came.
+
+    SQLite does not queue the callers that wait for its write lock. Each one sleeps and tries again,
+    so under load one can be unlucky for seconds while others pass it.
+    """
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._waiting: deque[threading.Event] = deque()
+        self._current: threading.Event | None = None
+
+    @contextmanager
+    def next(self, timeout: float) -> Iterator[None]:
+        called = threading.Event()
+        try:
+            self._take(called, timeout)
+            yield
+        finally:
+            self._leave(called)
+
+    def _take(self, called: threading.Event, timeout: float) -> None:
+        with self._guard:
+            if self._current is None:
+                self._current = called
+                return
+            self._waiting.append(called)
+        if not called.wait(timeout) and self._current is not called:  # or it was called just now
+            raise StoreBusy
+
+    def _leave(self, called: threading.Event) -> None:
+        """However far the caller got: an interrupted wait can end before or after its call."""
+        with self._guard:
+            if self._current is called:
+                self._current = self._waiting.popleft() if self._waiting else None
+                if self._current is not None:
+                    self._current.set()
+            elif called in self._waiting:
+                self._waiting.remove(called)
+
+
+class SqliteBackend:
+    def __init__(self, path: Path, busy_timeout: float, *, read_only: bool) -> None:
+        self.name = str(path)
+        self._path = path
+        self._busy_timeout = busy_timeout
+        self.reader: Engine = create_engine(
+            URL.create(
+                "sqlite", database=path.absolute().as_uri(), query={"mode": "ro", "uri": "true"}
+            )
+            if read_only
+            else URL.create("sqlite", database=str(path)),
+            pool_size=0,  # No limit. The callers have few threads, and none has to wait for a read.
+            # isolation_level None stops the driver from issuing its own BEGIN.
+            connect_args={"timeout": busy_timeout, "isolation_level": None},
+        )
+        event.listen(self.reader, "connect", _enforce_foreign_keys)
+        event.listen(self.reader, "begin", _begin)
+        event.listen(self.reader, "handle_error", partial(_raise_when, _is_locked))
+        self.writer: Engine = self.reader.execution_options(begin="BEGIN IMMEDIATE")
+        self._turns = _Turns()  # of this process. SQLite decides between processes
+
+    def turn(self) -> AbstractContextManager[None]:
+        return self._turns.next(self._busy_timeout)
+
+    def prepare(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + self._busy_timeout
+        with closing(self.reader.raw_connection()) as conn:
+            while True:
+                try:
+                    conn.cursor().execute("PRAGMA journal_mode=WAL").fetchall()
+                    return
+                except sqlite3.OperationalError as error:
+                    # SQLite can skip the busy timeout when two connections switch to WAL at once.
+                    if not _is_locked(error):
+                        raise
+                    if time.monotonic() > deadline:
+                        raise StoreBusy from error
+                    time.sleep(0.01)
+
+    def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
+        if anew:
+            metadata.drop_all(conn)
+        # Not create_all(), which adds no index to a table that exists. The order of the indexes is
+        # the same in every file, because SQLite can choose between two equal ones by it.
+        for table in metadata.sorted_tables:
+            conn.execute(CreateTable(table, if_not_exists=True))
+            for index in sorted(table.indexes, key=lambda index: str(index.name)):
+                conn.execute(CreateIndex(index, if_not_exists=True))
+        # A process that still runs older code changes a form and not its text. From now on that
+        # text is dropped, so that add_missing_texts() finds it at the next start.
+        conn.exec_driver_sql(
+            "CREATE TRIGGER IF NOT EXISTS drop_outdated_text AFTER UPDATE OF form ON instances "
+            "WHEN new.form IS NOT old.form "
+            "BEGIN DELETE FROM instance_texts WHERE instance_id = new.id; END"
+        )
+
+    def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
+        """Temporary tables are not in the file, and these end with the transaction."""
+        existing = set(conn.exec_driver_sql("SELECT name FROM main.sqlite_schema").scalars())
+        for table in tables:
+            if table.name not in existing:
+                columns = ", ".join(table.columns.keys())
+                conn.exec_driver_sql(f"CREATE TEMP TABLE {table.name} ({columns})")
+
+    @contextmanager
+    def watch(self) -> Iterator[Callable[[], bool]]:
+        # The counter is relative to one connection, so this one is kept and used for nothing else.
+        with closing(sqlite3.connect(self._path, check_same_thread=False)) as conn:
+            yield _differs(lambda: conn.execute("PRAGMA data_version").fetchone()[0])
+
+
+def _is_locked(error: BaseException | None) -> bool:
+    # Errors that the driver raises itself have no code. The low byte is the primary code.
+    code: int = getattr(error, "sqlite_errorcode", 0)
+    return code & 0xFF == sqlite3.SQLITE_BUSY
+
+
+def _enforce_foreign_keys(connection: sqlite3.Connection, _record: object) -> None:
+    connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _begin(conn: Connection) -> None:
+    conn.exec_driver_sql(conn.get_execution_options().get("begin", "BEGIN"))
+
+
+# --- PostgreSQL ---
+
+LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE = "55P03", "40P01", "40001"
+# PostgreSQL refuses a NUL in a text. This character is in no text that people exchange.
+NUL, STAND_IN = "\0", "\uffff"
+JSON_ESCAPE = re.compile(r"\\(u[0-9a-f]{4}|.)")
+REQUEST_NUMBERS = "request_numbers"  # the sequence
+NEWEST_REQUEST = (
+    "SELECT CAST(substr(id, 5) AS BIGINT) FROM instances ORDER BY length(id) DESC, id DESC LIMIT 1"
+)
+EXISTING = (
+    "SELECT relname FROM pg_class JOIN pg_namespace ON pg_namespace.oid = relnamespace "
+    "WHERE nspname = current_schema()"
+)
+CONTINUE_AFTER = (
+    "SELECT setval('{sequence}', newest) FROM (SELECT ({number}) AS newest) AS copied "
+    "WHERE newest > coalesce(pg_sequence_last_value('{sequence}'), 0)"
+)
+# The first of the two keys of each advisory lock says what it is for.
+CREATING, KEYS, SIGN_INS = 1, 2, 3
+
+
+class PostgresBackend:
+    def __init__(self, url: URL, busy_timeout: float, *, read_only: bool) -> None:
+        self.name = url.render_as_string(hide_password=True)
+        self._lock_timeout_ms = max(1, round(busy_timeout * 1000))  # 0 would wait forever
+        engine = create_engine(
+            url,
+            pool_size=0,  # as for SQLite
+            json_serializer=_json_with_stand_in,
+            json_deserializer=_json_with_nul,
+        )
+        event.listen(engine, "connect", self._set_up)
+        event.listen(engine, "handle_error", partial(_raise_when, _is_contended))
+        self.reader: Engine = engine.execution_options(
+            isolation_level="REPEATABLE READ", postgresql_readonly=True
+        )
+        # Each statement sees what is committed when it starts. So once a transaction has its lock,
+        # it reads what the one before has left.
+        self.writer: Engine = (
+            self.reader if read_only else engine.execution_options(isolation_level="READ COMMITTED")
+        )
+        self._looker = engine.execution_options(isolation_level="AUTOCOMMIT")
+
+    def _set_up(self, connection: Any, _record: object) -> None:
+        dumper, loader = _adapters()
+        connection.adapters.register_dumper(str, dumper)
+        for type_ in ("text", "varchar"):
+            connection.adapters.register_loader(type_, loader)
+        connection.execute(f"SET lock_timeout = {self._lock_timeout_ms}")
+        connection.commit()
+
+    def turn(self) -> AbstractContextManager[None]:
+        return nullcontext()  # PostgreSQL queues those who wait for a lock
+
+    def prepare(self) -> None:
+        pass
+
+    def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
+        # IF NOT EXISTS is not safe against another transaction that creates the same.
+        schema = func.hashtext(func.current_schema())
+        conn.execute(select(func.pg_advisory_xact_lock(CREATING, schema)))
+        if anew:
+            metadata.drop_all(conn)
+        there = set(conn.scalars(text(EXISTING)))
+        if not metadata.tables.keys() <= there:
+            metadata.create_all(conn)
+        for table in metadata.sorted_tables:
+            for index in table.indexes:  # create_all() adds none to a table that exists
+                if table.name in there and index.name not in there:
+                    conn.execute(CreateIndex(index))
+        # Rows that were copied into the database did not take their numbers from its sequences.
+        # Without such rows this does nothing, because none is above the last number that was given.
+        newest = {REQUEST_NUMBERS: NEWEST_REQUEST}
+        for table in metadata.sorted_tables:
+            if table.autoincrement_column is not None:
+                newest[f"{table.name}_id_seq"] = f"SELECT max(id) FROM {table.name}"
+        for sequence, number in newest.items():
+            conn.execute(text(CONTINUE_AFTER.format(sequence=sequence, number=number)))
+
+    def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
+        pass  # no older version ever wrote to PostgreSQL
+
+    @contextmanager
+    def watch(self) -> Iterator[Callable[[], bool]]:
+        """The snapshot lists the transactions that are not finished, so every commit changes it.
+
+        So does every rollback, and what happens in another database of the same server.
+        """
+
+        def snapshot() -> object:
+            with self._looker.connect() as conn:  # a new one, when the server was restarted
+                return conn.scalar(text("SELECT CAST(pg_current_snapshot() AS text)"))
+
+        yield _differs(snapshot)
+
+
+@cache
+def _adapters() -> tuple[type, type]:
+    """Of texts, from Python and back."""
+    # Here, because it is only installed with the extra `postgres`.
+    from psycopg.types.string import StrDumperUnknown, TextLoader
+
+    class Dumper(StrDumperUnknown):
+        def dump(self, obj: str) -> Any:
+            return super().dump(obj.replace(NUL, STAND_IN))
+
+    class Loader(TextLoader):
+        def load(self, data: Any) -> Any:
+            found = super().load(data)
+            return found.replace(STAND_IN, NUL) if isinstance(found, str) else found
+
+    return Dumper, Loader
+
+
+def _is_contended(error: BaseException | None) -> bool:
+    return getattr(error, "sqlstate", None) in (LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE)
+
+
+def _json_with_stand_in(value: object) -> str:
+    """PostgreSQL stores a \\u0000, but then refuses to read any part of that value."""
+    return _swapped("u0000", "uffff", json.dumps(value))
+
+
+def _json_with_nul(stored: str | bytes) -> Any:
+    return json.loads(
+        _swapped("uffff", "u0000", stored if isinstance(stored, str) else stored.decode())
+    )
+
+
+def _swapped(old: str, new: str, written: str) -> str:
+    if f"\\{old}" not in written:
+        return written
+    return JSON_ESCAPE.sub(lambda found: f"\\{new}" if found[1] == old else found[0], written)
+
+
+# --- Both ---
+
+
+def backend_for(location: Path | URL, busy_timeout: float, *, read_only: bool) -> Backend:
+    if isinstance(location, URL):
+        return PostgresBackend(location, busy_timeout, read_only=read_only)
+    return SqliteBackend(location, busy_timeout, read_only=read_only)
+
+
+def _raise_when(is_busy: Callable[[BaseException | None], bool], context: ExceptionContext) -> None:
+    if is_busy(context.original_exception):
+        raise StoreBusy from context.original_exception
+
+
+def _differs(look: Callable[[], object]) -> Callable[[], bool]:
+    seen: object = None
+
+    def changed() -> bool:
+        nonlocal seen
+        before, seen = seen, look()
+        return seen != before
+
+    return changed
+
+
+def _is_postgres(tx: Session) -> bool:
+    return tx.get_bind().dialect.name == "postgresql"
+
+
+def lock_rows(tx: Session, rows: Select[Any], table: Table) -> None:
+    """Until the transaction ends, nobody else can lock or change these rows of the table.
+
+    Rows that refer to them can still be added, so a publication does not hold up those who start a
+    request. On SQLite, the transaction already is the only one that writes.
+    """
+    if _is_postgres(tx):
+        tx.execute(rows.with_for_update(of=table, key_share=True))
+
+
+def lock_key(tx: Session, user_id: str, key: str) -> None:
+    """As lock_rows, for an idempotency key that has no row yet."""
+    if _is_postgres(tx):
+        tx.execute(
+            select(func.pg_advisory_xact_lock(KEYS, func.hashtext(json.dumps([user_id, key]))))
+        )
+
+
+def lock_sign_ins(tx: Session) -> None:
+    """One transaction at a time changes passwords, clients, sign-ins and their tokens. They are
+    rare, and each one depends on rows that another could be adding."""
+    if _is_postgres(tx):
+        tx.execute(select(func.pg_advisory_xact_lock(SIGN_INS, 0)))
+
+
+def insert_if_new(tx: Session, table: Table, **values: Any) -> bool:
+    """Whether it was new. Waits for another transaction that is adding a row with the same key."""
+    key = list(table.primary_key)
+    added = _insert(tx, table, values).on_conflict_do_nothing(index_elements=key).returning(*key)
+    return tx.execute(added).first() is not None
+
+
+def upsert(tx: Session, table: Table, **values: Any) -> None:
+    """Writes nothing when the row is there and has these values."""
+    row = _insert(tx, table, values)
+    new = {column.name: row.excluded[column.name] for column in table.c if not column.primary_key}
+    tx.execute(
+        row.on_conflict_do_update(
+            index_elements=list(table.primary_key),
+            set_=new,
+            where=or_(*(table.c[name] != value for name, value in new.items())),
+        )
+    )
+
+
+def _insert(tx: Session, table: Table, values: dict[str, Any]) -> postgresql.Insert | sqlite.Insert:
+    """The same on both, but only their own kinds of INSERT know ON CONFLICT."""
+    insert = postgresql.insert if _is_postgres(tx) else sqlite.insert
+    return insert(table).values(values)
+
+
+# --- Columns ---
+
+
+# PostgreSQL would sort by the language of the database. SQLite compares byte by byte.
+Text = String().with_variant(postgresql.VARCHAR(collation="C"), "postgresql")
+RowNumber = Integer().with_variant(BigInteger(), "postgresql")  # SQLite has 64 bits anyway
+
+
+# --- Expressions. Each has one compiler for SQLite and one for PostgreSQL. ---
+
+
+class _Expression(FunctionElement[Any]):
+    pass
+
+
+class unindexed(_Expression):
+    """The same value, but SQLite does not look it up in an index. For a condition that should only
+    filter what a better index has found. PostgreSQL has statistics, and chooses by itself."""
+
+    type = String()
+
+
+class contains(_Expression):
+    """Whether the first text has the second one in it."""
+
+    type = Boolean()
+
+
+class any_case(_Expression):
+    """A target in the audit log, to look it up whatever its case. A caller can type any text there.
+    PostgreSQL refuses a long one in an index, so it only gets a part that is longer than an id."""
+
+    type = String()
+
+
+class as_rows(_Expression):
+    """The elements of a JSON array of texts, which is one parameter, as rows with a `value`."""
+
+    type = String()
+
+
+class _json_objects(_Expression):
+    type = String()
+
+
+class _decoded(_Expression):
+    """A JSON column, as a part of a larger JSON value."""
+
+    type = String()
+
+
+def as_one_text(columns: Iterable[ColumnElement[Any]]) -> ColumnElement[str]:
+    """All rows as one JSON text, in no order: an array with an object for each. For columns of
+    texts, whole numbers and JSON. Read it with `rows_from`.
+
+    Python lets go of its global lock for every row that it fetches. While other threads work, it
+    then waits to get the lock back, thousands of times for a long list. This fetches one row.
+    """
+    named: list[ColumnElement[Any]] = []
+    for column in columns:
+        value = _decoded(column) if isinstance(column.type, JSON) else column
+        named += literal_column(f"'{column.key}'"), value
+    return _json_objects(*named)
+
+
+def rows_from(stored: str) -> list[dict[str, Any]]:
+    # Not strict, because a NUL from PostgreSQL is not escaped.
+    rows: list[dict[str, Any]] = json.loads(stored, strict=False)
+    return rows
+
+
+class next_request_number(_Expression):
+    """Of `REQ-0001`. PostgreSQL never gives one twice, so a start that fails leaves a gap."""
+
+    type = Integer()
+
+
+def _compiler(element: type[_Expression], **templates: str) -> None:
+    """The templates get the arguments as {0}, {1} and so on, and all of them as {all}."""
+
+    def compile_as(template: str) -> Callable[..., str]:
+        def compiled(element: _Expression, compiler: Any, **options: Any) -> str:
+            parts = [compiler.process(part, **options) for part in element.clauses]
+            return template.format(*parts, all=", ".join(parts))
+
+        return compiled
+
+    element.inherit_cache = True  # SQLAlchemy looks for it on each class, not on its bases
+    for dialect, template in templates.items():
+        compiles(element, dialect)(compile_as(template))
+
+
+_compiler(unindexed, sqlite="({0} || '')", postgresql="{0}")
+_compiler(contains, sqlite="instr({0}, {1}) > 0", postgresql="strpos({0}, {1}) > 0")
+_compiler(any_case, sqlite="lower({0})", postgresql="lower(left({0}, 500))")
+_compiler(
+    as_rows, sqlite="json_each({0})", postgresql="json_array_elements_text(CAST({0} AS json))"
+)
+_compiler(
+    _json_objects,
+    sqlite="json_group_array(json_object({all}))",
+    postgresql="coalesce(CAST(json_agg(json_build_object({all})) AS text), '[]')",
+)
+_compiler(_decoded, sqlite="json({0})", postgresql="{0}")
+_compiler(
+    next_request_number,
+    sqlite=f"coalesce(({NEWEST_REQUEST}), 0) + 1",
+    postgresql=f"nextval('{REQUEST_NUMBERS}')",
+)

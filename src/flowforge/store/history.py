@@ -7,7 +7,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Literal
 
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 
 from flowforge.audit_detail import AuditDetail, read_whole_detail
 from flowforge.core.definition import Scalar
@@ -91,7 +91,7 @@ def load_histories(
         # A row with events moved the request, even when this version does not know its tool.
         or_(
             audit_log.c.tool.in_(MOVES),
-            func.json_extract(audit_log.c.detail, "$.events").is_not(None),
+            audit_log.c.detail["events"].as_string().is_not(None),
         ),
     ):
         rows[entry.target_id].append(entry)

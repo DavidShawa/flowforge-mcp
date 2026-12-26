@@ -46,7 +46,7 @@ from flowforge.store import (
     StoreBusy,
     Tx,
     UsedKey,
-    database,
+    backends,
     find_confirmation,
     find_instances,
     find_key,
@@ -437,7 +437,7 @@ def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(sto
     with store.preview():
         for place, thread in enumerate(threads, 1):
             thread.start()
-            wait_until(lambda place=place: len(store._turns._waiting) == place)  # type: ignore[misc]
+            wait_until(lambda place=place: len(store._backend._turns._waiting) == place)  # type: ignore[misc]
     for thread in threads:
         thread.join(10)
     assert audited_tools(store) == names
@@ -484,7 +484,7 @@ def test_a_writer_that_is_interrupted_while_it_waits_leaves_the_queue(store: Sto
         with store.write() as tx:
             insert_audit(tx, audit("first"))
             writing.set()
-            wait_until(lambda: len(store._turns._waiting) == 1)
+            wait_until(lambda: len(store._backend._turns._waiting) == 1)
             signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
             done.wait(10)
 
@@ -511,11 +511,11 @@ def test_a_writer_that_is_interrupted_just_as_it_is_called_passes_its_turn_on(
         with store.write() as tx:
             insert_audit(tx, audit("first"))
             with monkeypatch.context() as patched:
-                patched.setattr(database, "threading", SimpleNamespace(Event=Interrupted))
+                patched.setattr(backends, "threading", SimpleNamespace(Event=Interrupted))
                 interrupted = pool.submit(store.write().__enter__)
-                wait_until(lambda: len(store._turns._waiting) == 1)
+                wait_until(lambda: len(store._backend._turns._waiting) == 1)
             following = pool.submit(write_soon, store, "next")
-            wait_until(lambda: len(store._turns._waiting) == 2)
+            wait_until(lambda: len(store._backend._turns._waiting) == 2)
         with pytest.raises(KeyboardInterrupt):
             interrupted.result(10)
         following.result(10)
@@ -526,7 +526,7 @@ def test_a_timeout_that_no_thread_can_wait_for_does_not_block_the_queue(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with store.write(), monkeypatch.context() as patched, ThreadPoolExecutor(1) as pool:
-        patched.setattr(store, "_busy_timeout", threading.TIMEOUT_MAX * 2)
+        patched.setattr(store._backend, "_busy_timeout", threading.TIMEOUT_MAX * 2)
         with pytest.raises(OverflowError):
             pool.submit(store.write().__enter__).result(10)
     write_soon(store, "next")

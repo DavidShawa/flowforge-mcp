@@ -22,6 +22,7 @@ from flowforge.store import (
     insert_draft,
     insert_process,
     load_directory,
+    lock_process,
     publish_draft,
     replace_draft,
 )
@@ -117,6 +118,7 @@ def update_process_draft(
         raise DomainError(
             ErrorCode.INVALID_INPUT, message, {"issues": [{"path": ["key"], "message": message}]}
         )
+    lock_process(tx, process_key)
     visible_process(tx, principal, process_key)
     return _saved_draft(tx, replace_draft(tx, parsed))
 
@@ -131,6 +133,7 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
 
 def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
     """VALIDATION_FAILED carries `details.issues`."""
+    lock_process(tx, process_key)
     process = visible_process(tx, principal, process_key)
     check_draft(draft_of(process), load_directory(tx))
     published = publish_draft(tx, process_key)
@@ -157,6 +160,7 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
 
 
 def create_draft_from_published(tx: Tx, principal: Principal, process_key: str) -> Done[DraftView]:
+    lock_process(tx, process_key)
     current = visible_process(tx, principal, process_key).current
     if current is None:
         raise nothing_published(process_key)
