@@ -270,9 +270,11 @@ class PostgresBackend:
         # IF NOT EXISTS is not safe against another transaction that creates the same.
         schema = func.hashtext(func.current_schema())
         conn.execute(select(func.pg_advisory_xact_lock(CREATING, schema)))
-        if anew:
-            metadata.drop_all(conn)
         there = set(conn.scalars(text(EXISTING)))
+        if anew:
+            self._lock_tables(conn, sorted(metadata.tables.keys() & there))
+            metadata.drop_all(conn)
+            there = set()
         if not metadata.tables.keys() <= there:
             metadata.create_all(conn)
         for table in metadata.sorted_tables:
@@ -287,6 +289,20 @@ class PostgresBackend:
                 newest[f"{table.name}_id_seq"] = f"SELECT max(id) FROM {table.name}"
         for sequence, number in newest.items():
             conn.execute(text(CONTINUE_AFTER.format(sequence=sequence, number=number)))
+
+    def _lock_tables(self, conn: Connection, names: list[str]) -> None:
+        """All at the same moment or none, because waiting for one table while holding another ends
+        in a deadlock with whoever reads both."""
+        deadline = time.monotonic() + self._lock_timeout_ms / 1000
+        while names:
+            try:
+                with conn.begin_nested():
+                    conn.execute(text(f"LOCK TABLE {', '.join(names)} NOWAIT"))
+                return
+            except StoreBusy:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.01)
 
     def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
         pass  # no older version ever wrote to PostgreSQL
