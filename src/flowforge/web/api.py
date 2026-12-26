@@ -19,7 +19,7 @@ from flowforge.web.board import (
 )
 from flowforge.web.paths import read_paths
 from flowforge.web.pipeline import Call, read_calls
-from flowforge.web.runs import LoadTest, read_load_tests
+from flowforge.web.runs import Reports, read_reports
 from flowforge.web.steps import Replay, read_steps
 from flowforge.web.telemetry import LoadMeter, Telemetry
 
@@ -114,8 +114,8 @@ def create_api(store: Store) -> APIRouter:
         return meter.read()
 
     @api.get("/api/telemetry/runs")
-    def runs() -> list[LoadTest]:
+    def runs() -> Reports:
         """Apart from the live numbers, which the page asks for again and again."""
-        return read_load_tests()
+        return read_reports()
 
     return api

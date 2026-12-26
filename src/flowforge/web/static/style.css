@@ -1601,6 +1601,43 @@ summary .took,
   height: 10px;
   background: var(--rule);
 }
+.metrics line {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.metrics .none {
+  background: none; /* keeps the rows level with those that have a bar */
+}
+.metrics .other rect {
+  fill: var(--rule-strong);
+}
+.metrics.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#load h4 {
+  margin: 0;
+  padding-top: 6px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+  font-weight: 400;
+}
+#load-tests > section + section {
+  margin-top: 28px;
+}
+#load .finding {
+  max-width: 80ch;
+  padding-bottom: 4px;
+  font-weight: 700;
+}
+#load-tests .aside-note + .aside-note {
+  margin-top: 6px;
+}
+.races li {
+  display: block;
+}
+.races code {
+  color: var(--ink-soft);
+}
 .metrics .missing {
   color: var(--ink-soft);
 }
@@ -1792,7 +1829,8 @@ summary .took,
     padding-inline: 16px;
   }
   .minute,
-  .metrics {
+  .metrics,
+  .metrics.three {
     grid-template-columns: minmax(0, 1fr);
   }
   .plate div {

@@ -7,7 +7,8 @@ const SECOND = 1000;
 const now = document.getElementById("load-now");
 const tests = document.getElementById("load-tests");
 let load = null;
-let measured = null;
+let reports = null;
+let askedForReports = false;
 let pointed = null; // the place of the second under the pointer
 let asking = false;
 let timer = null;
@@ -20,7 +21,7 @@ let hasNews = false;
 export function refreshLoad() {
   hasNews = true;
   if (!asking && timer === null) ask();
-  if (!measured) askForTests();
+  if (!askedForReports) askForReports();
 }
 
 async function ask() {
@@ -43,10 +44,10 @@ async function ask() {
   }
 }
 
-async function askForTests() {
-  measured = [];
+async function askForReports() {
+  askedForReports = true;
   try {
-    measured = await fetched("api/telemetry/runs");
+    reports = await fetched("api/telemetry/runs");
     drawTests();
   } catch (error) {
     console.error(error);
@@ -62,7 +63,7 @@ async function fetched(address) {
 
 export function translateLoad() {
   if (load) drawNow();
-  if (measured?.length) drawTests();
+  if (reports) drawTests();
 }
 
 const problem = (text) => h("p", { class: "problem" }, icon("refused"), text);
@@ -213,6 +214,10 @@ const p99Mark = (x) => s("line", { class: "p99", x1: x, x2: x, y1: "15%", y2: "8
 // --- The load tests ---
 
 function drawTests() {
+  render(tests, mixedLoad(reports.mixed), manyWrites(reports.writes), races(reports.races));
+}
+
+function mixedLoad(runs) {
   const metrics = [
     [
       "throughput",
@@ -233,46 +238,143 @@ function drawTests() {
       ],
     ],
   ];
-  const unequal = measured.find((test) => test.measured?.database.virtual_machine)?.measured.database.virtual_machine;
-  render(
-    tests,
+  const unequal = runs.find((test) => test.measured?.database.virtual_machine)?.measured;
+  return h(
+    "section",
+    {},
     h("h2", {}, t.tests),
     h("p", { class: "aside-note" }, t.testsLead),
     h(
       "div",
       { class: "metrics" },
-      metrics.map(([name, valueOf, textOf]) => metric(name, valueOf, textOf)),
+      metrics.map(([name, valueOf, textOf]) => metric(runs, name, valueOf, textOf)),
     ),
-    unequal ? h("p", { class: "aside-note" }, t.notEqual(unequal)) : null,
-    origins(),
+    unequal ? h("p", { class: "aside-note" }, t.notEqual(unequal.machine, unequal.database.virtual_machine)) : null,
+    origins(runs),
   );
 }
 
 /** One bar for each run, on a scale of their own. */
-function metric(name, valueOf, textOf) {
-  const most = Math.max(...measured.map((test) => (test.measured ? valueOf(test.measured) : 0))) || 1;
-  const bar = (test) => {
-    if (!test.measured) {
-      return h("li", { class: "missing" }, h("span", {}, t.testNames[test.name]), h("span", {}, t.notMeasuredYet));
-    }
+function metric(runs, name, valueOf, textOf) {
+  const most = Math.max(...runs.map((test) => (test.measured ? valueOf(test.measured) : 0))) || 1;
+  const row = (test) => {
+    if (!test.measured) return missing(t.testNames[test.name]);
     const [value, more] = textOf(test.measured);
+    return bar(t.testNames[test.name], value, more, valueOf(test.measured) / most);
+  };
+  return h("section", {}, h("h3", {}, t.testMetrics[name]), h("ul", {}, runs.map(row)));
+}
+
+const missing = (name) => h("li", { class: "missing" }, h("span", {}, name), h("span", {}, t.notMeasuredYet));
+
+/** The value stands above its bar. A line across the bar goes from the lowest run to the highest. */
+function bar(name, value, more, share, range = null, kind = null) {
+  return h(
+    "li",
+    { class: kind },
+    h("span", {}, name),
+    h("span", {}, h("strong", {}, value), more ? ` (${more})` : null),
+    s(
+      "svg",
+      { "aria-hidden": "true", class: share === null ? "none" : null },
+      s("rect", { width: percent(share ?? 0), height: "100%" }),
+      range ? s("line", { x1: percent(range[0]), x2: percent(range[1]), y1: "50%", y2: "50%" }) : null,
+    ),
+  );
+}
+
+function manyWrites({ report, measured }) {
+  const head = h("h2", {}, t.writes);
+  if (!measured) return h("section", {}, head, h("ul", { class: "metrics" }, missing(report)));
+  const { began, machine, sqlite, postgresql, clients, reads, results } = measured;
+  const whole = (rate) => number(Math.round(rate));
+  const spread = (name, write) => ({
+    valueOf: (one) => one[name].median,
+    rangeOf: (one) => [one[name].min, one[name].max],
+    textOf: ({ [name]: { median, min, max } }) => [write(median), t.range(write(min), write(max))],
+  });
+  const metrics = {
+    throughput: spread("successful_calls_per_second", whole),
+    busy: {
+      // Without a bar: next to the worst one, a tenth of a percent would fill the whole width.
+      textOf: ({ busy, calls }) => [
+        number(busy),
+        t.shareOfCalls(`${((100 * busy) / calls).toFixed(2)}%`, number(calls)),
+      ],
+    },
+    p99: spread("p99_ms", seconds),
+  };
+  const drawn = ([name, { valueOf, rangeOf, textOf }]) => {
+    const all = results.flatMap((one) => [one.sqlite, one.postgresql]);
+    const most = rangeOf ? Math.max(...all.flatMap(rangeOf)) : null;
+    const row = (database, one, kind) => {
+      const share = rangeOf ? valueOf(one) / most : null;
+      const range = rangeOf?.(one).map((end) => end / most);
+      return bar(database, ...textOf(one), share, range, kind);
+    };
     return h(
-      "li",
+      "section",
       {},
-      h("span", {}, t.testNames[test.name]),
-      h("span", {}, h("strong", {}, value), more ? ` (${more})` : null),
-      s(
-        "svg",
-        { "aria-hidden": "true" },
-        s("rect", { width: percent(valueOf(test.measured) / most), height: "100%" }),
-      ),
+      h("h3", {}, t.testMetrics[name]),
+      results.flatMap((one) => [
+        h("h4", {}, t.servers(one.servers)),
+        h("ul", {}, row("SQLite", one.sqlite, "other"), row("PostgreSQL", one.postgresql)),
+      ]),
     );
   };
-  return h("section", {}, h("h3", {}, t.testMetrics[name]), h("ul", {}, measured.map(bar)));
+  const vm = postgresql.virtual_machine;
+  const { runs } = results[0].sqlite;
+  return h(
+    "section",
+    {},
+    head,
+    h("p", { class: "finding" }, t.writesFinding),
+    h("p", { class: "aside-note" }, t.writesLead(clients, number(Math.round(100 * (1 - reads))), runs)),
+    h("div", { class: "metrics three" }, Object.entries(metrics).map(drawn)),
+    vm ? h("p", { class: "aside-note" }, t.notEqual(machine, vm)) : null,
+    h("p", { class: "aside-note" }, t.notQuiet),
+    h(
+      "p",
+      { class: "aside-note" },
+      t.writesFrom(
+        began.map((at) => moment(new Date(at))),
+        t.machine(machine),
+        [sqlite, postgresql].map(t.databaseOf),
+        number(measured.seconds_of_each_run),
+      ),
+      " ",
+      h("code", {}, report),
+    ),
+  );
+}
+
+const seconds = (ms) => `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)} s`;
+
+function races({ report, measured }) {
+  const head = h("h2", {}, t.races);
+  if (!measured) return h("section", {}, head, h("ul", { class: "metrics" }, missing(report)));
+  const counted = ({ min, max }) => (min === max ? number(min) : t.range(number(min), number(max)));
+  const race = ({ database, callers, servers, runs, succeeded, invalid_state, busy }) =>
+    h(
+      "li",
+      {},
+      h("h3", {}, t.raceOf(number(callers), database.product.split(" ")[0], servers)),
+      h("p", { class: "figure" }, h("strong", {}, counted(succeeded)), " ", t.succeeded(runs)),
+      h("p", {}, t.invalidState, " ", h("strong", {}, counted(invalid_state)), " ", h("code", {}, "INVALID_STATE")),
+      h("p", {}, t.busy, " ", h("strong", {}, counted(busy)), " ", h("code", {}, "BUSY")),
+    );
+  return h(
+    "section",
+    {},
+    head,
+    h("p", { class: "aside-note" }, t.racesLead),
+    h("ul", { class: "metrics three races" }, measured.map(race)),
+    h("p", { class: "aside-note" }, t.racesFrom, " ", h("code", {}, report)),
+  );
 }
 
 /** Where the numbers come from. */
-function origins() {
+function origins(runs) {
   const row = ({ name, report, measured: test }) =>
     h(
       "tr",
@@ -297,7 +399,7 @@ function origins() {
       "table",
       {},
       h("thead", {}, h("tr", {}, t.testColumns.map((name) => h("th", { scope: "col" }, name)))),
-      h("tbody", {}, measured.map(row)),
+      h("tbody", {}, runs.map(row)),
     ),
   );
 }

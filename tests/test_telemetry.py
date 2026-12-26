@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import anyio
@@ -251,7 +252,7 @@ def test_rest_returns_the_load(site: TestClient) -> None:
 
 
 def test_every_number_of_a_load_test_is_in_its_report(site: TestClient) -> None:
-    tests = site.get("/api/telemetry/runs").json()
+    tests = site.get("/api/telemetry/runs").json()["mixed"]
     assert [test["name"] for test in tests] == ["before", "sqlite", "postgres"]
     for test in tests:
         path = runs.PLACES[0] / test["report"]
@@ -275,19 +276,114 @@ def test_every_number_of_a_load_test_is_in_its_report(site: TestClient) -> None:
         assert shown["busy"] == load["all"]["by_code"].get("BUSY", 0)
 
 
+def test_the_write_heavy_load_is_shown_over_all_runs_of_its_report(site: TestClient) -> None:
+    shown = site.get("/api/telemetry/runs").json()["writes"]
+    sets = list(json.loads((runs.PLACES[0] / shown["report"]).read_text("utf-8")).values())
+    load = shown["measured"]
+    assert [datetime.fromisoformat(at) for at in load["began"]] == [
+        datetime.fromisoformat(one["began"]) for one in sets
+    ]
+    for one in sets:
+        assert load["machine"].items() <= one["machine"].items()
+        for database in ("sqlite", "postgresql"):
+            assert load[database].items() <= one["databases"][database].items()
+        assert (load["clients"], load["reads"], load["seconds_of_each_run"]) == (
+            one["load"]["clients"], one["load"]["reads"], one["load"]["seconds"],
+        )  # fmt: skip
+    assert [one["servers"] for one in load["results"]] == [1, 4, 8]
+    for result in load["results"]:
+        for database in ("sqlite", "postgresql"):
+            of_each_set = [
+                one
+                for part in sets
+                for one in part["results"]
+                if (one["database"], one["servers"]) == (database, result["servers"])
+            ]
+            first, second = of_each_set
+            rates, p99s = (
+                [*first[name], *second[name]]
+                if name in first
+                else [*first["all"][name], *second["all"][name]]
+                for name in ("successful_calls_per_second_of_each_run", "p99_ms_of_each_run")
+            )
+            numbers = result[database]
+            assert numbers["runs"] == len(rates) == len(p99s) == 10
+            for spread, values in (
+                (numbers["successful_calls_per_second"], rates),
+                (numbers["p99_ms"], p99s),
+            ):
+                assert spread["median"] == pytest.approx(median(values), abs=0.01)
+                assert (spread["min"], spread["max"]) == (min(values), max(values))
+            assert numbers["calls"] == sum(one["all"]["calls"] for one in of_each_set)
+            assert numbers["busy"] == sum(
+                one["all"]["by_code"].get("BUSY", 0) for one in of_each_set
+            )
+
+
+def test_the_report_bears_out_what_the_page_says_about_the_write_heavy_load() -> None:
+    """The sentences `writesFinding` and `notQuiet` in words.js. Reword them if this fails."""
+    load = runs.read_reports().writes.measured
+    assert load is not None
+    one, *several = load.results
+    assert one.postgresql.successful_calls_per_second.median < (
+        one.sqlite.successful_calls_per_second.median
+    )
+    for result in several:
+        gain = (
+            result.postgresql.successful_calls_per_second.median
+            / result.sqlite.successful_calls_per_second.median
+        )
+        assert 1 < gain < 1.2
+        assert result.postgresql.busy == 0 < result.sqlite.busy
+        assert result.postgresql.p99_ms.median * 5 < result.sqlite.p99_ms.median
+
+    for part in json.loads((runs.PLACES[0] / runs.WRITES).read_text("utf-8")).values():
+        rates = {
+            (one["database"], one["servers"]): one["successful_calls_per_second_of_each_run"]
+            for one in part["results"]
+        }
+        for servers in (1, 4, 8):
+            for lite, postgres in zip(
+                rates["sqlite", servers], rates["postgresql", servers], strict=True
+            ):
+                assert (postgres > lite) == (servers > 1)
+
+
+def test_the_races_are_shown_as_their_report_has_them(site: TestClient) -> None:
+    answer = site.get("/api/telemetry/runs")
+    assert len(answer.content) < MAX_ANSWER_BYTES / 50
+    shown = answer.json()["races"]
+    counts = ("succeeded", "invalid_state", "busy")
+    assert [
+        (
+            race["database"]["product"].split()[0], race["callers"], race["servers"], race["runs"],
+            *([race[code]["min"], race[code]["max"]] for code in counts),
+        )
+        for race in shown["measured"]
+    ] == [
+        ("PostgreSQL", 200, [1, 5], 20, [1, 1], [199, 199], [0, 0]),
+        ("SQLite", 200, [1], 10, [1, 1], [199, 199], [0, 0]),
+        ("PostgreSQL", 300, [8], 5, [1, 1], [247, 299], [0, 52]),
+    ]  # fmt: skip
+    for part in json.loads((runs.PLACES[0] / shown["report"]).read_text("utf-8")).values():
+        for name, race in part["races"].items():
+            if name.endswith(runs.RACE):
+                assert set(race["winners_in_database_of_each_run"]) == {1}
+
+
 def test_a_report_is_read_again_only_when_it_has_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     copy = tmp_path / runs.REPORTS["before"]
     copy.write_text((runs.PLACES[0] / copy.name).read_text("utf-8"), "utf-8")
     monkeypatch.setattr(runs, "PLACES", (tmp_path,))
-    first, again = (runs.read_load_tests()[0].measured for _ in range(2))
+    first, again = (runs.read_reports().mixed[0].measured for _ in range(2))
     assert first is not None and first is again
 
     report = json.loads(copy.read_text("utf-8"))
     report["mixed"]["http"]["clients"] = 12345
     copy.write_text(json.dumps(report), "utf-8")
-    changed = runs.read_load_tests()[0].measured
+    changed = runs.read_reports().mixed[0].measured
     assert changed is not None and changed.clients == 12345
 
 
@@ -295,7 +391,9 @@ def test_a_report_that_is_missing_is_not_measured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runs, "PLACES", (tmp_path,))
-    assert [test.measured for test in runs.read_load_tests()] == [None] * 3
+    reports = runs.read_reports()
+    assert [test.measured for test in reports.mixed] == [None] * 3
+    assert (reports.writes.measured, reports.races.measured) == (None, None)
 
 
 def test_every_run_has_a_name_in_both_languages() -> None:

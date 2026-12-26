@@ -367,7 +367,7 @@ const en = {
     "than 100 calls, p99 is the slowest one.",
   latencyColumns: ["Tool", "Calls", "Median", "p99"],
   latencyScale: (most) => `0 to ${most}`,
-  tests: "Measured load tests",
+  tests: "Load test: one server, mostly look-ups",
   testsLead:
     "Many clients at once over HTTP. They measured the times themselves, so these include the network, the " +
     "protocol and the refused calls. Every number comes from a report in docs/bench/.",
@@ -384,14 +384,41 @@ const en = {
   testColumns: ["Run", "Measured on", "Database", "Machine", "Dataset", "Load", "Report"],
   databaseOf: ({ product, virtual_machine: vm }) =>
     vm ? `${product}, in a virtual machine with ${vm.cores} cores and ${vm.memory_gb} GB` : `${product}, in the server process`,
-  notEqual: ({ cores, memory_gb }) =>
-    "The two databases did not run on equal terms. SQLite runs inside the server process and can use every core. " +
+  notEqual: (machine, { cores, memory_gb }) =>
+    "The two databases did not run on equal terms. SQLite runs inside the server process and can use all " +
+    `${machine.cores} cores. ` +
     `PostgreSQL ran in a virtual machine with ${cores} cores and ${memory_gb} GB, and every statement went through a ` +
     "forwarded port. So the difference belongs to this setup and does not say which database is faster.",
   machine: ({ cpu, cores, memory_gb, system }) => `${cpu}, ${cores} cores, ${memory_gb} GB, ${system}`,
   datasetOf: (requests, rows) => `${requests} requests, ${rows} audit rows`,
   runsOf: (runs, seconds, clients, reads) =>
     `${runs} runs of ${seconds} s, ${clients} clients, ${reads}% look-ups`,
+  writes: "Load test: several servers, mostly writes",
+  writesFinding:
+    "With one server, PostgreSQL is behind. With several, it answers slightly more calls than SQLite, " +
+    "refuses none with BUSY, and has a far lower p99.",
+  writesLead: (clients, writes, runs) =>
+    `${clients} clients share the servers, and all servers share one database. ${writes}% of the calls start a ` +
+    `request. A bar is the median of ${runs} runs, and the line across it goes from the lowest run to the highest. ` +
+    "BUSY is counted over all runs.",
+  servers: (count) => (count === 1 ? "1 server" : `${count} servers`),
+  shareOfCalls: (share, calls) => `${share} of ${calls}`,
+  notQuiet:
+    "The machine was not quiet. Other programs ran during both sets of runs, and the low ends of the ranges come " +
+    "from that. Still, SQLite was ahead in every round with one server, and PostgreSQL in every round with four " +
+    "and with eight (docs/bench/phase4.md).",
+  writesFrom: (began, machine, databases, seconds) =>
+    `Measured on ${began.join(" and ")}, in runs of ${seconds} s. ${machine}. ${databases.join(". ")}. Report:`,
+  races: "Race: everyone approves the same task",
+  racesLead:
+    "All of them have the task open and approve it at the same moment, over HTTP. Only one approval may count. The " +
+    "others have to be told that they are too late.",
+  raceOf: (callers, database, servers) =>
+    `${callers} people, ${database}, ${servers.join(" or ")} ${servers.join() === "1" ? "server" : "servers"}`,
+  succeeded: (runs) => `succeeded in each of ${runs} runs`,
+  racesFrom:
+    "The numbers are for one run. BUSY says that nothing was changed and to try again. It appears when so many " +
+    "wait for the same request that some give up after five seconds. Report:",
 };
 
 const PROBLEMS = {
@@ -759,7 +786,7 @@ const zh = {
   latencyMeans: "在 server 里花的时间，不含网络、MCP 协议和等人确认的时间。不到 100 次调用时，p99 就是最慢的那次。",
   latencyColumns: ["工具", "调用数", "中位数", "p99"],
   latencyScale: (most) => `0 到 ${most}`,
-  tests: "压测结果",
+  tests: "压测：一个 server，多数是查询",
   testsLead:
     "许多客户端同时通过 HTTP 调用。时间由客户端测得，包含网络和协议，也算上被拒绝的调用。所有数字都取自 docs/bench/ 里的报告。",
   testNames: { before: "改造前", sqlite: "改造后，SQLite", postgres: "PostgreSQL" },
@@ -775,14 +802,32 @@ const zh = {
   testColumns: ["压测", "测量时间", "数据库", "机器", "数据量", "压力", "报告"],
   databaseOf: ({ product, virtual_machine: vm }) =>
     vm ? `${product}，在 ${vm.cores} 核 ${vm.memory_gb} GB 的虚拟机里` : `${product}，在 server 进程里`,
-  notEqual: ({ cores, memory_gb }) =>
-    "两种数据库的条件并不相同。SQLite 就在 server 进程里运行，能用上所有的核。" +
+  notEqual: (machine, { cores, memory_gb }) =>
+    `两种数据库的条件并不相同。SQLite 就在 server 进程里运行，能用上全部 ${machine.cores} 个核。` +
     `PostgreSQL 在 ${cores} 核 ${memory_gb} GB 的虚拟机里，每条语句都要经过一次端口转发。` +
     "所以这里的差距只属于这套环境，不能说明哪种数据库更快。",
   machine: ({ cpu, cores, memory_gb, system }) => `${cpu}，${cores} 核，${memory_gb} GB，${system}`,
   datasetOf: (requests, rows) => `${requests} 张单据，${rows} 条审计记录`,
   runsOf: (runs, seconds, clients, reads) =>
     `${runs} 轮，每轮 ${seconds} 秒，${clients} 个客户端，${reads}% 是查询`,
+  writes: "压测：多个 server，多数是写入",
+  writesFinding:
+    "只有一个 server 时，PostgreSQL 落后。有多个 server 时，它答完的调用比 SQLite 略多，没有一次因 BUSY 被拒绝，p99 也低得多。",
+  writesLead: (clients, writes, runs) =>
+    `${clients} 个客户端分给各个 server，所有 server 共用一个数据库，${writes}% 的调用是发起申请。` +
+    `长条是 ${runs} 轮的中位数，上面的横线从最低的一轮画到最高的一轮。BUSY 按所有轮次合计。`,
+  servers: (count) => `${count} 个 server`,
+  shareOfCalls: (share, calls) => `${calls} 次中的 ${share}`,
+  notQuiet:
+    "测的时候机器并不空闲：两组测量期间都有别的程序在运行，范围里偏低的数字就是这么来的。" +
+    "不过每一轮的胜负都一样：一个 server 时 SQLite 领先，四个和八个时 PostgreSQL 领先（docs/bench/phase4.md）。",
+  writesFrom: (began, machine, databases, seconds) =>
+    `测量时间：${began.join("、")}，每轮 ${seconds} 秒。${machine}。${databases.join("；")}。报告：`,
+  races: "抢办：所有人同时批准同一个任务",
+  racesLead: "每个人都打开了这个任务，并在同一时刻通过 HTTP 批准。只能有一次批准算数，其他人应当得知自己晚了一步。",
+  raceOf: (callers, database, servers) => `${callers} 人，${database}，${servers.join(" 或 ")} 个 server`,
+  succeeded: (runs) => `次成功，${runs} 轮每轮如此`,
+  racesFrom: "数字都按一轮计。BUSY 表示什么都没有改动，可以再试。等同一张单据的人太多，有人等满五秒放弃，就会出现。报告：",
 };
 
 const REMEMBERED = "flowforge-language";
