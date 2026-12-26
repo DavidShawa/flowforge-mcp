@@ -241,7 +241,7 @@ Any status from 200 to 299 within five seconds counts as delivered. After a fail
 - Reminders are not sent.
 - `flowforge reset` also deletes the messages that still wait.
 
-`uv run python -m bench.outbox` shows the guarantee with real processes. It takes 600 requests to a notification, kills two workers ten times with SIGKILL, and rehearses 100 more approvals without confirming them. In four runs on 2026-12-26, all 600 notifications arrived each time. 9 or 10 of them arrived twice, each with the key and the body of the first time, and nothing arrived for a rehearsal.
+`uv run python -m bench.outbox` shows the guarantee with real processes. It takes 600 requests to a notification, kills two workers ten times with SIGKILL, and rehearses 100 more approvals without confirming them. In four runs on 2026-12-26, all 600 notifications arrived each time. 9 or 10 of them arrived twice, each with the key and the body of the first time, and nothing arrived for a rehearsal. In two runs on PostgreSQL 16.16 on the same day, all 600 arrived, 10 of them twice and none more often. For PostgreSQL, add `--url postgresql+psycopg://...` with a database that nobody needs, because the script resets it.
 
 ## Clients
 
@@ -343,6 +343,7 @@ A call in `/api/pipeline` has `kind` (`tool`, `resource` or `prompt`), `name`, `
 
 - `calls_of_each_second` starts with the oldest second. A second is null when it was not read, because one update reads 5,000 calls at most. `calls_per_second` is the average of the last five seconds.
 - `tools` has the median and the p99 of each tool, in milliseconds. This is the time in the server, without the network, the MCP protocol, the commit and the wait for a person to confirm. With fewer than 100 calls, the p99 is the slowest one.
+- `audit_rows` is exact on SQLite. On PostgreSQL `audit_rows_are_exact` is false and there are at most so many rows, because a call that was rolled back uses up a number there.
 - `invalid_state` counts the calls for which a task or a process was no longer in the right state. Usually someone else was faster, but the log cannot tell that from a caller who was simply late.
 - `busy` counts the calls that waited for the database and gave up. A call whose audit row could not be written either is not in it.
 

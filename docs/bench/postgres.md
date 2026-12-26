@@ -16,6 +16,7 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | `publish_process` and the drafts | Two could change one draft. | They lock the row of the process. The lock is `FOR NO KEY UPDATE`, so it does not hold up those who start a request. | Tested |
 | Refresh tokens | The code looked first and marked then. | One `UPDATE` with a condition, on both databases. | Tested |
 | Other writes of sign-in | They depend on rows that another could be adding. | One advisory lock for all of them, because they are rare. | Tested |
+| `claim_delivery()` | Two delivery workers claimed one row, and the message went out twice. | It locks the row with `FOR UPDATE SKIP LOCKED`, so each worker gets another row and none waits. | Tested, 40 at a time |
 | `BUSY` | The error codes were those of SQLite, and PostgreSQL waits without a limit. | `lock_timeout` is five seconds, as for SQLite. A timeout, a deadlock and a serialization failure all become `BUSY`. | Tested, except the serialization failure |
 | `_Turns` | It lets one writer of a process in at a time. | Only SQLite uses it. | Tested |
 
@@ -25,7 +26,8 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | --- | --- | --- | --- |
 | `next_instance_id()` | Two transactions got the same id. | A sequence. A start that is rolled back leaves a gap, which SQLite never does. | Tested |
 | Copied rows | The sequences still began at 1. | Each start of a server moves them past the highest id. | Tested |
-| Order of `audit_log` | Ids are given at the insert, not at the commit. A reader that asks for the rows after the last one it saw can miss a row that commits late. | **Open.** It concerns the live page and the subscriptions. | Seen before the port |
+| Order of `audit_log` | Ids are given at the insert, not at the commit. A reader that asks for the rows after the last one it saw can miss a row that commits late. | **Partly open.** For a minute, the load view looks again for each id that it has skipped. The feed of the live page and the subscriptions still miss such a row. | The load view is tested, the rest was seen before the port |
+| Number of audit rows in the load view | It is the highest id, and a transaction that rolls back uses one up. | The page says "at most". A count would read the whole log. | Tested |
 
 ## SQL
 
@@ -60,6 +62,22 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 - **Moving the data.** There is no tool for it. `bench/postgres.py` copies table by table, but it resets the database first.
 - **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `INTERNAL_ERROR` and not in `BUSY`, because the driver gives no code for it. This is open. The error was seen, the number is read.
 - **The checks of this project.** `tests/stored_schema.json` and `tests/test_query_plans.py` are only about SQLite. Nothing watches the plans of PostgreSQL.
+
+- **A connection that PostgreSQL closes.** A delivery worker tries again when the database is busy, but not when its connection is gone. When that happens between the send and the record, the message goes out a second time after a minute, with the same key. This is open. It was seen once, with `pg_terminate_backend`.
+- **Several hosts.** An SQLite file has one host, and so one clock. The claim of a delivery and the seconds of the load view use the clock of each server. Two clocks that differ by almost a minute can make two workers send one message. This is open, and it is read, not seen.
+
+## The load view
+
+What the numbers of `/api/telemetry` mean on PostgreSQL:
+
+| Number | Meaning |
+| --- | --- |
+| `requests` | Exact. It counts the index or the table of the requests, once a second at most. |
+| `audit_rows` | At most so many. It is higher than the truth by the numbers that rolled back transactions and a crash of the database have used up, and by the calls that are not committed yet. |
+| `calls`, `calls_of_each_second`, `tools`, `invalid_state` | Exact for what is committed. A call that commits late is added to its second at the next look, as long as that second is shown. |
+| `busy` | At least so many, as on SQLite. A lock timeout and a deadlock count. A call that got no connection ends in `INTERNAL_ERROR` and does not. |
+
+After more than 5,000 new calls in one look, the oldest second that is shown can lack a few calls, because ids and times are not in quite the same order.
 
 ## The same questions to both
 
