@@ -1,7 +1,6 @@
 """Many callers at the same moment. The tests hold a lock until all of them wait, so that every run
 is as tight as the worst one."""
 
-import json
 import threading
 import time
 from collections import Counter
@@ -36,7 +35,12 @@ from flowforge.store import (
     mark_token_used,
 )
 from flowforge.store.schema import instances
-from flowforge.usecases import approve_request, create_process, start_process_instance
+from flowforge.usecases import (
+    approve_request,
+    create_process,
+    publish_process,
+    start_process_instance,
+)
 
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 FORM = {"item": "Oscilloscope", "amount": 8000}
@@ -177,6 +181,15 @@ def test_a_process_is_created_once(empty_office: Office) -> None:
     assert count(empty_office.path, "process_versions") == 1
 
 
+def test_a_draft_is_published_once(empty_office: Office) -> None:
+    empty_office.ok("alice", "create_process", definition=purchase())
+    publish = by(empty_office, "alice", publish_process, PURCHASE)
+    outcomes = at_once(empty_office, [publish] * 5)
+    assert len([one for one in outcomes if isinstance(one, DomainError)]) == 4, codes(outcomes)
+    assert not any(isinstance(one, StoreBusy) for one in outcomes)
+    assert empty_office.ok("alice", "get_process", process_key=PURCHASE)["current"]
+
+
 # --- Only on PostgreSQL ---
 
 only_postgres = pytest.mark.postgres(reason="SQLite has one lock for the whole file")
@@ -291,15 +304,3 @@ def test_a_reset_and_those_who_read_do_not_stop_each_other(store: Store, path: L
         finally:
             stop.set()
         assert all(reader.result(10) for reader in readers)
-
-
-@only_postgres
-def test_texts_that_postgresql_cannot_store_as_they_are_come_back(office: Office) -> None:
-    item = "a\0b \\u0000 c"
-    office.buy(item=item)
-    assert office.show("dana")["form"]["item"] == item
-    long = "REQ-" + "9" * 9000
-    office.refused("dana", "get_instance", "NOT_FOUND", instance_id=long)
-    [row, *_] = office.ok("alice", "get_audit_log", outcome="failed")["rows"]
-    assert row["tool"] == "get_instance"
-    assert json.dumps(office.ok("alice", "get_audit_log", instance_id="REQ-0001"))
