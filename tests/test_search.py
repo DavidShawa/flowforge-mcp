@@ -1,6 +1,7 @@
 """Finding requests and reading the audit log."""
 
 import re
+from itertools import product
 from typing import Any
 
 import pytest
@@ -9,7 +10,9 @@ from definitions import PURCHASE
 from office import Office
 from sqlalchemy import text
 
+from flowforge.core.directory import UserId
 from flowforge.examples import load_example
+from flowforge.store import find_instances
 
 EVERYONE = (
     "alice",
@@ -138,6 +141,23 @@ def test_a_hit_says_where_the_request_waits(busy: Office) -> None:
         "waits_at": 0,
         "waits_for": 0,
     }
+
+
+def test_a_search_never_matches_a_part_of_what_stands_for_a_character(office: Office) -> None:
+    """PostgreSQL stores two characters in place of a NUL and of a U+FFFF."""
+    odd = "\0\uffff\ufffe"
+    items = [f"<{a}{b}{c}>" for a in ("", *odd) for b in odd for c in ("", *odd, "x")]
+    for item in items:
+        office.buy(item=item)
+    parts = ["".join(part) for length in (1, 2, 3) for part in product(odd + ".", repeat=length)]
+    with office.store.read() as tx:
+        for part in parts:
+            found, total = find_instances(
+                tx, UserId("alice"), None,
+                status=None, process_key=None, involvement=None, text=part, limit=len(items),
+            )  # fmt: skip
+            right = {f"REQ-{at:04d}" for at, item in enumerate(items, 1) if part in item}
+            assert (set(found), total) == (right, len(right)), ascii(part)
 
 
 def test_a_search_says_when_the_limit_left_something_out(busy: Office) -> None:

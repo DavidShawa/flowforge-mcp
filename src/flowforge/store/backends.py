@@ -224,6 +224,8 @@ NUL, MARK, NUL_AFTER_MARK = "\0", "\uffff", "\ufffe"
 STAND_INS = {NUL: MARK + NUL_AFTER_MARK, MARK: MARK + MARK}
 STOOD_FOR = {stand_in: character for character, stand_in in STAND_INS.items()}
 STAND_IN = re.compile("|".join(STOOD_FOR))
+# For a regular expression of PostgreSQL. In ASCII, because the driver replaces a MARK in it.
+CHARACTERS_BEFORE = r"^(?:[^\uFFFF]|\uFFFF[\uFFFF\uFFFE])*"
 # The same in the escapes of JSON. What comes last keeps an escaped backslash together.
 JSON_REPLACED = re.compile(r"\\u0000|\\uffff|\\.")
 JSON_STAND_IN = re.compile(r"\\uffff\\ufffe|\\uffff\\uffff|\\.")
@@ -678,10 +680,20 @@ class unindexed(_Expression):
     type = String()
 
 
-class contains(_Expression):
-    """Whether the first text has the second one in it."""
-
+class _contains(_Expression):
     type = Boolean()
+
+
+def contains(tx: Session, text: ColumnElement[str], part: str) -> ColumnElement[bool]:
+    """Whether the text has this part in it.
+
+    PostgreSQL has the stand-ins in both. The end of one stand-in and the beginning of the next can
+    look like a third character. So for a part with such a character, the search goes over the
+    stored text one whole character after the other.
+    """
+    if _is_postgres(tx) and not {NUL, MARK, NUL_AFTER_MARK}.isdisjoint(part):
+        return text.regexp_match(CHARACTERS_BEFORE + re.escape(part))
+    return _contains(text, part)
 
 
 class any_case(_Expression):
@@ -749,7 +761,7 @@ def _compiler(element: type[_Expression], **templates: str) -> None:
 
 
 _compiler(unindexed, sqlite="({0} || '')", postgresql="{0}")
-_compiler(contains, sqlite="instr({0}, {1}) > 0", postgresql="strpos({0}, {1}) > 0")
+_compiler(_contains, sqlite="instr({0}, {1}) > 0", postgresql="strpos({0}, {1}) > 0")
 _compiler(any_case, sqlite="lower({0})", postgresql="lower(left({0}, 500))")
 _compiler(
     as_rows, sqlite="json_each({0})", postgresql="json_array_elements_text(CAST({0} AS json))"

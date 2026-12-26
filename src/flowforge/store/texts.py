@@ -23,8 +23,8 @@ def folded_text(instance_id: str, form: Mapping[str, Scalar]) -> str:
     return SEPARATOR.join(str(value).casefold() for value in (instance_id, *form.values()))
 
 
-def has_text(text: str) -> ColumnElement[bool]:
-    return contains(instance_texts.c.folded, text.casefold())
+def has_text(tx: Session, text: str) -> ColumnElement[bool]:
+    return contains(tx, instance_texts.c.folded, text.casefold())
 
 
 def save_text(tx: Session, instance_id: str, form: Mapping[str, Scalar]) -> None:

@@ -148,7 +148,7 @@ def find_instances(
     if involvement is not None:
         query = query.where(_involves(user_id, involvement))
     if text:
-        query = query.join(instance_texts).where(has_text(text))
+        query = query.join(instance_texts).where(has_text(tx, text))
     # Without the hint, SQLite runs the whole query twice, once for the rows and once to count them.
     matches = query.cte("matches").prefix_with("MATERIALIZED")
     older: ColumnElement[bool] = true()
