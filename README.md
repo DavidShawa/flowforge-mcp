@@ -2,9 +2,9 @@
 
 Flowforge is an MCP server for approval processes. An agent such as Claude Code uses it to build a process from a description, publish it, and run requests through it for the people involved. The server calls no language model: it validates every definition, checks who may do what, asks for confirmation before anything final, and records every call.
 
-![The live page while a purchase request is tried out, started, approved, transferred and completed](docs/live-page.gif)
+![The live page while Dana Lee starts a purchase request, is refused when approving it, and Maya Chen approves it so that it completes](docs/live-page.gif)
 
-The recording is the real live page, following real tool calls. Everything in it is fictional: the company "Brightwater Instruments", its ten people, the suppliers and the amounts.
+The recording is the real live page, following real tool calls. Dana Lee asks for an oscilloscope and tries to approve the request too, which the server refuses. Maya Chen, the manager, approves it, and it completes without the finance review, because the amount is below 5,000 USD. Everything in it is fictional: the company "Brightwater Instruments", its people and the amounts.
 
 ## What it does
 
@@ -14,6 +14,26 @@ The recording is the real live page, following real tool calls. Everything in it
 - Every call is checked against the role of the user and their place in the request. Refused calls are recorded too.
 - Besides the tools, a client can read [resources](#resources) by URI, follow their changes, and start an agent with a [prompt](#prompts).
 - Every call is measured stage by stage. The [live page](#live-page) shows where a call was stopped, how long each stage took and how big the answer was.
+
+## What it looks like
+
+These are four more views of the [live page](#live-page).
+
+**Calls** shows how the server handled each call. This one passed the role check and was stopped in the rehearsal, because the task belongs to somebody else.
+
+![The Calls view with a refused approval opened: its six stages, stopped at the rehearsal with NOT_ASSIGNEE, and still recorded in the audit log](docs/calls.png)
+
+**Step by step** replays a request from the audit log. Here finance has rejected it once, and after the resubmission the branch from IT waits for the one from finance.
+
+![The replay of an equipment request at step 4 of 4: one branch waits at the join and the other is at the finance review in round 2](docs/step-by-step.png)
+
+**How it is checked** walks every path of a process before it can be published. In this draft, a cheap trip skips the finance review, and the join waits for it for ever.
+
+![The four checks of a draft: the third has failed, and the diagram marks the join and the branch that never arrives](docs/how-checked.png)
+
+**Load** shows the calls of the last minute above the measured [load tests](#load-tests). SQLite and PostgreSQL did not run on equal terms there, and [docs/bench/phase4.md](docs/bench/phase4.md) says why.
+
+![The Load view: calls in each second of the last minute, the time of each tool, and the load tests before and after the rework](docs/load.png)
 
 ## Architecture
 
@@ -132,6 +152,12 @@ Two tabs above the diagram show the inside of the engine:
 - **How it is checked**, on a process, shows the four checks before publishing, how much work the search took, and every path that it walked. Choose a path to play it. On a defective draft, it opens on a path that gets stuck, and marks the join and the branch that never arrives.
 
 A prompt has one line for each resource that it reads, with the name of the prompt. `design_process` reads nothing, so it has none.
+
+The recording and the four pictures at the top are made from nothing by one command. It takes about two minutes and needs Google Chrome and `ffmpeg`:
+
+```sh
+uv run python -m bench.pictures
+```
 
 ## HTTP
 
