@@ -11,7 +11,7 @@ from office import Office
 from sqlalchemy import URL, select
 from test_cli import flowforge
 
-from flowforge.store import Store
+from flowforge.store import Store, begin_to_use_outbox, is_outbox_used, undelivered
 from flowforge.store.schema import metadata
 
 pytestmark = pytest.mark.postgres(reason="it is the target")
@@ -98,6 +98,31 @@ def test_a_target_with_a_request_or_a_process_is_refused(
     assert result.returncode == 1 and "not empty: 'processes' has rows" in result.stderr
     assert "Nothing was copied" in result.stderr and "Traceback" not in result.stderr
     assert office.dump() == before
+
+
+@pytest.mark.parametrize("used_by", [("file",), ("target",), ("file", "target")])
+def test_a_worker_that_ever_ran_on_either_side_does_not_stop_a_copy(
+    original: Office, path: Location, tmp_path: Path, used_by: tuple[str, ...]
+) -> None:
+    """The copy goes on writing for that worker, and every message that is left arrives."""
+    target = Store(path)
+    target.initialize()
+    for side, store in (("file", original.store), ("target", target)):
+        if side in used_by:
+            with store.write() as tx:
+                begin_to_use_outbox(tx)
+    target.reset()
+    original.approve("maya", "REQ-0004")
+    original.approve("fiona", "REQ-0004")  # which notifies
+    with original.store.read() as tx:
+        waiting = undelivered(tx, 10)
+    assert bool(waiting[0]) == ("file" in used_by)
+
+    result = copy(original, path, tmp_path)
+    assert result.returncode == 0, result.stderr
+    with target.read() as tx:
+        assert is_outbox_used(tx)
+        assert undelivered(tx, 10) == waiting
 
 
 def test_a_database_of_something_else_is_refused_and_gets_no_table(
