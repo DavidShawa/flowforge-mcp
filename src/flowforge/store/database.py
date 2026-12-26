@@ -215,6 +215,11 @@ def _create(conn: Connection) -> None:
     add_missing_texts(conn)
 
 
+def database_name(tx: Tx) -> str:
+    """The database that carries the data, as people call it."""
+    return f"SQLite {tx.scalar(select(func.sqlite_version()))}"
+
+
 _all_users = select(
     func.json_group_array(
         func.json_array(users.c.id, users.c.name, users.c.department_id, func.json(users.c.roles))

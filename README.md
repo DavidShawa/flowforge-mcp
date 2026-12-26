@@ -118,7 +118,9 @@ uv run flowforge watch
 
 Open <http://127.0.0.1:8321> beside the MCP client. The page follows the newest call: the process as it is drawn, the request as it moves, who holds it, who handed it to whom, who was reminded, and which calls were refused. It is read-only. It starts in Chinese, and the button at the bottom left switches to English.
 
-**Calls**, at the top left, lists the newest 100 tool calls, resource reads and prompts while they happen, each with its caller, outcome, time and size. Open one to see how the server handled it:
+**Load**, at the top left, shows how much is stored, how many calls came in each second of the last minute, how long each tool took, how many calls were refused because they came too late or found the database busy, and the measured load tests side by side.
+
+**Calls**, beside it, lists the newest 100 tool calls, resource reads and prompts while they happen, each with its caller, outcome, time and size. Open one to see how the server handled it:
 
 - The six stages in order: identity, role, rehearsal, confirmation, execution and audit. Each has its time, drawn to scale, and its conclusion. A stage that the call did not need or did not reach says so, and a refused call shows where it was stopped.
 - For a change that needs a confirmation, the fingerprint of the rehearsal beside the one at execution, and whether they match.
@@ -300,6 +302,8 @@ The endpoints are read-only and need no token. `serve-http` has them on port 832
 | `GET /api/processes/{key}/versions/{no}/paths` | The four checks of a version, drafts included, and the paths that they walked |
 | `GET /api/audit?limit=50` | The newest audit rows, up to 200, and how many there are in total |
 | `GET /api/pipeline?limit=100` | How the newest calls went, up to 200, newest first |
+| `GET /api/telemetry` | How much is stored, and the load of the last minute |
+| `GET /api/telemetry/runs` | The load tests in `docs/bench/`, side by side |
 
 ```sh
 curl http://127.0.0.1:8322/health
@@ -320,6 +324,15 @@ Two answers can leave something out, so that they stay small:
 - `/paths` has 256 `runs` at most, and only as many as fit into 500 kB. Those with a defect come before others when there is not room for all. `runs_explored` counts all that were walked. The issues of the four `levels` come on top.
 
 A call in `/api/pipeline` has `kind` (`tool`, `resource` or `prompt`), `name`, `resource` (the URI that was read), `actor_id`, `outcome`, `error_code` and `is_error`. Its `pipeline` has the client, `result_bytes`, `total_ms` and always all six `stages`. The `status` of a stage is `passed`, `stopped`, `not_needed` or `not_reached`. `pipeline` is null for a call from before the stages were measured.
+
+`/api/telemetry` covers the last 60 whole seconds, and its numbers come from the audit log:
+
+- `calls_of_each_second` starts with the oldest second. A second is null when it was not read, because one update reads 5,000 calls at most. `calls_per_second` is the average of the last five seconds.
+- `tools` has the median and the p99 of each tool, in milliseconds. This is the time in the server, without the network, the MCP protocol, the commit and the wait for a person to confirm. With fewer than 100 calls, the p99 is the slowest one.
+- `invalid_state` counts the calls for which a task or a process was no longer in the right state. Usually someone else was faster, but the log cannot tell that from a caller who was simply late.
+- `busy` counts the calls that waited for the database and gave up. A call whose audit row could not be written either is not in it.
+
+`measured` in `/api/telemetry/runs` is null for a load test that has no report yet.
 
 ## Tools
 

@@ -116,11 +116,13 @@ src/flowforge/
 		board.py         一次事务读出页面要的全部内容
 		layout.py        流程图布局，纯函数
 		pipeline.py      最近的调用各自走完了哪些阶段
+		telemetry.py     库里有多少数据，最近一分钟的负载
+		runs.py          docs/bench/ 里几份压测报告的并排比较
 		steps.py         一张单据从审计记录逐步重放，以及结果和数据库是否一致
 		paths.py         一个流程版本的四级检查和走过的路径
 		fitting.py       长答案只留装得下的部分
 		stream.py        事件流：先发整块内容，再只发变化
-		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，place.js 决定地址里的第几步算不算数，answers.js 记住已经读过的答案，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
+		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，place.js 决定地址里的第几步算不算数，answers.js 记住已经读过的答案，load.js 是负载与规模，views.js 在三个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
 	__main__.py          flowforge serve | serve-http | worker | deliveries | resend | watch | set-password | sign-ins | verify | reset
 tests/
@@ -866,6 +868,10 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **这两个视图什么时候读**：打开时读一次。单据或流程版本变了，页面手里换成新的对象，才再读。拖动滑块不发请求。打开它们会关掉“跟随最新动态”，免得页面自己跳走。它们有自己的地址，例如 `#request/REQ-0001/steps/3`。
 - **哪些是 prompt**：prompt 读的每个资源各有一行审计，`detail.prompt` 是它的名字。这样的行 `kind` 是 `prompt`，`name` 是 prompt 的名字，`resource` 是读的 URI。不读数据的 `design_process` 没有行。记名字之前写的旧行仍显示为 `resource`，因为看不出来。
 - **这个查询的成本**：从审计表的末尾往回读，读够就停，每行再按主键取一次阶段记录。不给总数，因为数一遍要读完整张表。实测取 100 行，库里有一千行和一百万行时中位数都是 0.7 毫秒，包括解析。
+- **负载从哪里来**：“负载”视图的实时数字都取自 `audit_log` 和 `audit_log_stats`，没有加表、列或索引，写入的一方也不多做事。每秒调用数按审计行的 `at` 数，它是写这一行之前的时刻，不是调用开始的时刻。用时是各阶段之和，不算 `confirmation`，因为它可能包含人考虑的时间，也不含 SDK、网络和提交。`INVALID_STATE` 多半是别人先办了，但日志分不出真的争抢和单纯的晚到。`BUSY` 只数得到后来写下了审计行的那些，所以是下限。
+- **负载怎么读**：`at` 没有索引，加一个会让每次调用都多写一次。所以 `telemetry.py` 的 `LoadMeter` 记住最近一分钟，每次只按主键读上次之后的行。第一次从表尾往回读，读到一分钟前就停。一次最多读 5000 行，更早的几秒就标为没读到，不当作零。审计行数取最大的编号：SQLite 的编号连续，这张表也从不删行。PostgreSQL 的序列会断号，提交顺序也不等于编号顺序，接入时这两处都要改。
+- **负载多久读一次**：答案只含整秒，在下一个整秒之前一直有效，所以打开的页面再多，一秒也只读一次库。页面在视图打开时和事件流说有变化时才问，之后每秒问一次，直到满一分钟没有调用。没人看就不读。
+- **压测的数字**：`runs.py` 只从 `docs/bench/` 的报告里取数，不自己算。`phase4_pg.json` 出现之前，PostgreSQL 一栏是空的。打包时这个目录会复制进 `flowforge/bench_reports`，所以容器里也有。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
 - **文字**：服务端只给数据和代码，两种语言的文字都在 `words.js`。有测试保证每个校验码、每个工具、每个阶段和每种结论都有对应的文字。流程名、客户端自报的名字等内容只作为纯文本插入页面。
 
@@ -886,6 +892,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `/api/processes/{key}/versions/{no}/paths` | 一个版本的检查和走过的路径，见 7.1 节 | 不要 |
 | `/api/audit?limit=50` | 最新的审计记录，`limit` 是 1 到 200 | 不要 |
 | `/api/pipeline?limit=100` | 最新的调用各自走完了哪些阶段，`limit` 是 1 到 200，见 7.1 节 | 不要 |
+| `/api/telemetry` | 库里有多少数据，最近一分钟的负载，见 7.1 节 | 不要 |
+| `/api/telemetry/runs` | 几份压测报告的并排比较，见 7.1 节 | 不要 |
 
 - **怎么装在一起**：外层是 SDK 的 Starlette 应用，因为它要管自己的启动和停止。页面和 REST 挂在它的 `/` 下面。
 - **REST 和页面同一份数据**：两者都调 `board.py` 和 `pipeline.py`，所以不会各说各话。单据里的任务用 `views.py` 的 `TaskView`，字段和 `get_instance` 的一样，只少一个 `node_name`，因为节点名在流程版本里已经有了。`steps` 里的 `approved_by` 和 `waiting_for` 与 `get_instance` 的 `current_nodes` 同名同义，只是 `steps` 列出全部节点，见 7.1 节。`watch` 也有同样的 REST 接口。REST 只有 GET，其他方法返回 405。

@@ -5,10 +5,11 @@ import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
 import { h, icon, render } from "./dom.js";
 import { follow, showConnection } from "./feed.js";
 import { clock, moment, number } from "./format.js";
+import { refreshLoad, translateLoad } from "./load.js";
 import { hidePlayer, stop } from "./player.js";
 import { placeIn } from "./place.js";
 import { drawSteps } from "./steps.js";
-import { isView, onCalls, openView, writeAddress } from "./views.js";
+import { isView, openedView, openView, writeAddress } from "./views.js";
 import { allOf, anyOf, sentence, switchLanguage, t } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,7 +23,7 @@ let drawn = { key: null, nodes: new Set() };
 let drawing = 0; // counts drawings, so that an older one can tell it has been replaced
 const unseen = new Set();
 
-// --- The page around both views ---
+// --- The page around the views ---
 
 /** The words that are always on the page. The rest is written when it is drawn. */
 function writeShell() {
@@ -44,6 +45,7 @@ $("language").addEventListener("click", () => {
   writeShell();
   openView();
   translateCalls();
+  translateLoad();
   if (!board) return;
   drawLists();
   drawStage();
@@ -293,7 +295,7 @@ function shownVersion(process) {
 }
 
 function railLink(subject, isNew, ...content) {
-  const here = !onCalls() && address(subject) === address(selected);
+  const here = openedView() === "board" && address(subject) === address(selected);
   return h(
     "li",
     {},
@@ -355,7 +357,8 @@ function standing(request) {
 
 async function drawStage(route = []) {
   const mine = ++drawing;
-  if (onCalls()) return refreshCalls(nameOf);
+  if (openedView() === "calls") return refreshCalls(nameOf);
+  if (openedView() === "load") return refreshLoad();
   const canvas = $("canvas");
   canvas.removeAttribute("aria-busy");
   $("stage").classList.toggle("empty", !selected);

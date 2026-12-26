@@ -333,6 +333,58 @@ const en = {
   unknown: "Unknown",
   transport: "Transport",
   transports: { stdio: "stdio", http: "HTTP" },
+
+  load: "Load",
+  loadTitle: "Load and scale",
+  loadLead:
+    "What the database holds, and how the server answered the calls of the last minute. The numbers come " +
+    "from the audit log and are up to a second old.",
+  loadNotRead: "The load could not be read. The page tries again with the next change.",
+  testsNotRead: "The measured runs could not be read. Reload the page to try again.",
+  storedDatabase: "Database",
+  storedRequests: "Requests",
+  storedRows: "Audit rows",
+  callsPerSecond: "Calls per second",
+  averageOf: (seconds) => `on average over the last ${seconds} seconds`,
+  inTheLast: (seconds, calls, most) => `${calls} calls in the last ${seconds} s, at most ${most} in one second`,
+  noLoad: "No calls in the last minute",
+  notRead: (seconds) => `So many calls came at once that only the last ${seconds} s were read. All numbers up to the load tests cover just these.`,
+  secondAt: (time, calls) => `${time}: ${calls} calls`,
+  minuteAgo: "60 s ago",
+  now: "now",
+  callsChart: (now, most) => `Calls in each second of the last minute. ${now} per second now, ${most} at most.`,
+  refusedCalls: "Refused calls",
+  invalidState: "Too late",
+  invalidStateMeans:
+    "The task or process was no longer in the state that the call needs. Usually someone else was faster.",
+  busy: "Database busy",
+  busyMeans:
+    "The call waited for the database and gave up. It is not counted when its audit row could not be written either.",
+  latency: "Time per tool",
+  latencyMeans:
+    "Time in the server, without the network, the MCP protocol and the wait for a person to confirm. With fewer " +
+    "than 100 calls, p99 is the slowest one.",
+  latencyColumns: ["Tool", "Calls", "Median", "p99"],
+  latencyScale: (most) => `0 to ${most}`,
+  tests: "Measured load tests",
+  testsLead:
+    "Many clients at once over HTTP. They measured the times themselves, so these include the network, the " +
+    "protocol and the refused calls. Every number comes from a report in docs/bench/.",
+  testNames: { before: "Before the rework", sqlite: "SQLite, after it", postgres: "PostgreSQL" },
+  notMeasuredYet: "Not measured yet",
+  testMetrics: {
+    throughput: "Successful calls per second",
+    median: "Median time of a call",
+    p99: "p99 time of a call",
+    busy: "Calls refused with BUSY",
+  },
+  range: (least, most) => `${least} to ${most}`,
+  shareOf: (part, whole) => `${part} of ${whole}`,
+  testColumns: ["Run", "Measured on", "Machine", "Dataset", "Load", "Report"],
+  machine: ({ cpu, cores, memory_gb, system }) => `${cpu}, ${cores} cores, ${memory_gb} GB, ${system}`,
+  datasetOf: (requests, rows) => `${requests} requests, ${rows} audit rows`,
+  runsOf: (runs, seconds, clients, reads) =>
+    `${runs} runs of ${seconds} s, ${clients} clients, ${reads}% look-ups`,
 };
 
 const PROBLEMS = {
@@ -672,6 +724,51 @@ const zh = {
   unknown: "未知",
   transport: "传输方式",
   transports: { stdio: "stdio", http: "HTTP" },
+
+  load: "负载",
+  loadTitle: "负载与规模",
+  loadLead: "数据库里有多少数据，server 最近一分钟怎样回答调用。数字取自审计记录，最多晚一秒。",
+  loadNotRead: "没能读到负载数据，下次有变化时会再试。",
+  testsNotRead: "没能读到压测结果，刷新页面可以再试。",
+  storedDatabase: "数据库",
+  storedRequests: "单据",
+  storedRows: "审计记录",
+  callsPerSecond: "每秒调用数",
+  averageOf: (seconds) => `最近 ${seconds} 秒的平均值`,
+  inTheLast: (seconds, calls, most) => `最近 ${seconds} 秒共 ${calls} 次调用，最多的一秒有 ${most} 次`,
+  noLoad: "最近一分钟没有调用",
+  notRead: (seconds) => `一下子来的调用太多，只读了最近 ${seconds} 秒。压测结果以上的数字都只算这几秒。`,
+  secondAt: (time, calls) => `${time}：${calls} 次调用`,
+  minuteAgo: "60 秒前",
+  now: "现在",
+  callsChart: (now, most) => `最近一分钟里每一秒的调用数。现在每秒 ${now} 次，最多 ${most} 次。`,
+  refusedCalls: "被拒绝的调用",
+  invalidState: "晚了一步",
+  invalidStateMeans: "任务或流程已经不在这次调用需要的状态，多半是别人先办了。",
+  busy: "数据库忙",
+  busyMeans: "等不到数据库，放弃了。如果连审计记录也没能写下，就不算在内。",
+  latency: "各工具用时",
+  latencyMeans: "在 server 里花的时间，不含网络、MCP 协议和等人确认的时间。不到 100 次调用时，p99 就是最慢的那次。",
+  latencyColumns: ["工具", "调用数", "中位数", "p99"],
+  latencyScale: (most) => `0 到 ${most}`,
+  tests: "压测结果",
+  testsLead:
+    "许多客户端同时通过 HTTP 调用。时间由客户端测得，包含网络和协议，也算上被拒绝的调用。所有数字都取自 docs/bench/ 里的报告。",
+  testNames: { before: "改造前", sqlite: "改造后，SQLite", postgres: "PostgreSQL" },
+  notMeasuredYet: "还没有测",
+  testMetrics: {
+    throughput: "每秒成功的调用数",
+    median: "一次调用用时的中位数",
+    p99: "一次调用用时的 p99",
+    busy: "因 BUSY 被拒绝的调用",
+  },
+  range: (least, most) => `${least} 到 ${most}`,
+  shareOf: (part, whole) => `${whole} 次中的 ${part} 次`,
+  testColumns: ["压测", "测量时间", "机器", "数据量", "压力", "报告"],
+  machine: ({ cpu, cores, memory_gb, system }) => `${cpu}，${cores} 核，${memory_gb} GB，${system}`,
+  datasetOf: (requests, rows) => `${requests} 张单据，${rows} 条审计记录`,
+  runsOf: (runs, seconds, clients, reads) =>
+    `${runs} 轮，每轮 ${seconds} 秒，${clients} 个客户端，${reads}% 是查询`,
 };
 
 const REMEMBERED = "flowforge-language";

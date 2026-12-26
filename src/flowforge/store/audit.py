@@ -3,6 +3,7 @@
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
+from itertools import takewhile
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, and_, func, insert, or_, select
@@ -46,6 +47,17 @@ class LogPlace:
 
     id: int
     at: datetime
+
+
+@dataclass(frozen=True)
+class CallTiming:
+    """What the numbers about the load are made from."""
+
+    id: int
+    at: datetime
+    tool: str
+    error_code: str | None
+    stages: list[dict[str, Any]] | None  # None when older code wrote the row
 
 
 def insert_audit(tx: Tx, entry: AuditEntry) -> int:
@@ -178,7 +190,33 @@ def newest_calls(tx: Tx, limit: int) -> list[tuple[int, AuditEntry, CallStats | 
     ]
 
 
+def newest_timings(tx: Tx, after: LogPlace | None, since: datetime, limit: int) -> list[CallTiming]:
+    """The calls after that row, newest first. None means the start of the log.
+
+    It reads from the end of the log and stops at the first call from before `since`, because the
+    log has no index on the time.
+    """
+    rows = tx.execute(
+        select(
+            audit_log.c.id,
+            audit_log.c.at,
+            audit_log.c.tool,
+            audit_log.c.error_code,
+            audit_log_stats.c.stages,
+        )
+        .join_from(
+            audit_log, audit_log_stats, audit_log_stats.c.audit_id == audit_log.c.id, isouter=True
+        )
+        .where(audit_log.c.id > (after.id if after else 0))
+        .order_by(audit_log.c.id.desc())
+        .limit(limit)
+    )
+    timings = (CallTiming(*row) for row in rows)
+    return list(takewhile(lambda timing: timing.at >= since, timings))
+
+
 def newest_audit_id(tx: Tx) -> int:
+    """Also how many rows there are: SQLite numbers them without a gap, and none is ever deleted."""
     return tx.scalar(select(func.max(audit_log.c.id))) or 0
 
 

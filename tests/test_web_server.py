@@ -301,6 +301,8 @@ def test_rest_refuses_writes(empty_url: str, method: str) -> None:
         "api/processes/purchase_approval/versions/1/paths",
         "api/audit",
         "api/pipeline",
+        "api/telemetry",
+        "api/telemetry/runs",
     )
     for address in addresses:
         assert fetch(f"{empty_url}/{address}", method=method, data=b"{}")[0] == 405
@@ -315,6 +317,7 @@ PAGE = (
     "api/requests",
     "api/audit",
     "api/pipeline",
+    "api/telemetry",
 )
 OPEN_TO_ALL = ("--host", "0.0.0.0")
 DANA = {"Authorization": "Bearer fake-demo-token-dana"}
