@@ -314,6 +314,8 @@ The third view: how much is stored, the last minute, and the measured load tests
 - **Refused calls:** Two figures with their error codes. They are Ink and not red, because a count of zero is the good news here.
 - **Time per tool:** A table. A Printing Blue dot is the median, an Ink tick is the p99, and the table heads show both marks. All tools share one scale. On a phone, the drawing goes below the numbers.
 - **Load tests:** Four measures with one bar for each run, always in the same order. The value stands above its bar. A run that nobody has measured has a dashed Strong Rule box and says so. A table names the date, the machine, the data and the report of each run.
+- **Several servers:** Three measures, each with a pair of bars for 1, 4 and 8 servers. SQLite is Strong Rule and PostgreSQL Printing Blue, always in this order and with their names. The bar is the median, and an Ink line across it is the range. `BUSY` has numbers and no bars, because a tenth of a percent would fill one. The finding stands above in one sentence at 700, and the unequal terms below.
+- **Races:** One column for each race, with the number that succeeded as a figure at Title size. Below it are the calls that came too late and those that found the database busy.
 
 ### Inside the Engine
 Two index tabs stand on the top edge of the diagram: how it stands, and how the engine came to it. The current tab is Sheet with a Rule border and joins the sheet below. The second one replaces the deck and adds a strip.

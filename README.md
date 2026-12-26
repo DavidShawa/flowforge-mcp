@@ -335,7 +335,7 @@ The endpoints are read-only and need no token. `serve-http` has them on port 832
 | `GET /api/audit?limit=50` | The newest audit rows, up to 200, and how many there are in total |
 | `GET /api/pipeline?limit=100` | How the newest calls went, up to 200, newest first |
 | `GET /api/telemetry` | How much is stored, and the load of the last minute |
-| `GET /api/telemetry/runs` | The load tests in `docs/bench/`, side by side |
+| `GET /api/telemetry/runs` | The load tests and the races in `docs/bench/`, side by side |
 
 ```sh
 curl http://127.0.0.1:8322/health
