@@ -169,6 +169,12 @@ async def test_every_tool_is_listed_with_what_an_agent_needs(store: Store) -> No
         "resubmit_request",
         "transfer_task",
     }
+    # Only these bring a request to a step that notifies, which an outside system can hear of.
+    assert {name for name, hint in hints.items() if hint.open_world_hint} == {
+        "start_process_instance",
+        "approve_request",
+        "resubmit_request",
+    }
 
 
 async def test_every_registered_tool_has_a_policy_row(store: Store) -> None:

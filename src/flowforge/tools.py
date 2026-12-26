@@ -713,6 +713,9 @@ def get_audit_log(
 READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 ADDS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 REPLACES = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
+# These can bring a request to a step that notifies, and a worker can tell an outside system of it.
+STARTS = ADDS.model_copy(update={"open_world_hint": True})
+MOVES = REPLACES.model_copy(update={"open_world_hint": True})
 
 TOOLS: Mapping[Callable[..., ToolResult[Any]], ToolAnnotations] = {
     get_definition_schema: READS,
@@ -722,11 +725,11 @@ TOOLS: Mapping[Callable[..., ToolResult[Any]], ToolAnnotations] = {
     publish_process: REPLACES,
     create_draft_from_published: ADDS,
     get_process: READS,
-    start_process_instance: ADDS,
+    start_process_instance: STARTS,
     list_pending_approvals: READS,
-    approve_request: REPLACES,
+    approve_request: MOVES,
     reject_request: REPLACES,
-    resubmit_request: REPLACES,
+    resubmit_request: MOVES,
     get_instance: READS,
     search_requests: READS,
     transfer_task: REPLACES,
