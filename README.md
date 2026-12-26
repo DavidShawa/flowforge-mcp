@@ -200,6 +200,47 @@ The client sends one as `Authorization: Bearer TOKEN`.
 
 The automated tests sign in with the OAuth client of the MCP Python SDK. By hand, the same client signed in two people through Chrome, and the MCP Inspector 2.20 signed in from its command line. Claude Code was tested over HTTP with fixed tokens, but not with sign-in yet. [Clients](#clients) has the details.
 
+## Telling an outside system
+
+When a request reaches a notification step, the server can tell one system outside of it, such as a chat or a ticket system. This is off until whoever runs the server names that system:
+
+```sh
+export FLOWFORGE_WEBHOOK_URL=https://hooks.example/flowforge
+export FLOWFORGE_WEBHOOK_SECRET=replace-this-secret
+uv run flowforge serve-http   # sends while it serves
+uv run flowforge worker       # or only sends, beside servers without these two variables
+```
+
+Without them, the server connects to nothing outside. No process definition and no tool argument can name an address. An address has to be http or https, redirects are not followed, and a proxy set in the environment is not used.
+
+Each notification is one POST. It has ids only, never a value from a form:
+
+```json
+{"event_id": "0b0e7c52-…", "instance_id": "REQ-0001", "node_id": "notify_office", "recipient_ids": ["olivia"]}
+```
+
+| Header | What it has |
+| --- | --- |
+| `Idempotency-Key` | The same as `event_id`. It stays the same when the message is sent again |
+| `X-Flowforge-Signature` | `sha256=` and the HMAC-SHA256 of the body with the secret, in hexadecimal digits. Check it before you trust the body |
+
+**Every committed notification is delivered at least once, with a key to deduplicate.** The message is stored in the same transaction as the notification, so a rehearsal or a dry run sends nothing. A worker that dies between sending a message and recording it leaves the message to be sent again a minute later. The receiver has to drop a key that it has seen. The order is not guaranteed. "Delivered" ends when a message has failed five times, see below.
+
+Any status from 200 to 299 within five seconds counts as delivered. After a failure, the next try comes after 10 seconds, 1 minute, 10 minutes and 1 hour. After the fifth failure the message stays as failed until you send it again:
+
+| Command | What it does |
+| --- | --- |
+| `flowforge deliveries` | Counts and lists the messages that failed or still wait, with the last error |
+| `flowforge resend ID` | Sends a failed message again, with five new tries. Takes several ids |
+| `flowforge resend --all-failed` | The same for every failed message |
+
+- Several workers can run at once. Each message is claimed by one of them.
+- Messages are stored also while no address is set. The first worker with an address sends all that have waited until then.
+- Reminders are not sent.
+- `flowforge reset` also deletes the messages that still wait.
+
+`uv run python -m bench.outbox` shows the guarantee with real processes. It takes 600 requests to a notification, kills two workers ten times with SIGKILL, and rehearses 100 more approvals without confirming them. In four runs on 2026-12-26, all 600 notifications arrived each time. 9 or 10 of them arrived twice, each with the key and the body of the first time, and nothing arrived for a rehearsal.
+
 ## Clients
 
 The server follows the protocol and has no code for any one client. "Tested" means that somebody saw it work. The tests of the SDK client run with every change.
@@ -387,7 +428,7 @@ uv run flowforge verify               # every request
 uv run flowforge verify --sample 500  # 500 of them, picked at random
 ```
 
-It opens the file read-only, also when an older version made it, and a server can go on working meanwhile. It ends with status 1 when a request is **mismatched**: the stored state, the engine or the log disagrees with the others. A request is **unverifiable** when its start is not in the log, when this version cannot read one of its rows, or when the people or roles of the company have changed so that the engine would ask others today. Rows from before the log kept the first form take it from the first resubmission, or else from the stored request, and the output counts the latter. Reminders, search texts and idempotency keys do not come from the engine, so they are not compared.
+It opens the file read-only, also when an older version made it, and a server can go on working meanwhile. It ends with status 1 when a request is **mismatched**: the stored state, the engine or the log disagrees with the others. A request is **unverifiable** when its start is not in the log, when this version cannot read one of its rows, or when the people or roles of the company have changed so that the engine would ask others today. Rows from before the log kept the first form take it from the first resubmission, or else from the stored request, and the output counts the latter. Reminders, search texts, idempotency keys and the messages to an outside system do not come from the engine, so they are not compared.
 
 If an OpenTelemetry exporter is installed, each stage is also a span under the one that the MCP SDK makes for the message.
 
@@ -436,7 +477,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **It does not run on PostgreSQL.** [docs/bench/postgres.md](docs/bench/postgres.md) lists what a port has to change.
 - **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
-- **Messages stay inside.** Notifications and reminders are records in the database. No email or chat message is sent.
+- **Messages stay inside unless you name a receiver.** Notifications and reminders are records in the database. No email or chat message is sent. One outside system can be told of notifications, see [Telling an outside system](#telling-an-outside-system). There is one for the whole server, not one for each process.
 - **A request cannot be withdrawn.** It ends only when it is completed.
 - **The validator can refuse a process for a path that no request takes.** With `resubmission` set to `continue`, a rejected request can come back with other values and does not choose its path again. So two gateways that test the same field have to agree only when no approval lies between them. With an approval between them, forks and joins have to pair up for every combination of their branches. With `reroute`, all gateways on a path read the same values, so approvals make no difference. In rare cases the validator is still too strict, for example when only a date between two neighbouring days would lead to a path.
 

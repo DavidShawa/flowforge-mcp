@@ -80,12 +80,14 @@ src/flowforge/
 		database.py      Store：事务、建表、写入种子数据，以及 load_directory()
 		processes.py     流程和版本，published_definition()
 		instances.py     单据的读写，还有通知、催办、幂等键
+		outbox.py        发件箱：要告诉外部系统的通知，认领、记结果、重发
 		visibility.py    谁能看哪些单据，以及用到这条规则的查询
 		audit.py         审计记录
 		feed.py          Watcher：发现任何进程的提交，给订阅和实时页面用
 		history.py       从审计记录还原一笔单的表单和命令，重放后和存下的状态比较
 		confirmations.py 确认令牌
 		sign_ins.py      登录用的五张表：密码、客户端、登录、token、登录记录
+	delivery.py          把发件箱里的通知发给外部系统，见 7.3 节
 	views.py             单据、任务和审计行的返回形状。工具和页面共用
 	usecases/            每个工具一个函数，加上只给资源用的几个
 		authoring.py     建草稿、改草稿、校验、发布、派生新草稿，读流程和定义的 schema
@@ -120,7 +122,7 @@ src/flowforge/
 		stream.py        事件流：先发整块内容，再只发变化
 		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，place.js 决定地址里的第几步算不算数，answers.js 记住已经读过的答案，views.js 在两个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
-	__main__.py          flowforge serve | serve-http | watch | set-password | sign-ins | verify | reset
+	__main__.py          flowforge serve | serve-http | worker | deliveries | resend | watch | set-password | sign-ins | verify | reset
 tests/
 README.md                英文说明
 docs/demo.md             手动演示步骤，有测试照着跑
@@ -137,6 +139,7 @@ docs/bench/baseline.json 改性能之前测到的基线
 
 - `core` 不依赖外面的任何模块。
 - `audit_detail` 只依赖 `core`。写审计的 `usecases` 和 `calls`，读审计的 `store` 和 `web`，都经过它。
+- `delivery` 只依赖 `store`，只有 `__main__` 用它。工具和用例不知道有没有外部系统。
 - `store` 依赖 `core` 和 `audit_detail`。`views` 依赖 `core` 和 `store`。
 - `usecases` 用 `views` 拼返回值。`web` 也用 `views`，但不用 `usecases`。页面只读数据，用例是给工具用的。
 - `signin` 依赖 `identity` 和 `store`。`calls` 只用它的类型。
@@ -688,6 +691,7 @@ README 写明了这两点。
 下面这些不是重放的产物，改了它们 `verify` 不会发现：
 
 - 催办：`reminders`、`reminder_recipients`。
+- 发件箱：`outbox`。
 - 检索用的 `instance_texts`，以及 `idempotency_keys`、`audit_log_stats`。
 - 审计行里重放用不到的部分：时间、重新提交的 `changes`、查询、被拒绝和失败的调用、对流程的操作。
 - 重放所依据的流程定义、用户和部门。改了它们，只有让某笔单走法不同时才看得出来，而且说的是那笔单不一致或无法验证。
@@ -728,7 +732,7 @@ README 写明了这两点。
 
 - **待办** `list_pending_approvals`：被催过的任务在前，其余按单据从旧到新，默认 20 条，最多 50 条，`total_waiting` 说一共有多少条。排序用单据的先后，不用任务等了多久，因为任务什么时候开始等只有审计日志知道。`applicant` 按申请人的编号或名字的一部分筛选，`process_key` 按流程筛选，`total_waiting` 只算符合筛选的。没列完时，`note` 让 agent 把最后一条的任务编号填进 `after` 再调一次，直到 `note` 说列表到头了。`after` 指的任务不必还在等待，处理完一页再往下看也接得上。两次调用之间新来的任务或刚被催的任务可能排到前面去，最后一页的 `note` 会提醒这一点。每条都有 `round`，重新提交过的单据还有 `resubmitted`，说明审批是从头开始还是接着走。
 - **检索** `search_requests`：按状态、流程、和我的关系、文字筛选，条件都可以不填，填了就要同时满足。文字在单据编号和表单的值里找，不分大小写。新的在前，默认 20 条，最多 50 条，`total_matches` 说一共有多少条。没列完时用最后一笔单的编号作 `after` 接着查，直到 `note` 说列表到头了。人名不在文字检索的范围里，按申请人找待办用 `list_pending_approvals`。
-- **催办** `remind_approvers`：给这笔单上每个还没处理的任务的候选人记一条提醒。他们下次调 `list_pending_approvals` 时看到被催了几次、最近一次是什么时候。没有消息发到 server 外面。催几次都可以，每次记一条。
+- **催办** `remind_approvers`：给这笔单上每个还没处理的任务的候选人记一条提醒。他们下次调 `list_pending_approvals` 时看到被催了几次、最近一次是什么时候。催办不进发件箱，没有消息发到 server 外面。催几次都可以，每次记一条。
 - **审计查询** `get_audit_log`：可以再按人、工具、结果筛选。默认 50 行，最多 200 行。查询本身也会记一行。
 - **意见素材** `get_comment_context`：返回表单、当前步骤、从第几轮起的批准算数和原因、这笔单上已有的意见和转交附言，以及同一条流程、同一步在别的单据上最近的五个决定。别的单据只取调用者看得到的。server 不写意见，写意见的是 agent，用户同意措辞后才能交上去。
 - **干跑** `simulate_request`：调用真正发起时用的 `start()`，再用 `rest_of_path()` 假设人人批准，走到底。真正发起会被拒绝的，这里用同样的错误码拒绝。返回按顺序排列的节点：审批节点带审批人和 `completion`，条件网关带走了哪条线和原因，抄送节点带收件人，`comes_after` 说明哪些是并行的。单据、任务和通知都不会产生，只有一行审计。
@@ -805,6 +809,7 @@ README 写明了这两点。
 | `task_candidates` | `task_id`、`user_id` |
 | `task_handovers` | `task_id` 加 `position` 为主键、`from_user`、`to_user`、`comment` |
 | `notifications` | `id`、`instance_id`、`node_id`、`recipient_id` |
+| `outbox` | `id`（随机）、`instance_id`、`node_id`、`recipient_ids`、`created_at`、`failures`、`next_try_at`、`delivered_at`、`last_error`，见 7.3 节 |
 | `reminders` | `id`、`instance_id`、`at` |
 | `reminder_recipients` | `reminder_id`、`task_id`、`user_id`，三列合起来是主键 |
 | `idempotency_keys` | `user_id` 加 `key` 为主键、`process_key`、`form`（第一次提交的）、`instance_id` |
@@ -823,7 +828,7 @@ README 写明了这两点。
 
 `completion`、`min` 和 `resubmission` 存在定义的 JSON 里，没有加列。以前发布的版本没有这几项，读出来就是 `any`、没有最小值和 `continue`。`resubmission` 是默认值时也不写进去，所以旧代码仍能读这样的定义。含 `reroute` 的定义旧代码读不了，升级后要重启所有进程。
 
-**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。`flowforge verify` 只读，不能建表，就用临时的空表代替缺的 `task_handovers` 和 `instance_routes`。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
+**旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes`、`outbox` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。`flowforge verify` 只读，不能建表，就用临时的空表代替缺的 `task_handovers` 和 `instance_routes`。它不读 `outbox`，所以缺了也不用代替。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
 **并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
 
@@ -893,7 +898,26 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 **Docker**：`Dockerfile` 和 `docker-compose.yml` 已经写好，容器里跑的就是 `serve-http`。数据库放在卷里，端口只对本机开放。容器内监听 0.0.0.0，带 `--with-page`、`--demo-passwords` 和 `--public-url http://127.0.0.1:8322`，对外由 compose 限制在 127.0.0.1。没有 `.env` 也能启动。直接用 `docker run -p 8322:8322` 就没有这层限制，全部数据会对网络公开，谁都能用公开的密码登录，要写成 `-p 127.0.0.1:8322:8322`。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。那是在加登录之前。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。自动测试只验证启动命令和健康检查命令本身。
 
-## 8. 测试的五个接缝
+## 7.3 发件箱：告诉外部系统
+
+单据走到抄送节点时，可以告诉一个外部系统。保证是：**每条已提交的通知至少送达一次，并带一个去重用的键**。不是“恰好一次”：发出去和记下来是两个系统里的两件事，中间总可能崩溃。连续失败五次就停下，等人重发，这是“送达”的边界。
+
+- **同一个事务写入**：`insert_notifications()` 写通知时，每个 `Notified` 事件写一行 `outbox`。预演回滚，这一行也就没了。有没有配置外部系统都写，因为写的进程不知道别的进程有没有配置。所以第一次配置地址时，之前攒下的会全部发出去。
+- **一行有三种状态**：`next_try_at` 有值是在等，`delivered_at` 有值是送到了，两个都空是彻底失败。
+- **认领就是推迟**：`claim_delivery()` 用一条 `UPDATE` 取到期最久的一行，把 `next_try_at` 推到 60 秒后，提交，然后才发送。进程死了不用清理，到时间自然又到期。两个 worker 不会拿到同一行，因为 SQLite 同时只有一个写事务。换成有多个写者的数据库时，要在这一个函数里给里层查询加行锁。
+- **一次只认领一行**：所以一个 worker 崩溃一次最多造成一次重复，代价是一个 worker 的速度受接收端快慢限制。要快就多起几个。
+- **迟到的结果**：超时才返回的失败，要 `next_try_at` 仍是自己认领时的值才记，否则会盖掉别的 worker 的结果。迟到的成功照记，因为接收端确实收到了。
+- **数据库忙的时候**：发完之后记不下来就一直试到认领到期，因为丢了结果就等于多发一次。
+- **行的编号是随机的**：它就是 `Idempotency-Key`。用自增号的话，`flowforge reset` 之后又从 1 开始，接收端会把新通知当成重复的丢掉。
+- **重试**：失败后隔 10 秒、1 分钟、10 分钟、1 小时，第五次失败后停下。只有 2xx 算成功。崩溃不算失败。`flowforge deliveries` 列出没送到的，`flowforge resend` 重发彻底失败的。
+- **地址只来自环境变量** `FLOWFORGE_WEBHOOK_URL` 和 `FLOWFORGE_WEBHOOK_SECRET`。流程定义和工具参数里没有渠道，因为现在只有一个外部系统。不是 http 或 https 的地址启动时就拒绝，不跟随重定向，也不用环境里的代理。日志和报错只写协议、主机和端口，因为路径也可能是密钥。
+- **内容只有编号**：`event_id`、`instance_id`、`node_id`、`recipient_ids`。签名是请求体的 HMAC-SHA256，`event_id` 在请求体里，所以去重的键也受签名保护。
+- **在哪里跑**：`flowforge worker` 单独跑，或者在配置了地址的 `serve-http` 里占一个线程。stdio 的 `serve` 只写不发。收到 SIGTERM 时先记下正在发的那一条再退出。uvicorn 停下后会把信号再发一遍，默认会直接结束进程，所以 `__main__` 换掉了它的处理函数。
+- **`open_world_hint`**：`start_process_instance`、`approve_request` 和 `resubmit_request` 是 true，因为只有它们能让单据走到抄送节点。没有配置时也是 true，理由和总是写入一样。
+
+`bench/outbox.py` 用真的进程验证：600 条通知，两个 worker 被 SIGKILL 十次，一半在接收端回答之前，一半在回答之后，另有 100 次只预演不确认的批准。2026-12-26 在一台机器上跑了四次（实测）：每次 600 条全部送到，9 或 10 条到了两次，键和内容都与第一次相同，预演一条也没有发出。
+
+## 8. 测试的六个接缝
 
 | 层 | 怎么测 | 需要什么 |
 | --- | --- | --- |
@@ -901,6 +925,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
 | `calls`、`tools`、`server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
 | `http` 和 `web` | 起一个真的进程，用 SDK 的 HTTP 客户端和普通 HTTP 请求去连 | 空闲端口 |
+| `delivery` | 测试自己在 127.0.0.1 上起一个接收端，时钟由测试拨动。停止和日志用真的进程测 | 空闲端口 |
 | `signin` | 同上。用 SDK 自带的 OAuth 客户端走完整流程，测试代替人去提交登录页，其余规则用手写的请求一条一条试 | 空闲端口。时间靠改库里的过期时间，或者给 `SignIn` 一个假的时钟 |
 
 几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
@@ -959,6 +984,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - 退出登录后，已经打开的订阅不会立刻断开，要到下一次该发通知、而且那个用户还读得到时才以错误结束，那条通知不会发出去（实测）。新的请求会得到 401。
 - Claude Desktop 没有试过，也不打算试。
 - MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。2026-12-25 又用固定 token 和 stdio 试过列出和读取资源、资源模板和 prompt，都成功。它的网页界面没有打开过。
+
+- 发件箱只对着本机的接收端试过，用的是 http。没有试过 https 的接收端，也没有试过真的外部系统。SIGKILL 只对单独的 `flowforge worker` 做过，没有对带着 worker 的 `serve-http` 做过，两者跑的是同一段代码。
 
 原来的两条设计前提都已实测：
 
