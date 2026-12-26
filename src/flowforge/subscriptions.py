@@ -40,7 +40,7 @@ from flowforge.resources import (
     REQUEST_TIMELINE,
     USER_INBOX,
 )
-from flowforge.store import LogPlace, Tx, Watcher, newest_place
+from flowforge.store import ReadUpTo, Tx, Watcher, newest_place
 from flowforge.usecases.changes import Changes, changes_after
 from flowforge.usecases.guards import (
     check_inbox_visible,
@@ -99,7 +99,7 @@ class Subscriptions(MethodMiddleware):
             OutgoingMiddleware(self._check_delivery),
         ]
         self._followed: dict[object, Sequence[str]] = {}  # by stream, without those of nothing
-        self._last: LogPlace | None = None  # in the audit log, up to where the streams were told
+        self._last: ReadUpTo | None = None  # what the streams were told of
         self._telling = anyio.Lock()  # for whoever moves it
         self._watcher = Watcher(app.store, self._tell)
 
@@ -147,7 +147,7 @@ class Subscriptions(MethodMiddleware):
                 self._last = await to_thread.run_sync(self._newest_place)
             self._followed[stream] = uris
 
-    def _newest_place(self) -> LogPlace | None:
+    def _newest_place(self) -> ReadUpTo | None:
         with self._app.store.read() as tx:
             return newest_place(tx)
 

@@ -1,0 +1,69 @@
+"""Copies a whole SQLite file into an empty PostgreSQL database."""
+
+from collections.abc import Callable
+
+from sqlalchemy import Table, delete, insert, inspect, select, text
+
+from flowforge.store.database import Store, Tx
+from flowforge.store.schema import departments, instance_texts, metadata, users
+
+COPIED_AT_ONCE = 5_000  # rows, which bounds the memory
+SEEDED = {departments, users}  # every new database has these rows
+REBUILT = {instance_texts}
+
+
+class NotCopied(Exception):
+    """The message says why. Both databases have the rows that they had."""
+
+
+def copy_all(source: Store, target: Store, tell: Callable[[str, int], None]) -> None:
+    """Calls `tell` with each table and the number of its rows. Raises NotCopied.
+
+    All rows come from one state of the source and arrive in one transaction, so a copy that does
+    not reach its end leaves none behind.
+    """
+    with source.read() as original:
+        there = _tables(original)
+        if not {"audit_log", "instances"} <= there:
+            raise NotCopied("The file is not a database of flowforge.")
+        with target.read() as tx:
+            _check_empty(tx)
+        target.initialize()
+        with target.write() as tx:
+            tx.execute(text(f"LOCK TABLE {', '.join(metadata.tables)} IN EXCLUSIVE MODE"))
+            _check_empty(tx)  # a server can have begun to use it in between
+            for table in (users, departments):
+                tx.execute(delete(table))
+            for table in metadata.sorted_tables:
+                # An older file lacks a table when nothing that it is for has happened there.
+                if table.name in there and table not in REBUILT:
+                    tell(table.name, _copy(original, tx, table))
+            target.complete(tx)
+            tx.execute(text("ANALYZE"))
+
+
+def _tables(tx: Tx) -> set[str]:
+    return set(inspect(tx.connection()).get_table_names())
+
+
+def _check_empty(tx: Tx) -> None:
+    there = _tables(tx)
+    if others := sorted(there - metadata.tables.keys()):
+        raise NotCopied(
+            f"The target has tables of something else, such as '{others[0]}'. Name a new database."
+        )
+    for table in metadata.sorted_tables:
+        if table.name in there and table not in SEEDED and tx.execute(select(table).limit(1)).all():
+            raise NotCopied(
+                f"The target is not empty: '{table.name}' has rows. Name a new database, or delete "
+                "everything in this one with: flowforge reset"
+            )
+
+
+def _copy(original: Tx, tx: Tx, table: Table) -> int:
+    copied = 0
+    found = original.execute(select(table).execution_options(yield_per=COPIED_AT_ONCE))
+    for rows in found.mappings().partitions():
+        tx.execute(insert(table), [dict(row) for row in rows])
+        copied += len(rows)
+    return copied

@@ -17,12 +17,26 @@ export function applied(board, delta) {
   };
 }
 
+/** Calls that were not there before, oldest first. Null when the history is not the same one. */
+export function newsSince(previous, board) {
+  const last = previous.activity[0];
+  if (!last) return board.activity.toReversed();
+  const kept = board.activity.find((entry) => entry.id === last.id);
+  if (kept ? kept.at !== last.at : (board.activity[0]?.id ?? 0) < last.id) return null;
+  const known = new Set(previous.activity.map((entry) => entry.id));
+  return board.activity.filter((entry) => !known.has(entry.id)).toReversed();
+}
+
 /** The calls to list, newest first. */
 export const listed = (activity, withLookups) =>
   activity.filter((entry) => withLookups || !entry.lookup).slice(0, MOST_ACTIVITY);
 
-/** What either list needs, so that look-ups never push out a call that did something. */
-function newest(activity) {
+/**
+ * What either list needs, so that look-ups never push out a call that did something. A new call can
+ * belong before an old one, because PostgreSQL gives an id before the call is committed.
+ */
+function newest(calls) {
+  const activity = calls.sort((a, b) => b.id - a.id);
   const kept = new Set([...listed(activity, true), ...listed(activity, false)]);
   return activity.filter((entry) => kept.has(entry));
 }

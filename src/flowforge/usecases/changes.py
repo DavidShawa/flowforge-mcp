@@ -1,4 +1,4 @@
-"""What the calls since some row of the audit log have changed, for those who follow it."""
+"""What the calls since some state of the audit log have changed, for those who follow it."""
 
 from dataclasses import dataclass, field
 
@@ -13,12 +13,12 @@ from flowforge.core.state import (
     TaskTransferred,
 )
 from flowforge.policy import POLICY, READ_ONLY
-from flowforge.store import LogPlace, Tx, candidates_of, newest_place, successes_after
+from flowforge.store import ReadUpTo, Tx, candidates_of, newest_place, successes_after
 
 
 @dataclass
 class Changes:
-    last: LogPlace | None  # of the newest audit row that they include
+    last: ReadUpTo | None  # what they include. None when the log is empty
     everything: bool = False  # after a reset, when nobody knows any more what changed
     requests: set[str] = field(default_factory=set)
     inboxes: set[UserId] = field(default_factory=set)
@@ -26,7 +26,7 @@ class Changes:
     published: bool = False
 
 
-def changes_after(tx: Tx, last: LogPlace | None) -> Changes:
+def changes_after(tx: Tx, last: ReadUpTo | None) -> Changes:
     """A call and its row are committed together, so there is no row of a call that was undone."""
     entries = successes_after(tx, last, POLICY.keys() - READ_ONLY)
     changes = Changes(newest_place(tx))

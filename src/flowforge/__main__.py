@@ -25,12 +25,15 @@ from flowforge.server import build_server
 from flowforge.signin import UnfitPassword, set_password
 from flowforge.store import (
     POSTGRES_DRIVER,
+    NotCopied,
     SignInEvent,
     SignInEventName,
     Store,
+    StoreBusy,
     Undelivered,
     Verdict,
     all_instances,
+    copy_all,
     load_directory,
     newest_sign_in_events,
     send_again,
@@ -151,7 +154,26 @@ def main(argv: Sequence[str] | None = None) -> None:
         "reset",
         help="delete all processes, requests, passwords and sign-ins, keep the seed users",
     )
+    copying = commands.add_parser(
+        "copy-to-postgres",
+        help="copy everything from an SQLite file into an empty PostgreSQL database, and verify "
+        "the copy. Changes nothing in the file. Stop its servers first, because what they write "
+        "later is not copied",
+    )
+    copying.add_argument(
+        "--from", dest="source", required=True, type=Path, metavar="FILE", help="the SQLite file"
+    )
+    copying.add_argument(
+        "--to",
+        dest="target",
+        metavar="URL",
+        help="the database, by default the one that FLOWFORGE_DATABASE_URL names. Other users of "
+        "this machine can see a password that is typed here",
+    )
     arguments = parser.parse_args(argv)
+    if arguments.command == "copy-to-postgres":
+        copy_to_postgres(arguments.source, arguments.target)
+        return
 
     location = read_location()
     store = Store(location)
@@ -164,23 +186,28 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def read_location() -> Path | URL:
-    """Complaints never repeat the URL, because it has a password in it."""
     written = os.environ.get("FLOWFORGE_DATABASE_URL")
     if not written:
         return Path(os.environ.get("FLOWFORGE_DB") or "flowforge.db")
+    return postgres_url(
+        written, "FLOWFORGE_DATABASE_URL", "For an SQLite file, set FLOWFORGE_DB instead."
+    )
+
+
+def postgres_url(written: str, source: str, otherwise: str = "") -> URL:
+    """Complaints never repeat the URL, because it has a password in it."""
     try:
         url = make_url(written)
     except (ArgumentError, ValueError):
         url = None
     if url is None or url.drivername not in ("postgresql", POSTGRES_DRIVER) or not url.database:
         sys.exit(
-            "flowforge: FLOWFORGE_DATABASE_URL is not the URL of a PostgreSQL database, such as "
-            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. For an SQLite file, set "
-            "FLOWFORGE_DB instead."
+            f"flowforge: {source} is not the URL of a PostgreSQL database, such as "
+            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. {otherwise}".rstrip()
         )
     if not find_spec("psycopg"):
         sys.exit(
-            "flowforge: FLOWFORGE_DATABASE_URL needs the driver of PostgreSQL. Install flowforge "
+            f"flowforge: {source} needs the driver of PostgreSQL. Install flowforge "
             "with the extra 'postgres', such as with: uv sync --extra postgres"
         )
     return url.set(drivername=POSTGRES_DRIVER)
@@ -399,6 +426,33 @@ def at_least_one(text: str) -> int:
     if not text.isdecimal() or int(text) < 1:
         raise argparse.ArgumentTypeError(f"'{text}' is not a whole number above 0.")
     return int(text)
+
+
+def copy_to_postgres(source: Path, target: str | None) -> None:
+    url = (
+        postgres_url(target, "--to")
+        if target
+        else postgres_url(os.environ.get("FLOWFORGE_DATABASE_URL", ""), "FLOWFORGE_DATABASE_URL")
+    )
+    if not source.is_file():
+        sys.exit(f"flowforge: there is no file {source}. --from names the SQLite file to copy.")
+    copy = Store(url)
+    print(f"Copying {source} to {copy.name}.", flush=True)
+    began = time.perf_counter()
+    try:
+        copy_all(Store(source, read_only=True), copy, print_copied)
+    except NotCopied as refusal:
+        sys.exit(f"flowforge: {refusal} Nothing was copied.")
+    except StoreBusy:
+        sys.exit("flowforge: another process is using one of the databases. Nothing was copied.")
+    except DatabaseError as error:
+        sys.exit(f"flowforge: {error.orig}. Nothing was copied.")
+    print(f"Copied in {time.perf_counter() - began:.1f} s.", flush=True)
+    verify(url, None)
+
+
+def print_copied(table: str, rows: int) -> None:
+    print(f"{rows:>12,}  {table}", flush=True)
 
 
 def verify(location: Path | URL, size: int | None) -> None:

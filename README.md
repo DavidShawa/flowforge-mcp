@@ -300,7 +300,15 @@ uv run flowforge serve-http
 
 Every command then uses that database and ignores `FLOWFORGE_DB`. The server creates its tables at the first start. `flowforge reset` deletes every process and request there too.
 
-On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image does not have the driver, and there is no tool that moves the data of an SQLite file. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
+On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image does not have the driver. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
+
+To move the data of an SQLite file, stop its servers and copy it into an empty database:
+
+```sh
+uv run flowforge copy-to-postgres --from flowforge.db --to postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
+```
+
+It copies every table in one transaction, builds the search texts again, and ends with the check of `flowforge verify`. The exit status is 1 when a request does not match. It never writes to the file, and it refuses a database that has requests, processes or tables of something else. Without `--to`, it takes the database that `FLOWFORGE_DATABASE_URL` names. That keeps the password out of the list of processes, which other users of the machine can read.
 
 ## REST
 
@@ -508,7 +516,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
 - **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
 - **An SQLite file has one writer at a time.** Look-ups run side by side, and writes happen one at a time. Every tool call and every read of a resource writes an audit row, so each has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
-- **Nobody has measured PostgreSQL under load.** The tests show that calls at the same moment do not lose or repeat a change. They do not show how many calls it stands. [docs/bench/postgres.md](docs/bench/postgres.md) lists what is open.
+- **Nobody has looked for the limits of PostgreSQL.** Calls at the same moment do not lose or repeat a change, and the live page and the subscriptions hear of each one. That was measured with 24 clients. How many calls it stands is not known. [docs/bench/postgres.md](docs/bench/postgres.md) lists what is open.
 - **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside unless you name a receiver.** Notifications and reminders are records in the database. No email or chat message is sent. One outside system can be told of notifications, see [Telling an outside system](#telling-an-outside-system). There is one for the whole server, not one for each process.
