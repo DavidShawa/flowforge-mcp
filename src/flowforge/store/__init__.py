@@ -28,7 +28,7 @@ from flowforge.store.audit import (
     successes_on_instances,
     timings_of,
 )
-from flowforge.store.backends import POSTGRES_DRIVER, StoreBusy, lock_sign_ins
+from flowforge.store.backends import POSTGRES_DRIVER, StoreBusy, lock_sign_ins, shown_address
 from flowforge.store.confirmations import (
     ConfirmationToken,
     find_confirmation,
@@ -253,6 +253,7 @@ __all__ = [
     "save_instance",
     "search_audit",
     "send_again",
+    "shown_address",
     "successes_after",
     "successes_on_instances",
     "tasks_awaiting",

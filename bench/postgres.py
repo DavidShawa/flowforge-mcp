@@ -15,9 +15,9 @@ from contextlib import suppress
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import make_url, select, text
+from sqlalchemy import select, text
 
-from bench.dataset import deleted_afterwards, refusals_as_exit
+from bench.dataset import database_url, deleted_afterwards, refusals_as_exit
 from bench.load import holders, with_requests
 from bench.seed import add_seed_options, make_from, say
 from flowforge import store
@@ -104,7 +104,9 @@ def shown(answer: object) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m bench.postgres", description=__doc__)
-    parser.add_argument("--url", required=True, type=make_url, help="of a database that is reset")
+    parser.add_argument(
+        "--url", required=True, type=database_url, help="of a database that is reset"
+    )
     add_seed_options(parser)
     parser.set_defaults(scale=0.05)
     options = parser.parse_args()

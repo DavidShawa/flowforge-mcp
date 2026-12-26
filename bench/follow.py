@@ -26,11 +26,11 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.subscriptions import ResourceUpdated
 from mcp.shared._httpx_utils import create_mcp_http_client
-from sqlalchemy import make_url, select
+from sqlalchemy import select
 
 from bench.callers import Server, callers, logged, serving
 from bench.company import ITEMS
-from bench.dataset import Dataset
+from bench.dataset import Dataset, database_url
 from bench.seed import ADMIN
 from flowforge.core.directory import UserId
 from flowforge.resources import REQUEST
@@ -183,7 +183,7 @@ async def report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m bench.follow", description=__doc__)
-    parser.add_argument("--url", required=True, type=make_url)
+    parser.add_argument("--url", required=True, type=database_url)
     parser.add_argument("--clients", type=int, default=24)
     parser.add_argument("--seconds", type=float, default=20)
     options = parser.parse_args()

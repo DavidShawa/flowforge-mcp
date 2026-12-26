@@ -39,6 +39,7 @@ from flowforge.store import (
     load_directory,
     newest_sign_in_events,
     send_again,
+    shown_address,
     undelivered,
     verify_instances,
 )
@@ -204,32 +205,37 @@ def read_location() -> Path | URL:
     )
 
 
+# Nobody can read such a URL in two ways. With a "@", "/", "?" or "#" that is not escaped, half of a
+# password can look like the host or the database, and it would be shown as that.
+POSTGRES_URL = re.compile(
+    r"postgresql(\+psycopg)?://"
+    r"([^\s@/?#:]*(:[^\s@/?#]*)?@)?"  # user and password
+    r"(\[[0-9A-Fa-f:.]+\]|[\w.-]*)(:[0-9]+)?"
+    r"/[^\s@/?#]*"
+    r"(\?[^\s@?#]*)?"
+)
+
+
 def postgres_url(written: str, source: str, otherwise: str = "") -> URL:
     """Complaints never repeat the URL, because it has a password in it."""
     try:
-        url = make_url(written)
+        if not POSTGRES_URL.fullmatch(written):
+            raise ValueError
+        url = make_url(written).set(drivername=POSTGRES_DRIVER)
+        shown_address(url)
     except (ArgumentError, ValueError):
-        url = None
-    if (
-        url is None
-        or url.drivername not in ("postgresql", POSTGRES_DRIVER)
-        or not url.database
-        # A password with one of these is cut in two, and half of it would be shown as the host or
-        # as the database.
-        or written.count("@") > 1
-        or "=" in f"{url.username}{url.host}{url.database}"
-    ):
         sys.exit(
             f"flowforge: {source} is not the URL of a PostgreSQL database, such as "
-            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. In a password, "
-            f"write @ as %40. {otherwise}".rstrip()
+            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. It needs one plain host and one "
+            "plain database name. In a password, write @ as %40, / as %2F, ? as %3F and # as %23. "
+            f"{otherwise}".rstrip()
         )
     if not find_spec("psycopg"):
         sys.exit(
             f"flowforge: {source} needs the driver of PostgreSQL. Install flowforge "
             "with the extra 'postgres', such as with: uv sync --extra postgres"
         )
-    return url.set(drivername=POSTGRES_DRIVER)
+    return url
 
 
 def run(arguments: argparse.Namespace, location: Path | URL, store: Store) -> None:

@@ -13,8 +13,9 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from sqlalchemy import URL, make_url
+from sqlalchemy import URL
 
+from flowforge.__main__ import postgres_url
 from flowforge.store import Store, newest_instances
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,10 +138,15 @@ def existing_dataset(directory: Path) -> Dataset:
     return dataset
 
 
+def database_url(written: str) -> URL:
+    """The type of an option --url."""
+    return postgres_url(written, "--url")
+
+
 def add_postgres_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--url",
-        type=make_url,
+        type=database_url,
         help="use the copy of --dataset that flowforge copy-to-postgres made in this database. The "
         "load tests write to it",
     )
@@ -162,7 +168,7 @@ def in_postgres(dataset: Dataset, options: argparse.Namespace) -> Dataset:
         _, stored = newest_instances(tx, 1)
     if stored < dataset.manifest.requests:
         raise Refused(
-            f"{options.url.render_as_string()} has {stored} requests, and the dataset has "
+            f"{copy.store().name} has {stored} requests, and the dataset has "
             f"{dataset.manifest.requests}. Copy it there first: flowforge copy-to-postgres "
             f"--from {dataset.database} --to URL"
         )

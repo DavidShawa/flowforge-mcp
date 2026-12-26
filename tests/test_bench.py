@@ -188,7 +188,7 @@ def test_callers_of_several_servers_race_for_one_database(tmp_path: Path) -> Non
 
 def test_a_report_does_not_have_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.argv", ["race", "--url", "postgresql+psycopg://me:secret@host/data"])
-    assert stats.arguments_without_password() == "--url postgresql+psycopg://me:PASSWORD@host/data"
+    assert stats.arguments_without_password() == "--url postgresql://host/data"
 
 
 @pytest.mark.parametrize("mode", ["direct", "http"])

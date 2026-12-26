@@ -3,7 +3,6 @@
 import math
 import os
 import platform
-import re
 import shlex
 import sqlite3
 import statistics
@@ -19,8 +18,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from bench.dataset import Dataset
-from flowforge.store import database_name
+from bench.dataset import Dataset, database_url
+from flowforge.store import database_name, shown_address
 
 
 @dataclass(frozen=True)
@@ -106,7 +105,12 @@ def now() -> str:
 
 def arguments_without_password() -> str:
     """How this command was called, for a report that others read."""
-    return re.sub(r"(://[^:@/ ]*):[^@/ ]*@", r"\1:PASSWORD@", shlex.join(sys.argv[1:]))
+
+    def shown(argument: str) -> str:
+        option, scheme, rest = argument.partition("postgresql")
+        return option + shown_address(database_url(scheme + rest)) if rest else argument
+
+    return shlex.join(map(shown, sys.argv[1:]))
 
 
 def machine() -> dict[str, Any]:

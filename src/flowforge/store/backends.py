@@ -262,15 +262,39 @@ MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a 
 CREATING, KEYS, SIGN_INS, OUTBOX_USE = 1, 2, 3, 4
 
 
-# The parts of a query that `name` shows. A driver can take a password, or the way to one, from any
-# other part, and hide_password only hides the one in front of the host.
-NOT_SECRET = {"host", "port", "user", "dbname"}
+# What may be shown of what the driver is given. The driver takes some texts apart again: a database
+# name with a "=" or a "://" in it is a whole address, which can have a password. None of these
+# characters is allowed here.
+PLAIN = {
+    "host": re.compile(r"[\w.-]+|[0-9A-Fa-f:.]+|/[\w./-]+"),  # a name, IPv6, or where the socket is
+    "port": re.compile(r"[0-9]{1,5}"),
+    "dbname": re.compile(r"[\w$.-]+"),
+}
+
+
+def shown_address(url: URL) -> str:
+    """The server and the database that the driver connects to, for people. Raises ValueError when
+    one of these is not a single plain value, because then it could have a password in it."""
+    _, given = url.get_dialect()().create_connect_args(url)
+    given["host"] = given.get("hostaddr") or given.get("host")
+    plain = {}
+    for part, allowed in PLAIN.items():
+        value = given.get(part)
+        # A part that was given twice is a tuple, and that never matches.
+        if value is not None and not allowed.fullmatch(str(value)):
+            raise ValueError(f"the {part} of a PostgreSQL address has to be one plain value")
+        plain[part] = value
+    if plain["dbname"] is None:
+        raise ValueError("a PostgreSQL address needs the name of a database")
+    host, port = plain["host"] or "", plain["port"]
+    if ":" in host:
+        host = f"[{host}]"
+    return f"postgresql://{host}{f':{port}' if port else ''}/{plain['dbname']}"
 
 
 class PostgresBackend:
     def __init__(self, url: URL, busy_timeout: float, *, read_only: bool) -> None:
-        shown = {key: value for key, value in url.query.items() if key in NOT_SECRET}
-        self.name = url.set(query=shown).render_as_string(hide_password=True)
+        self.name = shown_address(url)
         self._lock_timeout_ms = max(1, round(busy_timeout * 1000))  # 0 would wait forever
         engine = create_engine(
             url,

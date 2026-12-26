@@ -28,10 +28,16 @@ from threading import Lock, Thread
 from typing import Any
 
 import anyio
-from sqlalchemy import URL, func, make_url, select
+from sqlalchemy import URL, func, select
 
 from bench.callers import Caller, Server, callers, serving
-from bench.dataset import Dataset, deleted_afterwards, new_dataset, refusals_as_exit
+from bench.dataset import (
+    Dataset,
+    database_url,
+    deleted_afterwards,
+    new_dataset,
+    refusals_as_exit,
+)
 from flowforge.core.directory import UserId
 from flowforge.examples import load_example
 from flowforge.store import Store, begin_to_use_outbox, database_name, undelivered
@@ -264,7 +270,7 @@ def main() -> None:
     parser.add_argument("--notifications", type=int, default=NOTIFICATIONS)
     parser.add_argument("--only-rehearsed", type=int, default=ONLY_REHEARSED)
     parser.add_argument("--kills", type=int, default=KILLS)
-    parser.add_argument("--url", type=make_url, help="of a PostgreSQL database that is reset")
+    parser.add_argument("--url", type=database_url, help="of a PostgreSQL database that is reset")
     options = parser.parse_args()
     with refusals_as_exit(), deleted_afterwards(new_dataset(None), False) as dataset:
         report = outbox_report(
