@@ -37,6 +37,7 @@ flowchart LR
         usecases["usecases/<br/>one function per tool or resource"]
         policy["policy.py<br/>roles of each tool"]
         web["web/<br/>live page and REST, read-only"]
+        delivery["delivery.py<br/>tells an outside system of notifications"]
         views["views.py<br/>shapes that tools and the page share"]
         store["store/<br/>tables, transactions, who sees what"]
         audit_detail["audit_detail.py<br/>the stored format of an audit row"]
@@ -44,6 +45,7 @@ flowchart LR
     end
 
     db[("SQLite file")]
+    outside["The outside system<br/>that the operator names"]
 
     agent -->|stdio| server
     agent -->|Streamable HTTP| http
@@ -72,6 +74,8 @@ flowchart LR
     policy --> core
     store --> audit_detail
     audit_detail --> core
+    delivery --> store
+    delivery -->|signed HTTP POST| outside
     store --> db
 ```
 

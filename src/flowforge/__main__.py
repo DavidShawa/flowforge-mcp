@@ -1,10 +1,12 @@
 import argparse
 import os
 import re
+import signal
 import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from getpass import getpass
 from pathlib import Path
@@ -15,6 +17,7 @@ from sqlalchemy.exc import DatabaseError
 
 from flowforge.calls import App
 from flowforge.core.directory import Principal, UserId
+from flowforge.delivery import delivering, read_receiver
 from flowforge.identity import read_tokens
 from flowforge.server import build_server
 from flowforge.signin import UnfitPassword, set_password
@@ -22,10 +25,13 @@ from flowforge.store import (
     SignInEvent,
     SignInEventName,
     Store,
+    Undelivered,
     Verdict,
     all_instances,
     load_directory,
     newest_sign_in_events,
+    send_again,
+    undelivered,
     verify_instances,
 )
 
@@ -49,7 +55,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         epilog="FLOWFORGE_DB names the SQLite file. The default is flowforge.db in this directory. "
         "FLOWFORGE_CONFIRM=token makes the MCP servers confirm with tokens, whatever the client "
         "supports. FLOWFORGE_TOKENS gives serve-http fixed bearer tokens for scripts, besides "
-        "sign-in, as alice=TOKEN,dana=TOKEN.",
+        "sign-in, as alice=TOKEN,dana=TOKEN. FLOWFORGE_WEBHOOK_URL and FLOWFORGE_WEBHOOK_SECRET "
+        "name the outside system that worker and serve-http tell of notifications.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="serve MCP over stdio for the user named by FLOWFORGE_USER")
@@ -118,6 +125,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="replay only N requests, picked at random",
     )
     commands.add_parser(
+        "worker",
+        help="tell the system at FLOWFORGE_WEBHOOK_URL of every notification, until stopped. "
+        "serve-http does the same while it runs, when that is set",
+    )
+    deliveries = commands.add_parser(
+        "deliveries",
+        help="list what the outside system has not been told yet, failed deliveries first",
+    )
+    deliveries.add_argument(
+        "--limit", type=int, default=50, help="how many to list, by default %(default)s"
+    )
+    resend_ = commands.add_parser(
+        "resend", help="send failed deliveries again, with five new tries each"
+    )
+    which = resend_.add_mutually_exclusive_group(required=True)
+    which.add_argument("--all-failed", action="store_true", help="every one that has failed")
+    which.add_argument("ids", nargs="*", default=[], metavar="ID", help="as deliveries lists it")
+    commands.add_parser(
         "reset",
         help="delete all processes, requests, passwords and sign-ins, keep the seed users",
     )
@@ -137,6 +162,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             with store.read() as tx:
                 for event in newest_sign_in_events(tx, max(arguments.limit, 0)):
                     print(sign_in_line(event))
+        case "worker":
+            work(store, path)
+        case "deliveries":
+            store.initialize()
+            list_deliveries(store, max(arguments.limit, 0))
+        case "resend":
+            store.initialize()
+            resend(store, None if arguments.all_failed else set(arguments.ids))
         case "verify":
             verify(path, arguments.sample)
         case "watch":
@@ -223,18 +256,25 @@ def serve_http(
     always_use_tokens = read_confirm()
     store.initialize()
     tokens = read_tokens(store)
+    receiver = read_receiver()
+    if receiver:
+        print(f"Notifications are sent to {receiver.origin}.", flush=True)
+        # uvicorn repeats the signal once it has stopped. By default that would end the process
+        # before the worker has recorded what it is sending.
+        signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
     try:
-        http.serve(
-            store,
-            host,
-            port,
-            fixed_tokens=tokens,
-            public_url=public_url,
-            demo_passwords=demo_passwords,
-            with_page=with_page,
-            client_names=client_names,
-            always_use_tokens=always_use_tokens,
-        )
+        with delivering(store, receiver) if receiver else nullcontext():
+            http.serve(
+                store,
+                host,
+                port,
+                fixed_tokens=tokens,
+                public_url=public_url,
+                demo_passwords=demo_passwords,
+                with_page=with_page,
+                client_names=client_names,
+                always_use_tokens=always_use_tokens,
+            )
     except OSError as error:
         sys.exit(f"flowforge: {host} port {port} cannot be used: {error.strerror}.")
 
@@ -268,6 +308,54 @@ def sign_in_line(event: SignInEvent) -> str:
     user = event.user_id or "(no such user)"
     client = event.client_name or "(no name)"
     return f"{event.at:%Y-%m-%d %H:%M:%SZ}  {user:14}  {client}  {WHAT_HAPPENED[event.event]}"
+
+
+def work(store: Store, path: Path) -> None:
+    receiver = read_receiver()
+    if receiver is None:
+        sys.exit(
+            "flowforge: there is nobody to tell. Set FLOWFORGE_WEBHOOK_URL to the address of the "
+            "outside system and FLOWFORGE_WEBHOOK_SECRET to the secret that signs each message."
+        )
+    store.initialize()
+    # Blocked before the worker begins, so that they end the wait below and not the worker.
+    ends = {signal.SIGINT, signal.SIGTERM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, ends)
+    with delivering(store, receiver):
+        print(f"Sending the notifications in {path} to {receiver.origin}.", flush=True)
+        signal.sigwait(ends)
+
+
+def list_deliveries(store: Store, limit: int) -> None:
+    with store.read() as tx:
+        found, failed, waiting = undelivered(tx, limit)
+    print(f"failed:  {failed:,}\nwaiting: {waiting:,}")
+    for delivery in found:
+        print(delivery_line(delivery))
+
+
+def delivery_line(delivery: Undelivered) -> str:
+    line = (
+        f"{delivery.id}  {delivery.created_at:%Y-%m-%d %H:%M:%SZ}  {delivery.instance_id}  "
+        f"{delivery.node_id}  "
+    )
+    if delivery.next_try_at is None:
+        return f"{line}failed {delivery.failures} times, last: {delivery.last_error}"
+    line += f"waiting, due {delivery.next_try_at:%Y-%m-%d %H:%M:%SZ}"
+    if delivery.failures:
+        line += f", failed {delivery.failures} so far, last: {delivery.last_error}"
+    return line
+
+
+def resend(store: Store, ids: set[str] | None) -> None:
+    with store.write() as tx:
+        due = send_again(tx, ids, datetime.now(UTC))
+    print(f"Due again: {len(due):,}. A worker or serve-http sends them.")
+    if ids and (others := sorted(ids - set(due))):
+        sys.exit(
+            f"flowforge: not failed deliveries, so nothing was changed for: {', '.join(others)}. "
+            "flowforge deliveries lists those that failed."
+        )
 
 
 def at_least_one(text: str) -> int:

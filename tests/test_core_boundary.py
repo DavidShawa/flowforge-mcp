@@ -22,6 +22,7 @@ MAY_IMPORT: dict[str, set[str]] = {
     "seed": {"core"},
     "policy": {"core"},
     "store": {"audit_detail", "core", "seed"},
+    "delivery": {"store"},
     "views": {"core", "store"},
     "usecases": {"audit_detail", "core", "examples", "policy", "store", "views"},
     "stages": {"core", "store"},
@@ -54,7 +55,17 @@ MAY_IMPORT: dict[str, set[str]] = {
     },
     "web": {"audit_detail", "core", "store", "views"},
     "http": {"calls", "identity", "server", "signin", "store", "web"},
-    "__main__": {"calls", "core", "http", "identity", "server", "signin", "store", "web"},
+    "__main__": {
+        "calls",
+        "core",
+        "delivery",
+        "http",
+        "identity",
+        "server",
+        "signin",
+        "store",
+        "web",
+    },
 }
 MAY_IMPORT_THE_MCP_SDK = {
     "calls",
