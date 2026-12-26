@@ -111,7 +111,8 @@ def _add_missing_rows(conn: Connection) -> None:
 def database_name(tx: Tx) -> str:
     """The database that carries the data, as people call it."""
     if tx.get_bind().dialect.name == "postgresql":
-        return f"PostgreSQL {tx.scalar(text('SHOW server_version'))}"
+        # The setting can go on with the name of the build, as in "16.16 (Debian 16.16-1.pgdg13+1)".
+        return f"PostgreSQL {str(tx.scalar(text('SHOW server_version'))).split()[0]}"
     return f"SQLite {tx.scalar(select(func.sqlite_version()))}"
 
 
