@@ -1,0 +1,142 @@
+Look-ups on PostgreSQL before and after commit ad172c9, 26 December 2026.
+PostgreSQL 16.16 in the virtual machine of phase4.md, 100,000 requests, vacuumed and analyzed.
+Before is commit 5578cfe. The order was before, after, before, after.
+Milliseconds of a function of store/, median (range), 5 calls each, 40 or 200 for loading.
+Both versions gave the same answers. Everyone who is named here is fictional.
+
+                                                                found  before                  after                   before, again           after, again
+search text applicant, fewest requests staff0819                    4  9.48 (9.21 to 9.70)     0.85 (0.75 to 1.51)     10.08 (9.50 to 10.91)   0.85 (0.73 to 1.40)
+search rare text applicant, fewest requests staff0819               0  6.01 (5.96 to 6.26)     0.67 (0.63 to 0.80)     5.95 (5.93 to 6.08)     0.67 (0.64 to 0.81)
+search no text applicant, fewest requests staff0819                68  3.64 (3.57 to 3.89)     0.62 (0.60 to 0.93)     3.63 (3.57 to 3.88)     0.73 (0.61 to 0.95)
+complete applicant, fewest requests staff0819                          7.46 (7.17 to 8.15)     0.58 (0.55 to 0.78)     7.04 (6.97 to 7.32)     0.54 (0.53 to 0.78)
+search text applicant, median staff0451                             6  11.68 (10.68 to 13.38)  0.74 (0.71 to 0.75)     10.41 (9.90 to 10.60)   0.71 (0.69 to 0.75)
+search rare text applicant, median staff0451                        0  6.14 (6.05 to 6.49)     0.69 (0.68 to 0.73)     5.80 (5.80 to 6.12)     0.68 (0.67 to 0.73)
+search no text applicant, median staff0451                        102  3.86 (3.63 to 4.03)     0.75 (0.58 to 0.78)     3.61 (3.53 to 3.65)     0.61 (0.59 to 0.77)
+complete applicant, median staff0451                                   7.41 (7.23 to 7.66)     0.57 (0.54 to 0.61)     7.02 (6.98 to 7.06)     0.55 (0.54 to 0.63)
+search text applicant, most staff0764                               4  9.68 (9.51 to 10.67)    0.82 (0.78 to 0.90)     9.24 (9.16 to 9.54)     0.74 (0.73 to 0.84)
+search rare text applicant, most staff0764                          0  6.61 (6.38 to 6.70)     0.91 (0.83 to 1.33)     5.79 (5.75 to 5.90)     0.74 (0.71 to 0.78)
+search no text applicant, most staff0764                          141  3.77 (3.68 to 3.88)     0.62 (0.60 to 0.69)     3.60 (3.54 to 3.69)     0.63 (0.63 to 0.65)
+complete applicant, most staff0764                                     7.38 (7.28 to 7.41)     0.56 (0.54 to 0.64)     7.02 (6.97 to 7.12)     0.58 (0.57 to 0.64)
+search text role employee dana                                      4  9.30 (9.28 to 9.55)     0.73 (0.70 to 0.79)     9.06 (8.90 to 9.18)     0.70 (0.69 to 0.71)
+search rare text role employee dana                                 0  6.14 (6.12 to 6.46)     0.77 (0.74 to 0.97)     5.88 (5.86 to 5.93)     0.68 (0.67 to 0.89)
+search no text role employee dana                                 106  3.47 (3.43 to 3.75)     0.67 (0.62 to 0.68)     3.38 (3.36 to 3.55)     0.61 (0.60 to 0.65)
+complete role employee dana                                            7.19 (7.09 to 7.23)     0.56 (0.53 to 0.57)     7.11 (6.98 to 8.07)     0.55 (0.54 to 0.56)
+search text role manager fiona                                   1220  47.38 (44.59 to 55.01)  42.17 (40.50 to 43.83)  49.24 (44.82 to 56.11)  41.33 (39.14 to 42.42)
+search rare text role manager fiona                                 0  6.01 (5.85 to 6.13)     5.98 (5.85 to 6.05)     5.92 (5.79 to 6.04)     6.69 (6.17 to 7.59)
+search no text role manager fiona                               62905  48.36 (47.09 to 50.03)  52.85 (51.97 to 55.68)  47.81 (47.33 to 48.40)  50.79 (49.54 to 51.82)
+complete role manager fiona                                            36.45 (36.00 to 41.35)  38.47 (36.90 to 40.34)  38.69 (34.30 to 42.02)  37.44 (36.52 to 38.24)
+search text role finance fiona                                   1220  44.74 (43.77 to 45.75)  41.38 (39.82 to 45.99)  46.39 (45.23 to 46.74)  41.57 (39.68 to 45.92)
+search rare text role finance fiona                                 0  5.87 (5.75 to 6.10)     6.02 (5.89 to 6.06)     6.42 (6.23 to 6.89)     5.88 (5.80 to 6.07)
+search no text role finance fiona                               62905  49.96 (47.86 to 52.22)  52.22 (49.86 to 54.96)  56.02 (51.03 to 60.19)  49.61 (48.62 to 50.36)
+complete role finance fiona                                            35.84 (34.62 to 36.61)  37.75 (36.87 to 41.44)  50.04 (43.08 to 54.86)  38.17 (35.97 to 42.63)
+search text role it ines                                            0  34.14 (33.33 to 34.89)  32.32 (30.71 to 34.16)  44.37 (42.45 to 45.60)  30.88 (30.38 to 31.45)
+search rare text role it ines                                       0  5.86 (5.81 to 6.21)     6.24 (5.98 to 6.73)     7.07 (7.00 to 7.20)     6.16 (5.98 to 6.59)
+search no text role it ines                                     44436  34.84 (34.45 to 36.67)  35.06 (34.44 to 38.81)  40.27 (34.68 to 43.25)  33.96 (33.73 to 35.51)
+complete role it ines                                                  25.79 (25.08 to 28.60)  27.95 (27.17 to 28.71)  25.21 (25.04 to 28.05)  27.63 (27.07 to 32.53)
+load_instance                                                          2.01 (1.82 to 3.87)     1.47 (1.39 to 3.47)     2.02 (1.83 to 3.83)     1.53 (1.38 to 4.19)
+load_instances of 20                                                   2.65 (2.50 to 3.39)     2.12 (2.07 to 2.50)     2.62 (2.47 to 7.43)     2.35 (2.05 to 3.03)
+load_instances of 50                                                   3.53 (3.36 to 11.08)    3.02 (2.88 to 10.32)    3.59 (3.45 to 10.50)    3.09 (2.96 to 10.83)
+
+Plan of the search for a text by the applicant staff0451, before:
+
+   Limit (actual time=9.059..9.061 rows=6 loops=1)
+     CTE matches
+       ->  Hash Join (actual time=5.949..9.054 rows=6 loops=1)
+             Hash Cond: ((instances.id)::text = (instance_texts.instance_id)::text)
+             ->  Seq Scan on instances (actual time=0.004..3.206 rows=102 loops=1)
+                   Filter: (((applicant_id)::text = 'staff0451'::text COLLATE "C") OR (hashed SubPlan 1) OR (hashed SubPlan 2))
+                   Rows Removed by Filter: 99898
+                   SubPlan 1
+                     ->  Nested Loop (actual time=0.002..0.002 rows=0 loops=1)
+                           ->  Index Only Scan using task_candidates_by_user on task_candidates (actual time=0.001..0.002 rows=0 loops=1)
+                                 Index Cond: (user_id = 'staff0451'::text COLLATE "C")
+                                 Heap Fetches: 0
+                           ->  Index Scan using tasks_pkey on tasks (never executed)
+                                 Index Cond: ((id)::text = (task_candidates.task_id)::text)
+                   SubPlan 2
+                     ->  Nested Loop (actual time=0.001..0.001 rows=0 loops=1)
+                           ->  Index Scan using task_handovers_by_giver on task_handovers (actual time=0.001..0.001 rows=0 loops=1)
+                                 Index Cond: ((from_user)::text = 'staff0451'::text COLLATE "C")
+                           ->  Index Scan using tasks_pkey on tasks tasks_1 (never executed)
+                                 Index Cond: ((id)::text = (task_handovers.task_id)::text)
+             ->  Hash (actual time=5.836..5.836 rows=3753 loops=1)
+                   Buckets: 65536  Batches: 1  Memory Usage: 666kB
+                   ->  Seq Scan on instance_texts (actual time=0.002..5.637 rows=3753 loops=1)
+                         Filter: (strpos((folded)::text, 'oscillo'::text) > 0)
+                         Rows Removed by Filter: 96247
+     ->  Sort (actual time=9.059..9.059 rows=6 loops=1)
+           Sort Key: (length((matches.id)::text)) DESC, matches.id COLLATE "C" DESC
+           Sort Method: quicksort  Memory: 25kB
+           ->  Nested Loop Left Join (actual time=9.056..9.057 rows=6 loops=1)
+                 ->  Aggregate (actual time=9.055..9.055 rows=1 loops=1)
+                       ->  CTE Scan on matches matches_1 (actual time=5.950..9.054 rows=6 loops=1)
+                 ->  CTE Scan on matches (actual time=0.000..0.000 rows=6 loops=1)
+   Planning Time: 0.122 ms
+   Execution Time: 9.073 ms
+
+After:
+
+   Limit (actual time=0.194..0.195 rows=6 loops=1)
+     CTE matches
+       ->  Nested Loop (actual time=0.059..0.191 rows=6 loops=1)
+             ->  Nested Loop (actual time=0.041..0.107 rows=102 loops=1)
+                   ->  HashAggregate (actual time=0.040..0.044 rows=102 loops=1)
+                         Group Key: instances_1.id
+                         Batches: 1  Memory Usage: 24kB
+                         ->  Append (actual time=0.007..0.034 rows=102 loops=1)
+                               ->  Bitmap Heap Scan on instances instances_1 (actual time=0.007..0.028 rows=102 loops=1)
+                                     Recheck Cond: ((applicant_id)::text = 'staff0451'::text COLLATE "C")
+                                     Heap Blocks: exact=97
+                                     ->  Bitmap Index Scan on instances_by_applicant (actual time=0.003..0.003 rows=102 loops=1)
+                                           Index Cond: ((applicant_id)::text = 'staff0451'::text COLLATE "C")
+                               ->  Nested Loop (actual time=0.001..0.001 rows=0 loops=1)
+                                     ->  Index Only Scan using task_candidates_by_user on task_candidates (actual time=0.001..0.001 rows=0 loops=1)
+                                           Index Cond: (user_id = 'staff0451'::text COLLATE "C")
+                                           Heap Fetches: 0
+                                     ->  Index Scan using tasks_pkey on tasks (never executed)
+                                           Index Cond: ((id)::text = (task_candidates.task_id)::text)
+                               ->  Nested Loop (actual time=0.001..0.001 rows=0 loops=1)
+                                     ->  Index Scan using task_handovers_by_giver on task_handovers (actual time=0.001..0.001 rows=0 loops=1)
+                                           Index Cond: ((from_user)::text = 'staff0451'::text COLLATE "C")
+                                     ->  Index Scan using tasks_pkey on tasks tasks_1 (never executed)
+                                           Index Cond: ((id)::text = (task_handovers.task_id)::text)
+                   ->  Index Only Scan using instances_pkey on instances (actual time=0.001..0.001 rows=1 loops=102)
+                         Index Cond: (id = (instances_1.id)::text)
+                         Heap Fetches: 0
+             ->  Index Scan using instance_texts_pkey on instance_texts (actual time=0.001..0.001 rows=0 loops=102)
+                   Index Cond: ((instance_id)::text = (instances.id)::text)
+                   Filter: (strpos((folded)::text, 'oscillo'::text) > 0)
+                   Rows Removed by Filter: 1
+     ->  Sort (actual time=0.194..0.194 rows=6 loops=1)
+           Sort Key: (length((matches.id)::text)) DESC, matches.id COLLATE "C" DESC
+           Sort Method: quicksort  Memory: 25kB
+           ->  Nested Loop Left Join (actual time=0.192..0.192 rows=6 loops=1)
+                 ->  Aggregate (actual time=0.191..0.191 rows=1 loops=1)
+                       ->  CTE Scan on matches matches_1 (actual time=0.060..0.191 rows=6 loops=1)
+                 ->  CTE Scan on matches (actual time=0.000..0.000 rows=6 loops=1)
+   Planning Time: 0.131 ms
+   Execution Time: 0.207 ms
+
+The reminders of one request, before:
+
+   ->  Seq Scan on reminders (actual time=0.004..1.153 rows=28123 loops=1)
+   Execution Time: 1.598 ms, and 1.579 ms again
+
+After:
+
+   ->  Index Scan using reminders_by_instance on reminders (actual time=0.005..0.005 rows=0 loops=1)
+   Execution Time: 0.015 ms, and 0.014 ms again
+
+get_comment_context of REQ-90054-T5 by fiona, 9 calls: before 185.6 (183.1 to 252.8) and 179.1 (176.3 to 181.8),
+after 137.8 (132.8 to 175.5) and 136.3 (132.4 to 141.7).
+
+The same over HTTP: python -m bench.load --mode http --workload single --runs 2 --rounds 25, one client,
+three times each, taking turns. Median milliseconds of each time.
+
+                                              before                after
+get_audit_log of one request, applicant       12.2, 12.5, 12.7      11.8, 12.3, 12.2
+get_instance, applicant                       11.5, 11.5, 11.4      10.2, 10.4, 10.1
+list_pending_approvals, department manager    15.8, 15.8, 15.7      14.6, 14.7, 14.6
+list_pending_approvals, finance approver      19.6, 19.6, 19.4      18.4, 18.3, 18.4
+search_requests with text, admin              21.9, 22.1, 22.0      21.5, 21.5, 21.4
+search_requests with text, applicant          20.8, 20.9, 20.8      10.4, 10.4, 10.2

@@ -12,7 +12,7 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | --- | --- | --- | --- |
 | `Store.write()` and `Store.read()` | `BEGIN IMMEDIATE` is a syntax error. | A write is `READ COMMITTED` and takes row locks. A read is `REPEATABLE READ` and read-only, so it sees one state. | Tested |
 | Every tool that changes a request | Two transactions both read a task as `pending` and both approve it. | It locks the row of the request before its first read. The second approval gets `INVALID_STATE`. Changes of other requests do not wait. | Tested |
-| Many who want the same task | Each took the lock of the request for a rehearsal and again to write, also those who were too late. With 200 on a busy machine, up to 43 waited for five seconds and got `BUSY`. | A rehearsal only reads. Whoever waits looks every 250 ms whether the task is decided, and is refused without the lock when it is. See [phase4.md](phase4.md#since-then). | Measured in six runs. Its tests on PostgreSQL [have not run yet](#not-run-yet) |
+| Many who want the same task | Each took the lock of the request for a rehearsal and again to write, also those who were too late. With 200 on a busy machine, up to 43 waited for five seconds and got `BUSY`. | A rehearsal only reads. Whoever waits looks every 250 ms whether the task is decided, and is refused without the lock when it is. See [phase4.md](phase4.md#before-the-change-of-the-lock-queue). | Tested, and measured in 50 runs |
 | A lock on a row that is not there yet | It locks nothing. The next statement could see the row, committed meanwhile, and the tool changed it without a lock. | No row means `NOT_FOUND`, and nobody looks again. A lock returns what it read once it was held, and the functions that write take only that. The `UPDATE` of a version also asks for its status, so a published one is never written. | Tested for each of the eight tools |
 | A start that is repeated with its key | It read the request in several statements, and could show half of an approval. | It locks the request too. | Tested |
 | `start_process_instance` with an `idempotency_key` | There is no row to lock yet. | An advisory lock on the user and the key. A hundred starts with one key make one request and 99 replays. | Tested, 40 at a time |
@@ -37,9 +37,11 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 
 | Place | What broke | What it does now | How we know |
 | --- | --- | --- | --- |
+| Who may see a request | It is an `OR` with two queries in it. PostgreSQL read every request for that, also for someone who has only a hundred. | The three parts are one `UNION` of ids, and the search starts from those. A text search by an applicant takes less than 1 ms inside the store, and took 9 to 12 ms. | [Measured](phase4_look_ups.txt) |
+| A list of ids that is one parameter | PostgreSQL expects a hundred rows from a function, so it read the whole table of reminders to load one request. | The function fills an array. From an array PostgreSQL expects ten rows, and uses the index. | [Measured](phase4_look_ups.txt) |
 | `json_group_array`, `json_object`, `json_array`, `json_each`, `instr` | They do not exist, or mean something else. | `backends.py` has an expression for each use, with one form for each database. An empty list stays `[]`, and the driver gets a text. | Tested |
 | `save_text()` | It used the `insert` of the SQLite dialect. | `upsert()` takes the one of the database. | Tested |
-| `recent_decisions()` | 214 ms and not 26 ms with 1,000,000 audit rows. | **Partly open.** It reads in batches now, which gives 184 ms. The driver was not the main reason. PostgreSQL collects all requests that the viewer may see, joins them with the whole log and sorts 109,476 rows. SQLite reads the log from its end and stops. | Seen in the plan |
+| `recent_decisions()` | 214 ms and not 26 ms with 1,000,000 audit rows. | **Partly open.** It reads in batches now, which gives 184 ms. The driver was not the main reason. PostgreSQL collects all requests that the viewer may see, joins them with the whole log and sorts 109,476 rows. SQLite reads the log from its end and stops. Since commit `ad172c9`, `get_comment_context`, which asks for it, takes [136 ms and not 180](phase4_look_ups.txt). | Seen in the plan |
 | The trigger in `store/texts.py` | The syntax is refused. | Only SQLite has it. No older code ever wrote to PostgreSQL. | Tested |
 | `PRAGMA foreign_keys`, `PRAGMA journal_mode` | They do not exist. | Not needed. PostgreSQL always checks foreign keys. | Tested |
 | `Store.watch()` | `PRAGMA data_version` does not exist. | It compares `pg_current_snapshot()` four times a second. That never misses a commit. A commit in any other database of the server also counts, and costs one needless read of about 2 ms. | Tested |
@@ -76,7 +78,7 @@ Others used the server at the same time, so the difference between the first two
 | `unindexed()` | It hides a column from the planner, because SQLite has no statistics. | On PostgreSQL it does nothing. | Read |
 | JSON columns | `json` has no `=` and no `DISTINCT`. `jsonb` has both but forgets the order of the keys. | They stay `json`. The code uses neither. | Tested |
 | `audit_log.id` and other row numbers | 32 bits. | `bigint`. | Read |
-| Text with a NUL character | It is refused. | It is stored as U+FFFF and U+FFFE, and a U+FFFF as two of them. Both come back as they were. A search for one of the three compares whole characters, so it does not find half of a stand-in. | The storing is tested. The search [has not run yet](#not-run-yet) |
+| Text with a NUL character | It is refused. | It is stored as U+FFFF and U+FFFE, and a U+FFFF as two of them. Both come back as they were. A search for one of the three compares whole characters, so it does not find half of a stand-in. | Tested |
 | Times | Nothing. | A column with a time zone. | Tested |
 | Order of texts | `en_US.utf8` sorts `a B ita it_b`, and SQLite sorts `B a it_b ita`. | All text columns have the collation `C`, whatever the database has. That also makes the range over the task ids of a request safe. | Tested |
 
@@ -87,19 +89,11 @@ Others used the server at the same time, so the difference between the first two
 - **New indexes on a database in use.** `CREATE INDEX` blocks every write to its table until it is done. This is open, and it is read, not seen.
 - **Moving the data.** `flowforge copy-to-postgres` does it, see [The copy of a full dataset](#the-copy-of-a-full-dataset). This is tested.
 - **A database from before `transaction_id`.** The first start adds the column and its index. The old rows are not rewritten. This is tested, but only on a small table.
-- **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `BUSY`, a request whose token cannot be looked up gets 503 with a `Retry-After`, and so do REST and `/health`. The driver gives no code for it, so the server recognizes the English text. With another `lc_messages` it is still `INTERNAL_ERROR`. That a tool answers `BUSY` is tested on PostgreSQL. The other answers are tested with a store that pretends to be out of connections. The number is read.
+- **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `BUSY`, a request whose token cannot be looked up gets 503 with a `Retry-After`, and so do REST and `/health`. The driver gives no code for it, so the server recognizes the English text. With another `lc_messages` it is still `INTERNAL_ERROR`. That a tool answers `BUSY` is tested on PostgreSQL. The other answers are tested with a store that pretends to be out of connections. All of them were also seen once on a real server, whose role had two connections that others held. With a sign-in token, the SDK client then only says "Server returned an error response", because the 503 comes before any tool runs. The number is read.
 - **The checks of this project.** `tests/stored_schema.json` and `tests/test_query_plans.py` are only about SQLite. Nothing watches the plans of PostgreSQL.
 
-- **A connection that PostgreSQL closes.** A delivery worker tries again when the database is busy, but not when its connection is gone. When that happens between the send and the record, the message goes out a second time after a minute, with the same key. This is open. It was seen once, with `pg_terminate_backend`.
+- **A connection that PostgreSQL closes.** A delivery worker tries again when the database is busy, but not when its connection is gone. When that happens between the send and the record, the message goes out a second time after a minute, with the same key. This is open. It was seen once, with `pg_terminate_backend`. A server also loses one call when PostgreSQL ends its connections, as in a restart: the first call or page request after that fails with `INTERNAL_ERROR` or 500, and the next ones work. That was seen five times in a row.
 - **Several hosts.** An SQLite file has one host, and so one clock. The claim of a delivery and the seconds of the load view use the clock of each server. Two clocks that differ by almost a minute can make two workers send one message. This is open, and it is read, not seen.
-
-## Not run yet
-
-The PostgreSQL server of these measurements was gone from about 15:26 on 26 December 2026. The changes from commit `4aa29b4` on are tested on SQLite, and nothing after that time ran on PostgreSQL. `scripts/check` with `FLOWFORGE_TEST_POSTGRES_URL` runs what is missing. It includes the tests for:
-
-- people who are too late and do not wait for the lock of a request, and a rehearsal that does not wait for it either
-- a copy with a delivery worker that ran on either side
-- a search for a character that has a stand-in
 
 ## The load view
 
