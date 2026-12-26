@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from flowforge.store.schema import metadata
 from flowforge.usecases.changes import changes_after
 from flowforge.web.board import read_requests
 from flowforge.web.pipeline import read_calls
+from flowforge.web.telemetry import LoadMeter
 
 GROWING = (
     "instances|instance_texts|instance_routes|tokens|tasks|task_candidates|task_handovers|"
@@ -299,5 +301,27 @@ def test_the_pipeline_reads_only_its_newest_calls(busy: Office) -> None:
     # From the end of the log, without sorting it, and then one look-up for each row.
     assert steps == [
         "SCAN audit_log",
+        "SEARCH audit_log_stats USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
+    ]
+
+
+@pytest.mark.parametrize("name", ["first look", "update"])
+def test_the_load_is_read_from_the_end_of_the_log(busy: Office, name: str) -> None:
+    meter = LoadMeter(busy.store, now=lambda: busy.time)
+    if name == "update":
+        meter.read()
+        busy.time += timedelta(seconds=1)
+        busy.buy()
+        busy.time += timedelta(seconds=1)
+    seen = plans(busy.store, meter.read)
+    counts = [sql for sql, steps in seen if scans((sql, steps))]
+    assert [" ".join(sql.split()) for sql in counts] == [
+        "SELECT count(*) AS count_1 FROM instances"  # from an index, in 0.1 ms for 100,000
+    ]
+    [(sql, steps)] = [plan for plan in seen if "audit_log_stats" in plan[0]]
+    assert "LIMIT" in sql
+    # From the end, without sorting, up to the last call that was read or the start of the minute.
+    assert steps == [
+        "SEARCH audit_log USING INTEGER PRIMARY KEY (rowid>?)",
         "SEARCH audit_log_stats USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN",
     ]

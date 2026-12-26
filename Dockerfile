@@ -8,6 +8,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
+COPY docs/bench ./docs/bench
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.11-slim-bookworm

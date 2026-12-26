@@ -1,0 +1,91 @@
+"""The load tests whose reports are in docs/bench/, side by side.
+
+Nothing is computed here. Every number is one that a report has.
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
+
+_HERE = Path(__file__)
+# In a checkout, and in an installed package, which gets a copy when it is built.
+PLACES = (_HERE.parents[3] / "docs/bench", _HERE.parents[1] / "bench_reports")
+RunName = Literal["before", "sqlite", "postgres"]
+REPORTS: dict[RunName, str] = {
+    "before": "baseline.json",
+    "sqlite": "after-1.6.json",
+    "postgres": "phase4_pg.json",
+}
+
+
+class Spread(BaseModel):
+    """Over the runs."""
+
+    median: float
+    min: float
+    max: float
+
+
+class Machine(BaseModel):
+    cpu: str
+    cores: int
+    memory_gb: int
+    system: str
+
+
+class Dataset(BaseModel):
+    requests: int
+    audit_rows: int
+
+
+class Measured(BaseModel):
+    """Many clients at once over HTTP, as each of them saw it."""
+
+    began: datetime
+    machine: Machine
+    dataset: Dataset
+    clients: int
+    reads: float  # share of the calls
+    runs: int
+    seconds_of_each_run: float
+    successful_calls_per_second: Spread
+    calls: int
+    busy: int
+    median_ms: float
+    p99_ms: float
+
+
+class LoadTest(BaseModel):
+    name: RunName
+    report: str
+    measured: Measured | None  # None as long as there is no such report
+
+
+def read_load_tests() -> list[LoadTest]:
+    directory = next((place for place in PLACES if place.is_dir()), PLACES[0])
+    return [
+        LoadTest(name=name, report=report, measured=_measured(directory / report))
+        for name, report in REPORTS.items()
+    ]
+
+
+def _measured(path: Path) -> Measured | None:
+    if not path.is_file():
+        return None
+    report = json.loads(path.read_text("utf-8"))
+    load = report["mixed"]["http"]
+    every_call = load["all"]
+    return Measured.model_validate(
+        {
+            "began": report["began"],
+            "machine": report["machine"],
+            "dataset": report["dataset"],
+            **{name: load[name] for name in ("clients", "reads", "seconds_of_each_run")},
+            "successful_calls_per_second": load["successful_calls_per_second"],
+            **{name: every_call[name] for name in ("runs", "calls", "median_ms", "p99_ms")},
+            "busy": every_call["by_code"].get("BUSY", 0),
+        }
+    )

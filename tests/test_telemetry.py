@@ -1,0 +1,219 @@
+"""What the page shows about the load, and the reports that it compares."""
+
+import json
+import re
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import anyio
+import pytest
+from fastapi.testclient import TestClient
+from mcp import Client
+from office import Office, execute
+from test_stages import BusyOnce
+
+from flowforge import web
+from flowforge.__main__ import find_principal
+from flowforge.calls import App
+from flowforge.core.directory import UserId
+from flowforge.policy import POLICY
+from flowforge.server import build_server
+from flowforge.store import AuditEntry, CallStats, Store, insert_audit, insert_call_stats
+from flowforge.web import runs, telemetry
+from flowforge.web.fitting import MAX_ANSWER_BYTES
+from flowforge.web.telemetry import LoadMeter, Telemetry
+
+STATIC = Path(web.__file__).parent / "static"
+NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+
+
+class Desk:
+    """Calls at chosen times, and a clock for the meter that reads them."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.time = NOON
+        self.meter = LoadMeter(store, now=lambda: self.time)
+
+    def call(
+        self, seconds_after_noon: float, *ms: float, tool: str = "get_instance", **more: Any
+    ) -> None:
+        with self.store.write() as tx:
+            for one in ms:
+                at = NOON + timedelta(seconds=seconds_after_noon)
+                outcome = "failed" if more.get("error_code") else "ok"
+                entry = AuditEntry(at, UserId("dana"), tool, None, None, outcome, **more)
+                stages = [
+                    {"name": "confirmation", "conclusion": "client_agreed", "ms": 60_000.0},
+                    {"name": "execution", "conclusion": "read", "ms": one},
+                ]
+                id_ = insert_audit(tx, entry)
+                insert_call_stats(tx, id_, CallStats(stages, None, "http", None, 1))
+
+    def read(self, seconds_after_noon: float) -> Telemetry:
+        self.time = NOON + timedelta(seconds=seconds_after_noon)
+        return self.meter.read()
+
+
+@pytest.fixture
+def desk(store: Store) -> Desk:
+    return Desk(store)
+
+
+@pytest.fixture
+def site(office: Office) -> Iterator[TestClient]:
+    app = web.create_app(office.store, stopping=lambda: True)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        yield client
+
+
+def test_an_empty_log_has_a_minute_without_calls(desk: Desk) -> None:
+    seen = desk.read(0)
+    assert re.fullmatch(r"SQLite \d+\.\d+\.\d+", seen.database)
+    assert (seen.requests, seen.audit_rows, seen.calls) == (0, 0, 0)
+    assert (seen.calls_of_each_second, seen.calls_per_second) == ([0] * 60, 0)
+    assert (seen.invalid_state, seen.busy, seen.tools) == (0, 0, [])
+
+
+def test_the_minute_slides_and_has_whole_seconds_only(desk: Desk) -> None:
+    desk.call(0.2, 1, 1)
+    desk.call(3.9, 1)
+    assert desk.read(3.95).calls_of_each_second[-3:] == [2, 0, 0]
+    seen = desk.read(4)
+    assert seen.calls_of_each_second[-4:] == [2, 0, 0, 1]
+    assert (seen.calls, seen.calls_per_second) == (3, 0.6)
+    assert desk.read(60).calls == 3
+    assert desk.read(61).calls == 1
+    seen = desk.read(64)
+    assert (seen.calls, seen.tools, seen.audit_rows) == (0, [], 3)
+
+
+def test_a_call_is_counted_once_however_often_the_page_asks(desk: Desk) -> None:
+    for second in range(5):
+        desk.call(second + 0.5, 1)
+        for _ in range(3):
+            desk.read(second + 1)
+    assert desk.read(5).calls_of_each_second[-6:] == [0, 1, 1, 1, 1, 1]
+
+
+def test_the_latency_of_a_tool_leaves_out_the_wait_for_a_person(desk: Desk) -> None:
+    desk.call(0, *range(1, 101))
+    desk.call(0, 7, 5, tool="approve_request")
+    approve, get = desk.read(1).tools
+    assert (approve.tool, approve.calls, approve.median_ms, approve.p99_ms) == (
+        "approve_request", 2, 6, 7,
+    )  # fmt: skip
+    assert (get.tool, get.calls, get.median_ms, get.p99_ms) == ("get_instance", 100, 50.5, 99)
+
+
+def test_calls_that_came_too_late_are_told_from_those_that_found_the_database_busy(
+    office: Office,
+) -> None:
+    office.buy()
+    task_id = office.task("maya")
+    office.approve("maya")
+    office.refused("maya", "approve_request", "INVALID_STATE", task_id=task_id)
+    dana = find_principal(office.store, UserId("dana"))
+    server = build_server(App(BusyOnce(office.path, "write"), dana, lambda: office.time))
+
+    async def look() -> None:
+        async with Client(server) as client:
+            await client.call_tool("get_instance", {"instance_id": "REQ-0001"})
+
+    anyio.run(look)
+    seen = LoadMeter(office.store, now=lambda: office.time + timedelta(seconds=1)).read()
+    assert (seen.invalid_state, seen.busy) == (1, 1)
+
+
+def test_a_row_that_was_written_late_still_counts_for_its_second(desk: Desk) -> None:
+    desk.call(0, 1)
+    desk.call(8, 1)
+    desk.read(9)
+    desk.call(1, 1, error_code="BUSY")
+    seen = desk.read(10)
+    assert (seen.calls, seen.busy, seen.calls_of_each_second[-9]) == (3, 1, 1)
+
+
+def test_older_rows_without_stages_count_as_calls_without_a_latency(desk: Desk, path: Path) -> None:
+    desk.call(0, 1)
+    execute(path, "DELETE FROM audit_log_stats")
+    seen = desk.read(1)
+    assert (seen.calls, seen.tools) == (1, [])
+
+
+def test_seconds_that_were_not_read_are_not_shown_as_quiet(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telemetry, "MAX_NEW_CALLS", 4)
+    desk.call(0, 1, 1)
+    desk.call(1, 1, 1)
+    desk.call(2, 1, 1, 1)
+    seen = desk.read(3)
+    assert seen.calls_of_each_second == [None] * 59 + [3]  # the one before was read in part
+    assert (seen.calls, seen.calls_per_second) == (3, 3)
+    desk.call(3, 1)
+    assert desk.read(4).calls_of_each_second == [None] * 58 + [3, 1]
+
+
+def test_after_a_reset_the_minute_starts_again(desk: Desk) -> None:
+    desk.call(0, 1, 1, 1)
+    assert desk.read(1).calls == 3
+    desk.store.reset()
+    assert desk.read(2).calls == 0
+    desk.call(2, 1, 1, 1, 1)
+    assert desk.read(3).calls == 4
+
+
+def test_the_answer_is_small_with_every_tool(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    for tool in POLICY:
+        desk.call(0, 1, tool=tool)
+    seen = desk.read(1)
+    assert [tool.tool for tool in seen.tools] == sorted(POLICY)
+    assert len(seen.model_dump_json()) < MAX_ANSWER_BYTES / 100
+
+
+def test_rest_returns_the_load(site: TestClient) -> None:
+    answer = site.get("/api/telemetry")
+    assert answer.status_code == 200
+    assert answer.json().keys() == Telemetry.model_fields.keys()
+    assert answer.json()["audit_rows"] == site.get("/api/audit").json()["total"]
+
+
+def test_every_number_of_a_load_test_is_in_its_report(site: TestClient) -> None:
+    tests = site.get("/api/telemetry/runs").json()
+    assert [test["name"] for test in tests] == ["before", "sqlite", "postgres"]
+    for test in tests:
+        path = runs.PLACES[0] / test["report"]
+        assert (test["measured"] is not None) == path.is_file()
+        if not path.is_file():
+            continue
+        report, shown = json.loads(path.read_text("utf-8")), test["measured"]
+        load = report["mixed"]["http"]
+        assert datetime.fromisoformat(shown["began"]) == datetime.fromisoformat(report["began"])
+        assert shown["machine"].items() <= report["machine"].items()
+        assert shown["dataset"].items() <= report["dataset"].items()
+        assert shown["successful_calls_per_second"] == load["successful_calls_per_second"]
+        for name in ("clients", "reads", "seconds_of_each_run"):
+            assert shown[name] == load[name]
+        for name in ("runs", "calls", "median_ms", "p99_ms"):
+            assert shown[name] == load["all"][name]
+        assert shown["busy"] == load["all"]["by_code"].get("BUSY", 0)
+
+
+def test_a_report_that_is_missing_is_not_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runs, "PLACES", (tmp_path,))
+    assert [test.measured for test in runs.read_load_tests()] == [None] * 3
+
+
+def test_every_run_has_a_name_in_both_languages() -> None:
+    names = re.findall(r"^  testNames: {(.*)},$", (STATIC / "words.js").read_text("utf-8"), re.M)
+    assert [re.findall(r"(\w+): \"", line) for line in names] == [list(runs.REPORTS)] * 2
+
+
+def test_the_page_says_how_long_the_average_is() -> None:
+    page = (STATIC / "load.js").read_text("utf-8")
+    assert f"t.averageOf({telemetry.RECENT_SECONDS})" in page

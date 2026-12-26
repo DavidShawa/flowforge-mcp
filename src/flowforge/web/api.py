@@ -19,7 +19,9 @@ from flowforge.web.board import (
 )
 from flowforge.web.paths import read_paths
 from flowforge.web.pipeline import Call, read_calls
+from flowforge.web.runs import LoadTest, read_load_tests
 from flowforge.web.steps import Replay, read_steps
+from flowforge.web.telemetry import LoadMeter, Telemetry
 
 MAX_VERSION = 2**31 - 1  # more would not fit into the column
 
@@ -53,6 +55,7 @@ def create_health(store: Store) -> APIRouter:
 
 def create_api(store: Store) -> APIRouter:
     api = APIRouter()
+    meter = LoadMeter(store)
 
     @api.get("/api/processes")
     def processes() -> list[ProcessBoard]:
@@ -104,5 +107,15 @@ def create_api(store: Store) -> APIRouter:
         """Newest first. There is no total, because counting would read the whole log."""
         with store.read() as tx:
             return read_calls(tx, limit)
+
+    @api.get("/api/telemetry")
+    def telemetry() -> Telemetry:
+        """The last minute, and only as many tools as fit into MAX_ANSWER_BYTES."""
+        return meter.read()
+
+    @api.get("/api/telemetry/runs")
+    def runs() -> list[LoadTest]:
+        """Apart from the live numbers, which the page asks for again and again."""
+        return read_load_tests()
 
     return api
