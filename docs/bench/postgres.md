@@ -25,7 +25,7 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | --- | --- | --- | --- |
 | `next_instance_id()` | Two transactions got the same id. | A sequence. A start that is rolled back leaves a gap, which SQLite never does. | Tested |
 | Copied rows | The sequences still began at 1. | Each start of a server moves them past the highest id. | Tested |
-| Order of `audit_log` | Ids are given at the insert, not at the commit. A reader that asks for the rows after the last one it saw can miss a row that commits late. | **Open.** It concerns the live page and the subscriptions. | Seen before the port |
+| Order of `audit_log` | Ids are given at the insert, not at the commit. A reader that asks for the rows after the last one it saw can miss a row that commits late. | Each row has the number of the transaction that wrote it, and a follower remembers which transactions it has seen. See [Following changes](#following-changes). The load view still reads by id. | Tested, and [measured](#followers-while-many-write) |
 
 ## SQL
 
@@ -36,7 +36,28 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | `recent_decisions()` | 214 ms and not 26 ms with 1,000,000 audit rows. | **Partly open.** It reads in batches now, which gives 184 ms. The driver was not the main reason. PostgreSQL collects all requests that the viewer may see, joins them with the whole log and sorts 109,476 rows. SQLite reads the log from its end and stops. | Seen in the plan |
 | The trigger in `store/texts.py` | The syntax is refused. | Only SQLite has it. No older code ever wrote to PostgreSQL. | Tested |
 | `PRAGMA foreign_keys`, `PRAGMA journal_mode` | They do not exist. | Not needed. PostgreSQL always checks foreign keys. | Tested |
-| `Store.watch()` | `PRAGMA data_version` does not exist. | **For now**, it compares `pg_current_snapshot()` four times a second. That never misses a commit, but a commit in any other database of the server also counts, and costs one needless read. `LISTEN` and `NOTIFY` would end that. | Tested |
+| `Store.watch()` | `PRAGMA data_version` does not exist. | It compares `pg_current_snapshot()` four times a second. That never misses a commit. A commit in any other database of the server also counts, and costs one needless read of about 2 ms. | Tested |
+
+## Following changes
+
+The live page and the MCP subscriptions read the audit log as it grows. On SQLite they ask for the rows after the last id. On PostgreSQL that misses a row for good when its transaction ends after one with a higher id.
+
+- **The column.** `audit_log.transaction_id` is the `pg_current_xact_id()` of the transaction that wrote the row. Only PostgreSQL has it, and the database fills it in.
+- **The place of a follower.** It is the `pg_current_snapshot()` of the transaction in which the follower last read. New are the rows whose transaction had not ended in that snapshot. Each row is therefore new in exactly one read, whatever its id is.
+- **After a lost connection.** The place is with the follower and not in the connection to the database, so nothing is lost when that ends. The page gets the place as the id of each event, and the browser sends it back when it reconnects.
+- **What it costs.** An index on the column, of 9 MB for 1,000,000 rows from one transaction. While a transaction stays open for long, each read also passes over the rows that were written since it began.
+- **After a dump is restored on another server.** Its transaction numbers mean nothing there. The next start of flowforge gives the rows that lie in the future a new number.
+
+`LISTEN` and `NOTIFY` are not used. A notification is lost while the listener is not connected, so the places above would be needed anyway. A commit with `NOTIFY` also takes a lock that all databases of the server share. With 30 connections that only insert, the medians of five runs of four seconds were:
+
+| Each transaction | Commits per second (range) |
+| --- | --- |
+| inserts a row | 5,311 (4,138 to 5,532) |
+| the same, with the column and its index | 5,125 (3,543 to 5,374) |
+| the same, with `NOTIFY` | 4,005 (3,359 to 4,491) |
+| takes one lock first, so that ids have the order of the commits | 1,297 (1,168 to 1,772) |
+
+Others used the server at the same time, so the difference between the first two is within the noise.
 
 ## Schema and types
 
@@ -57,7 +78,8 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 - **Five servers that start at once.** `CREATE TABLE IF NOT EXISTS` is not safe when several transactions run it together, and 40 of 50 starts failed. An advisory lock keeps them apart now. This is tested.
 - **`flowforge reset`** waits until nobody reads or writes, and gives up after five seconds. Then it can be run again. This is tested.
 - **New indexes on a database in use.** `CREATE INDEX` blocks every write to its table until it is done. This is open, and it is read, not seen.
-- **Moving the data.** There is no tool for it. `bench/postgres.py` copies table by table, but it resets the database first.
+- **Moving the data.** `flowforge copy-to-postgres` does it, see [The copy of a full dataset](#the-copy-of-a-full-dataset). This is tested.
+- **A database from before `transaction_id`.** The first start adds the column and its index. The old rows are not rewritten. This is tested, but only on a small table.
 - **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `INTERNAL_ERROR` and not in `BUSY`, because the driver gives no code for it. This is open. The error was seen, the number is read.
 - **The checks of this project.** `tests/stored_schema.json` and `tests/test_query_plans.py` are only about SQLite. Nothing watches the plans of PostgreSQL.
 
@@ -75,4 +97,44 @@ docker rm -f flowforge-probe
 
 That takes about two and a half minutes. Without `--scale 1` it takes a twentieth of the dataset and a few seconds.
 
-The times in the output are not a comparison. SQLite runs inside the Python process, while each statement for PostgreSQL goes through a virtual machine. Nobody has measured PostgreSQL under many clients, so nothing here says how many it stands or that it is faster.
+## The copy of a full dataset
+
+`flowforge copy-to-postgres` copied 100,000 requests and 1,000,021 audit rows, an SQLite file of 0.52 GB, on 26 December 2026.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| The copy, until its commit | 69.6 s | 54.9 s |
+| `flowforge verify` on the copy | 33.2 s | 44.9 s |
+| Requests that matched | 100,000 | 100,000 |
+| Mismatched, unverifiable | 0, 0 | 0, 0 |
+
+The copy takes 668 MB in PostgreSQL. Others used the server at the same time, so the times are only a rough guide. After the first run, a script compared every row of all 24 tables, and none differed. After the second, 18 tool calls gave the same answers on both databases, among them a start, an approval and a rejection. The file had the same checksum before and after both runs.
+
+```sh
+uv run python -m bench.seed --scale 1 --keep
+uv run flowforge copy-to-postgres --from DIRECTORY/flowforge.db --to postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
+```
+
+## Followers while many write
+
+`bench/follow.py` starts two `flowforge serve-http` on that copy. 24 MCP clients, half of them on each server, start requests, send reminders and list approvals for 20 seconds. One page reads the event stream of the first server, and one MCP client follows up to 200 requests that are reminded of once each. The script compares what both were told with the audit log.
+
+| Three runs on 26 December 2026 | Run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- |
+| Calls that were written | 5,683 | 6,943 | 5,084 |
+| Calls that the page was told of | 5,683 | 6,943 | 5,084 |
+| Told twice | 0 | 0 | 0 |
+| Committed after the page had heard of a higher id | 15 | 14 | 12 |
+| Requests that were reminded of, and told to the subscriber once | 96 of 96 | 200 of 200 | 97 of 97 |
+
+The calls in the fourth row are those that a reader of ids alone would have missed. The clients wait for each answer, so the 254 to 346 calls a second are no limit of the database.
+
+The page lists each call only while fewer than about 200 come between two looks, which is 800 a second. Above that it gets the whole board instead, with the newest 200 calls. Nobody has measured that on PostgreSQL.
+
+```sh
+uv run python -m bench.follow --url postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
+```
+
+## The times of the 19 functions
+
+The times in the output are not a comparison. SQLite runs inside the Python process, while each statement for PostgreSQL goes through a virtual machine. Nobody has looked for the most that PostgreSQL stands, so nothing here says how many clients that is or that it is faster.
