@@ -143,7 +143,8 @@ class Subscriptions(MethodMiddleware):
         """The others are first told what has changed until now, so the new one is not told that."""
         async with self._telling:
             if self._followed:
-                await self._tell_changes()
+                with busy_as_error():
+                    await self._tell_changes()
             else:
                 self._last = await to_thread.run_sync(self._newest_place)
             self._followed[stream] = uris

@@ -446,7 +446,7 @@ The data in a prompt is what the same user gets by reading the resource, with th
 
 ## Confirmation
 
-Publishing, approving and rejecting need a confirmation. The server first runs the action in a transaction that it rolls back, and writes a summary of the result.
+Publishing, approving and rejecting need a confirmation. The server first works out what the action would do, without changing anything, and writes a summary of the result.
 
 - If the client supports MCP elicitation, the server asks through the client.
 - Otherwise the tool answers `CONFIRMATION_REQUIRED` with the summary and a token. The token works once, for the same user and the same call, for ten minutes. `FLOWFORGE_CONFIRM=token` forces this path.

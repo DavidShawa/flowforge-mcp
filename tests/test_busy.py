@@ -113,6 +113,24 @@ async def test_a_subscription_answers_with_the_same_text(crowded: Crowded) -> No
     assert caught.value.error.message.startswith(AGAIN)
 
 
+@pytest.mark.anyio
+async def test_a_second_subscription_answers_with_the_same_text(
+    crowded: Crowded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_connection(*_: object) -> None:
+        raise StoreBusy
+
+    async with maya(crowded) as client:
+        async with client.listen(resource_subscriptions=[REQUEST]):
+            # Whoever joins others first tells them what has changed, and that reads the log.
+            monkeypatch.setattr("flowforge.subscriptions.changes_after", no_connection)
+            with pytest.raises(MCPError) as caught:
+                async with client.listen(resource_subscriptions=[REQUEST]) as events:
+                    async for _ in events:
+                        pass
+    assert caught.value.error.message.startswith(AGAIN)
+
+
 # --- HTTP ---
 
 
