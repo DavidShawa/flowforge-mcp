@@ -242,6 +242,9 @@ ADOPT_ROWS = (
     "WHERE transaction_id >= pg_snapshot_xmax(pg_current_snapshot()) "
     "AND transaction_id IS DISTINCT FROM pg_current_xact_id_if_assigned()"  # those of a copy
 )
+# What `pg_current_snapshot()` looks like: the oldest open transaction, the next one, the open ones.
+SNAPSHOT = re.compile(r"[1-9][0-9]*:[1-9][0-9]*:([1-9][0-9]*(,[1-9][0-9]*)*)?")
+MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a read look at
 # The first of the two keys of each advisory lock says what it is for.
 CREATING, KEYS, SIGN_INS = 1, 2, 3
 
@@ -462,17 +465,33 @@ def committed_now(tx: Session) -> str:
     return str(tx.scalar(text("SELECT CAST(pg_current_snapshot() AS text)")))
 
 
-def was_committed(tx: Session, state: str) -> bool:
-    """Whether `committed_now` can have returned this before, on this server. Takes any text."""
+def was_committed_lately(tx: Session, state: str) -> bool:
+    """Whether `committed_now` can have returned this before, on this server, and `committed_after`
+    is quick with it. Takes any text."""
     if not _is_postgres(tx):
         return state == ""
-    if not tx.scalar(text("SELECT pg_input_is_valid(:state, 'pg_snapshot')"), {"state": state}):
+    if not SNAPSHOT.fullmatch(state) or not tx.scalar(
+        text("SELECT pg_input_is_valid(:state, 'pg_snapshot')"), {"state": state}
+    ):
         return False
     is_past = text(
         "SELECT pg_snapshot_xmax(CAST(:state AS pg_snapshot)) "
         "<= pg_snapshot_xmax(pg_current_snapshot())"
     )
-    return bool(tx.scalar(is_past, {"state": state}))
+    if not tx.scalar(is_past, {"state": state}):
+        return False
+    # Anyone can name a state with an old transaction in it, and then each row since that one has to
+    # be looked at. This looks at no more than the limit.
+    one_too_many = text(
+        "SELECT 1 FROM audit_log WHERE transaction_id >= CAST(:oldest_open AS xid8) "
+        "ORDER BY transaction_id OFFSET :most LIMIT 1"
+    )
+    looked_at = {"oldest_open": _oldest_open(state), "most": MOST_ROWS_SINCE}
+    return tx.scalar(one_too_many, looked_at) is None
+
+
+def _oldest_open(state: str) -> str:
+    return state.partition(":")[0]
 
 
 def committed_after(newest_id: int, state: str) -> ColumnElement[bool] | TextClause:
@@ -488,7 +507,13 @@ def committed_after(newest_id: int, state: str) -> ColumnElement[bool] | TextCla
     return text(
         "audit_log.transaction_id >= CAST(:oldest_open AS xid8) AND NOT "
         "pg_visible_in_snapshot(audit_log.transaction_id, CAST(:state AS pg_snapshot))"
-    ).bindparams(oldest_open=state.partition(":")[0], state=state)
+    ).bindparams(oldest_open=_oldest_open(state), state=state)
+
+
+def in_order_of_writing(tx: Session) -> ColumnElement[int]:
+    """To read the first rows of `committed_after`. By their ids, PostgreSQL would look for them
+    from the start of the log."""
+    return literal_column("audit_log.transaction_id" if _is_postgres(tx) else "audit_log.id")
 
 
 def insert_if_new(tx: Session, table: Table, **values: Any) -> bool:
