@@ -11,7 +11,7 @@ from sqlalchemy import CTE, ColumnElement, Select, Subquery, exists, func, or_, 
 from flowforge.audit_detail import read_detail
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId, TaskApproved, TaskId, TaskRejected
-from flowforge.store.backends import unindexed
+from flowforge.store.backends import is_or_in, unindexed
 from flowforge.store.database import Tx
 from flowforge.store.instances import newest_first
 from flowforge.store.schema import (
@@ -45,7 +45,9 @@ class Decision:
     at: datetime
 
 
-def _visible_to(viewer: UserId | None, only: InstanceId | None = None) -> ColumnElement[bool]:
+def _visible_to(
+    tx: Tx, viewer: UserId | None, only: InstanceId | None = None
+) -> ColumnElement[bool]:
     """The one rule for who may see a request: its applicant and anyone who has or had a task on it.
 
     The viewer is None for an admin, who sees every request. With `only`, the rule is for that
@@ -56,23 +58,29 @@ def _visible_to(viewer: UserId | None, only: InstanceId | None = None) -> Column
     is_applicant = instances.c.applicant_id == viewer
     candidate, giver = task_candidates.c.user_id, task_handovers.c.from_user
     if only is None:
-        return or_(is_applicant, _has_task(candidate == viewer), _has_handover(giver == viewer))
+        return is_or_in(
+            tx,
+            instances,
+            is_applicant,
+            _with_task(candidate == viewer),
+            _with_handover(giver == viewer),
+        )
     of_it = tasks.c.instance_id == only
     return or_(
         is_applicant,
-        _has_task(of_it, unindexed(candidate) == viewer),
-        _has_handover(of_it, unindexed(giver) == viewer),
+        instances.c.id.in_(_with_task(of_it, unindexed(candidate) == viewer)),
+        instances.c.id.in_(_with_handover(of_it, unindexed(giver) == viewer)),
     )
 
 
-def _has_task(*where: ColumnElement[bool]) -> ColumnElement[bool]:
+def _with_task(*where: ColumnElement[bool]) -> Select[Any]:
     """Instances with a task that has a candidate for which this holds."""
-    return instances.c.id.in_(select(tasks.c.instance_id).join(task_candidates).where(*where))
+    return select(tasks.c.instance_id).join(task_candidates).where(*where)
 
 
-def _has_handover(*where: ColumnElement[bool]) -> ColumnElement[bool]:
+def _with_handover(*where: ColumnElement[bool]) -> Select[Any]:
     """Instances with a task that was transferred, with a handover for which this holds."""
-    return instances.c.id.in_(select(tasks.c.instance_id).join(task_handovers).where(*where))
+    return select(tasks.c.instance_id).join(task_handovers).where(*where)
 
 
 def _waiting_for(user_id: UserId, *columns: ColumnElement[Any]) -> Select[Any]:
@@ -102,20 +110,19 @@ def _involves(user_id: UserId, involvement: Involvement) -> ColumnElement[bool]:
             return instances.c.id.in_(_waiting_for(user_id, tasks.c.instance_id))
         case "acted_on_by_me":
             decided = select(tasks.c.instance_id).where(tasks.c.acted_by == user_id)
-            return or_(
-                instances.c.id.in_(decided), _has_handover(task_handovers.c.from_user == user_id)
-            )
+            given_away = _with_handover(task_handovers.c.from_user == user_id)
+            return or_(instances.c.id.in_(decided), instances.c.id.in_(given_away))
 
 
 def is_visible(tx: Tx, instance_id: InstanceId, viewer: UserId | None) -> bool:
-    visible = _visible_to(viewer, only=instance_id)
+    visible = _visible_to(tx, viewer, only=instance_id)
     found = select(instances.c.id).where(instances.c.id == instance_id, visible)
     return tx.scalar(found) is not None
 
 
 def ids_starting_with(tx: Tx, viewer: UserId | None, prefix: str, limit: int) -> list[InstanceId]:
     """Of the requests that the viewer may see, newest first. The case does not matter."""
-    query = select(instances.c.id).where(_visible_to(viewer))
+    query = select(instances.c.id).where(_visible_to(tx, viewer))
     if prefix:
         query = query.where(instances.c.id.istartswith(prefix, autoescape=True))
     return list(tx.scalars(query.order_by(*newest_first(instances.c.id)).limit(limit)))
@@ -138,7 +145,7 @@ def find_instances(
     The text can be in the id or in a value of the form. An empty one matches every request. With
     `after`, only those that come after this one in the list.
     """
-    query = select(instances.c.id).where(_visible_to(viewer))
+    query = select(instances.c.id).where(_visible_to(tx, viewer))
     if status is not None:
         query = query.where(instances.c.status == status)
         if status != "completed":
@@ -263,7 +270,7 @@ def recent_decisions(
             audit_log.c.outcome == "ok",
             process_versions.c.process_key == process_key,
             instances.c.id != besides,
-            _visible_to(viewer),
+            _visible_to(tx, viewer),
         )
         .order_by(audit_log.c.id.desc())
         .execution_options(yield_per=FEW)  # or PostgreSQL would send all of them at once

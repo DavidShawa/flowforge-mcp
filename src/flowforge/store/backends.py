@@ -41,6 +41,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    union,
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.compiler import compiles
@@ -684,6 +685,18 @@ class _contains(_Expression):
     type = Boolean()
 
 
+def is_or_in(
+    tx: Session, table: Table, where: ColumnElement[bool], *ids: Select[Any]
+) -> ColumnElement[bool]:
+    """Whether this holds for the row, or one of the queries finds its id. SQLite looks up each part
+    of an OR. PostgreSQL reads the whole table for an OR with a query in it, and starts from what
+    they find when they are one query."""
+    if _is_postgres(tx):
+        rows = select(table.c.id).where(where).correlate(None)
+        return table.c.id.in_(union(rows, *ids))
+    return or_(where, *(table.c.id.in_(query) for query in ids))
+
+
 def contains(tx: Session, text: ColumnElement[str], part: str) -> ColumnElement[bool]:
     """Whether the text has this part in it.
 
@@ -704,7 +717,10 @@ class any_case(_Expression):
 
 
 class as_rows(_Expression):
-    """The elements of a JSON array of texts, which is one parameter, as rows with a `value`."""
+    """The elements of a JSON array of texts, which is one parameter, as rows with a `value`.
+
+    PostgreSQL expects a hundred rows from a function, and reads some tables from the start to the
+    end for so many. From an array it expects ten, and looks in their indexes."""
 
     type = String()
 
@@ -764,7 +780,10 @@ _compiler(unindexed, sqlite="({0} || '')", postgresql="{0}")
 _compiler(_contains, sqlite="instr({0}, {1}) > 0", postgresql="strpos({0}, {1}) > 0")
 _compiler(any_case, sqlite="lower({0})", postgresql="lower(left({0}, 500))")
 _compiler(
-    as_rows, sqlite="json_each({0})", postgresql="json_array_elements_text(CAST({0} AS json))"
+    as_rows,
+    sqlite="json_each({0})",
+    postgresql="(SELECT unnest(ARRAY("
+    "SELECT json_array_elements_text(CAST({0} AS json)))) AS value)",
 )
 _compiler(
     _json_objects,
