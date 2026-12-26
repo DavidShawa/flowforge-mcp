@@ -1,0 +1,1730 @@
+{
+  "PostgreSQL, five servers, before, quiet": {
+    "command": "uv run python -m bench.race --mode http --runs 4 --approvals 200 --starts 2 --servers 5 --dataset /tmp/ff_fix2/data --keep --url postgresql+psycopg://postgres:PASSWORD@127.0.0.1:55432/ff_fix2_race",
+    "began": "2026-12-26T07:19:52Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "a7ecedb93df9a275be10d9d608b79bc5486f5dc2",
+      "last_commit_that_changed_the_product": "7f8a0c66d0cf5d7600d3fe1bf8cd63c891e8b30c",
+      "product_has_uncommitted_changes": false
+    },
+    "database": {
+      "product": "PostgreSQL 16.16",
+      "runs_in": "a process of its own",
+      "virtual_machine": null,
+      "settings": {
+        "max_connections": "400",
+        "shared_buffers": "1GB",
+        "synchronous_commit": "on",
+        "fsync": "on"
+      },
+      "driver": "psycopg 3.3.11",
+      "round_trip_ms": {
+        "median": 0.2,
+        "p99": 0.27
+      },
+      "caveat": "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with all cores of the machine. PostgreSQL is another process that is reached over a socket. So a difference belongs to this setup and does not say which database is faster."
+    },
+    "load_average": 2.3642578125,
+    "servers": 5,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          2.25,
+          4.51,
+          4.58,
+          4.49
+        ],
+        "calls_per_second": 50.5,
+        "runs": 4,
+        "calls": 800,
+        "median_ms": 3527.36,
+        "p99_ms": 4516.1,
+        "max_ms": 4579.25,
+        "median_ms_of_each_run": [
+          1440.74,
+          3774.64,
+          3835.41,
+          3747.89
+        ],
+        "p99_ms_of_each_run": [
+          2236.33,
+          4495.83,
+          4558.58,
+          4468.57
+        ],
+        "by_code": {
+          "INVALID_STATE": 796,
+          "ok": 4
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "2 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.04,
+          0.03,
+          0.03,
+          0.03
+        ],
+        "calls_per_second": 62.4,
+        "runs": 4,
+        "calls": 8,
+        "median_ms": 28.58,
+        "p99_ms": 38.71,
+        "max_ms": 38.71,
+        "median_ms_of_each_run": [
+          33.4,
+          25.5,
+          24.57,
+          24.2
+        ],
+        "p99_ms_of_each_run": [
+          38.71,
+          30.61,
+          29.56,
+          29.06
+        ],
+        "by_code": {
+          "ok": 8
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          }
+        ],
+        "median_answer_bytes": 870,
+        "median_result_bytes": 2038
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.16,
+          0.16,
+          0.16,
+          0.16
+        ],
+        "calls_per_second": 102.2,
+        "runs": 4,
+        "calls": 64,
+        "median_ms": 140.17,
+        "p99_ms": 158.12,
+        "max_ms": 158.12,
+        "median_ms_of_each_run": [
+          139.98,
+          143.38,
+          138.25,
+          138.19
+        ],
+        "p99_ms_of_each_run": [
+          157.07,
+          158.12,
+          154.81,
+          154.9
+        ],
+        "by_code": {
+          "INVALID_STATE": 60,
+          "ok": 4
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    },
+    "processes_that_only_compute": 0
+  },
+  "PostgreSQL, five servers, before, beside 12 processes that only compute": {
+    "command": "uv run python -m bench.race --mode http --runs 3 --approvals 200 --starts 2 --servers 5 --dataset /tmp/ff_fix2/data --keep --url postgresql+psycopg://postgres:PASSWORD@127.0.0.1:55432/ff_fix2_race",
+    "began": "2026-12-26T07:21:54Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "a7ecedb93df9a275be10d9d608b79bc5486f5dc2",
+      "last_commit_that_changed_the_product": "7f8a0c66d0cf5d7600d3fe1bf8cd63c891e8b30c",
+      "product_has_uncommitted_changes": false
+    },
+    "database": {
+      "product": "PostgreSQL 16.16",
+      "runs_in": "a process of its own",
+      "virtual_machine": null,
+      "settings": {
+        "max_connections": "400",
+        "shared_buffers": "1GB",
+        "synchronous_commit": "on",
+        "fsync": "on"
+      },
+      "driver": "psycopg 3.3.11",
+      "round_trip_ms": {
+        "median": 0.31,
+        "p99": 0.36
+      },
+      "caveat": "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with all cores of the machine. PostgreSQL is another process that is reached over a socket. So a difference belongs to this setup and does not say which database is faster."
+    },
+    "load_average": 14.2099609375,
+    "servers": 5,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [
+            "answers {'INVALID_STATE': 156, 'BUSY': 43, 'ok': 1} and not {'ok': 1, 'INVALID_STATE': 199}"
+          ],
+          [
+            "answers {'INVALID_STATE': 160, 'BUSY': 39, 'ok': 1} and not {'ok': 1, 'INVALID_STATE': 199}"
+          ]
+        ],
+        "seconds_of_each_run": [
+          4.03,
+          8.16,
+          8.07
+        ],
+        "calls_per_second": 29.6,
+        "runs": 3,
+        "calls": 600,
+        "median_ms": 5584.59,
+        "p99_ms": 8061.71,
+        "max_ms": 8152.12,
+        "median_ms_of_each_run": [
+          2336.95,
+          6458.58,
+          6368.01
+        ],
+        "p99_ms_of_each_run": [
+          3991.02,
+          8119.41,
+          8025.85
+        ],
+        "by_code": {
+          "INVALID_STATE": 515,
+          "BUSY": 82,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 156,
+            "BUSY": 43,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 160,
+            "BUSY": 39,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "2 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.1,
+          0.07,
+          0.07
+        ],
+        "calls_per_second": 23.8,
+        "runs": 3,
+        "calls": 6,
+        "median_ms": 73.98,
+        "p99_ms": 102.13,
+        "max_ms": 102.13,
+        "median_ms_of_each_run": [
+          89.52,
+          61.46,
+          61.86
+        ],
+        "p99_ms_of_each_run": [
+          102.13,
+          73.78,
+          74.17
+        ],
+        "by_code": {
+          "ok": 6
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          }
+        ],
+        "median_answer_bytes": 870,
+        "median_result_bytes": 2038
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.35,
+          0.34,
+          0.35
+        ],
+        "calls_per_second": 46.2,
+        "runs": 3,
+        "calls": 48,
+        "median_ms": 311.41,
+        "p99_ms": 351.26,
+        "max_ms": 351.26,
+        "median_ms_of_each_run": [
+          320.36,
+          306.96,
+          306.54
+        ],
+        "p99_ms_of_each_run": [
+          351.26,
+          339.88,
+          344.73
+        ],
+        "by_code": {
+          "INVALID_STATE": 45,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    },
+    "processes_that_only_compute": 12
+  },
+  "PostgreSQL, five servers, after, quiet": {
+    "note": "Measured on the change before it was committed as 4aa29b4, so `machine` names the commit below it. Not repeated since, because the PostgreSQL server was gone.",
+    "command": "uv run python -m bench.race --mode http --runs 3 --approvals 200 --starts 2 --servers 5 --dataset /tmp/ff_fix2/data --keep --url postgresql+psycopg://postgres:PASSWORD@127.0.0.1:55432/ff_fix2_race",
+    "began": "2026-12-26T07:24:34Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "a7ecedb93df9a275be10d9d608b79bc5486f5dc2",
+      "last_commit_that_changed_the_product": "7f8a0c66d0cf5d7600d3fe1bf8cd63c891e8b30c",
+      "product_has_uncommitted_changes": true
+    },
+    "database": {
+      "product": "PostgreSQL 16.16",
+      "runs_in": "a process of its own",
+      "virtual_machine": null,
+      "settings": {
+        "max_connections": "400",
+        "shared_buffers": "1GB",
+        "synchronous_commit": "on",
+        "fsync": "on"
+      },
+      "driver": "psycopg 3.3.11",
+      "round_trip_ms": {
+        "median": 0.2,
+        "p99": 0.27
+      },
+      "caveat": "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with all cores of the machine. PostgreSQL is another process that is reached over a socket. So a difference belongs to this setup and does not say which database is faster."
+    },
+    "load_average": 3.072265625,
+    "servers": 5,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.72,
+          0.8,
+          0.92
+        ],
+        "calls_per_second": 246.4,
+        "runs": 3,
+        "calls": 600,
+        "median_ms": 702.64,
+        "p99_ms": 920.88,
+        "max_ms": 922.7,
+        "median_ms_of_each_run": [
+          651.1,
+          739.81,
+          899.71
+        ],
+        "p99_ms_of_each_run": [
+          706.6,
+          788.87,
+          922.16
+        ],
+        "by_code": {
+          "INVALID_STATE": 597,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "2 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.04,
+          0.03,
+          0.03
+        ],
+        "calls_per_second": 65.1,
+        "runs": 3,
+        "calls": 6,
+        "median_ms": 27.03,
+        "p99_ms": 36.44,
+        "max_ms": 36.44,
+        "median_ms_of_each_run": [
+          31.55,
+          23.55,
+          23.02
+        ],
+        "p99_ms_of_each_run": [
+          36.44,
+          28.07,
+          27.4
+        ],
+        "by_code": {
+          "ok": 6
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          },
+          {
+            "ok": 2
+          }
+        ],
+        "median_answer_bytes": 870,
+        "median_result_bytes": 2038
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.08,
+          0.08,
+          0.08
+        ],
+        "calls_per_second": 202.1,
+        "runs": 3,
+        "calls": 48,
+        "median_ms": 62.4,
+        "p99_ms": 81.37,
+        "max_ms": 81.37,
+        "median_ms_of_each_run": [
+          61.57,
+          64.75,
+          61.34
+        ],
+        "p99_ms_of_each_run": [
+          78.0,
+          81.37,
+          77.84
+        ],
+        "by_code": {
+          "INVALID_STATE": 45,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    },
+    "processes_that_only_compute": 0
+  },
+  "PostgreSQL, five servers, after, beside 12 processes that only compute": {
+    "note": "Measured on the change before it was committed as 4aa29b4, so `machine` names the commit below it. Not repeated since, because the PostgreSQL server was gone.",
+    "command": "uv run python -m bench.race --mode http --runs 3 --approvals 200 --starts 100 --servers 5 --dataset /tmp/ff_fix2/data --keep --url postgresql+psycopg://postgres:PASSWORD@127.0.0.1:55432/ff_fix2_race",
+    "began": "2026-12-26T07:25:02Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "a7ecedb93df9a275be10d9d608b79bc5486f5dc2",
+      "last_commit_that_changed_the_product": "7f8a0c66d0cf5d7600d3fe1bf8cd63c891e8b30c",
+      "product_has_uncommitted_changes": true
+    },
+    "database": {
+      "product": "PostgreSQL 16.16",
+      "runs_in": "a process of its own",
+      "virtual_machine": null,
+      "settings": {
+        "max_connections": "400",
+        "shared_buffers": "1GB",
+        "synchronous_commit": "on",
+        "fsync": "on"
+      },
+      "driver": "psycopg 3.3.11",
+      "round_trip_ms": {
+        "median": 0.17,
+        "p99": 0.27
+      },
+      "caveat": "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with all cores of the machine. PostgreSQL is another process that is reached over a socket. So a difference belongs to this setup and does not say which database is faster."
+    },
+    "load_average": 13.88916015625,
+    "servers": 5,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          1.36,
+          1.45,
+          1.59
+        ],
+        "calls_per_second": 136.1,
+        "runs": 3,
+        "calls": 600,
+        "median_ms": 1357.98,
+        "p99_ms": 1584.99,
+        "max_ms": 1588.4,
+        "median_ms_of_each_run": [
+          1150.72,
+          1412.97,
+          1455.7
+        ],
+        "p99_ms_of_each_run": [
+          1348.82,
+          1445.25,
+          1587.26
+        ],
+        "by_code": {
+          "INVALID_STATE": 597,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "100 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          2.33,
+          2.46,
+          2.38
+        ],
+        "calls_per_second": 41.9,
+        "runs": 3,
+        "calls": 300,
+        "median_ms": 1266.2,
+        "p99_ms": 2336.03,
+        "max_ms": 2375.83,
+        "median_ms_of_each_run": [
+          1254.24,
+          1269.6,
+          1276.64
+        ],
+        "p99_ms_of_each_run": [
+          2306.13,
+          2336.03,
+          2354.53
+        ],
+        "by_code": {
+          "ok": 300
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          }
+        ],
+        "median_answer_bytes": 935,
+        "median_result_bytes": 2168
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.26,
+          0.19,
+          0.16
+        ],
+        "calls_per_second": 78.9,
+        "runs": 3,
+        "calls": 48,
+        "median_ms": 154.78,
+        "p99_ms": 254.3,
+        "max_ms": 254.3,
+        "median_ms_of_each_run": [
+          226.05,
+          146.5,
+          128.63
+        ],
+        "p99_ms_of_each_run": [
+          254.3,
+          183.95,
+          163.2
+        ],
+        "by_code": {
+          "INVALID_STATE": 45,
+          "ok": 3
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    },
+    "processes_that_only_compute": 12
+  },
+  "SQLite, one server, after, quiet": {
+    "command": "uv run python -m bench.race --mode http --keep --approvals 200 --starts 100 --runs 10 --servers 1 --dataset /tmp/ff_fix2/race-data",
+    "began": "2026-12-26T09:07:21Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "c99d1d3b0e1dd436129b4456fa98ba6fad521089",
+      "last_commit_that_changed_the_product": "7a29dadd405b02dae4f8ffd465a455b00cae063c",
+      "product_has_uncommitted_changes": false
+    },
+    "database": {
+      "product": "SQLite 3.53.1",
+      "runs_in": "the server process",
+      "virtual_machine": null
+    },
+    "load_average": 1.119140625,
+    "servers": 1,
+    "processes_that_only_compute": 0,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.71,
+          0.56,
+          0.67,
+          0.57,
+          0.67,
+          0.6,
+          0.68,
+          0.57,
+          0.57,
+          0.7
+        ],
+        "calls_per_second": 317.2,
+        "runs": 10,
+        "calls": 2000,
+        "median_ms": 510.44,
+        "p99_ms": 697.42,
+        "max_ms": 704.09,
+        "median_ms_of_each_run": [
+          576.84,
+          454.43,
+          564.31,
+          458.3,
+          561.92,
+          483.62,
+          479.72,
+          464.29,
+          456.66,
+          590.87
+        ],
+        "p99_ms_of_each_run": [
+          703.62,
+          559.41,
+          669.57,
+          562.21,
+          664.08,
+          592.04,
+          579.07,
+          570.23,
+          562.0,
+          696.85
+        ],
+        "by_code": {
+          "INVALID_STATE": 1990,
+          "ok": 10
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "100 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.69,
+          0.15,
+          0.23,
+          0.15,
+          0.15,
+          0.17,
+          0.21,
+          0.15,
+          0.17,
+          0.21
+        ],
+        "calls_per_second": 438.4,
+        "runs": 10,
+        "calls": 1000,
+        "median_ms": 119.5,
+        "p99_ms": 629.86,
+        "max_ms": 692.93,
+        "median_ms_of_each_run": [
+          380.28,
+          97.97,
+          162.23,
+          97.41,
+          94.92,
+          113.29,
+          101.49,
+          95.43,
+          113.05,
+          154.19
+        ],
+        "p99_ms_of_each_run": [
+          686.61,
+          150.57,
+          209.11,
+          149.14,
+          146.32,
+          166.75,
+          150.74,
+          148.14,
+          164.95,
+          207.67
+        ],
+        "by_code": {
+          "ok": 1000
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          }
+        ],
+        "median_answer_bytes": 935,
+        "median_result_bytes": 2168
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.04,
+          0.04,
+          0.03,
+          0.03,
+          0.03,
+          0.04,
+          0.04,
+          0.03,
+          0.03,
+          0.03
+        ],
+        "calls_per_second": 455.1,
+        "runs": 10,
+        "calls": 160,
+        "median_ms": 32.33,
+        "p99_ms": 36.4,
+        "max_ms": 36.62,
+        "median_ms_of_each_run": [
+          33.38,
+          32.47,
+          31.91,
+          32.09,
+          32.19,
+          32.16,
+          32.46,
+          31.85,
+          32.08,
+          32.03
+        ],
+        "p99_ms_of_each_run": [
+          36.62,
+          35.1,
+          34.63,
+          34.79,
+          34.63,
+          34.79,
+          34.89,
+          34.41,
+          34.72,
+          34.77
+        ],
+        "by_code": {
+          "INVALID_STATE": 150,
+          "ok": 10
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    }
+  },
+  "SQLite, one server, after, beside 12 processes that only compute": {
+    "command": "uv run python -m bench.race --mode http --keep --approvals 200 --starts 100 --runs 10 --servers 1 --busy 12 --dataset /tmp/ff_fix2/race-data",
+    "began": "2026-12-26T09:08:01Z",
+    "machine": {
+      "cpu": "Apple M6",
+      "cores": 12,
+      "memory_gb": 16,
+      "system": "Darwin 27.3.0 arm64",
+      "python": "3.11.17",
+      "sqlite": "3.53.1",
+      "packages": {
+        "mcp": "2.4.0",
+        "pydantic": "2.14.4",
+        "sqlalchemy": "2.1.10",
+        "uvicorn": "0.58.0",
+        "anyio": "4.16.0"
+      },
+      "commit": "c99d1d3b0e1dd436129b4456fa98ba6fad521089",
+      "last_commit_that_changed_the_product": "7a29dadd405b02dae4f8ffd465a455b00cae063c",
+      "product_has_uncommitted_changes": false
+    },
+    "database": {
+      "product": "SQLite 3.53.1",
+      "runs_in": "the server process",
+      "virtual_machine": null
+    },
+    "load_average": 15.50439453125,
+    "servers": 1,
+    "processes_that_only_compute": 12,
+    "races": {
+      "200 approvals of one any-of task": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          1.11,
+          1.43,
+          1.22,
+          1.19,
+          1.34,
+          1.2,
+          1.42,
+          1.19,
+          1.32,
+          1.19
+        ],
+        "calls_per_second": 158.4,
+        "runs": 10,
+        "calls": 2000,
+        "median_ms": 992.9,
+        "p99_ms": 1396.59,
+        "max_ms": 1413.4,
+        "median_ms_of_each_run": [
+          877.43,
+          1026.85,
+          978.27,
+          934.06,
+          1094.04,
+          960.69,
+          1176.8,
+          937.43,
+          1067.18,
+          933.27
+        ],
+        "p99_ms_of_each_run": [
+          1105.59,
+          1292.71,
+          1212.55,
+          1180.16,
+          1327.69,
+          1188.7,
+          1412.54,
+          1178.09,
+          1269.78,
+          1180.36
+        ],
+        "by_code": {
+          "INVALID_STATE": 1990,
+          "ok": 10
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 199,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 344,
+        "median_result_bytes": 901
+      },
+      "100 starts with one idempotency_key": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          1.36,
+          0.34,
+          0.36,
+          0.42,
+          0.35,
+          0.37,
+          0.34,
+          0.42,
+          0.34,
+          0.35
+        ],
+        "calls_per_second": 215.1,
+        "runs": 10,
+        "calls": 1000,
+        "median_ms": 248.8,
+        "p99_ms": 1238.81,
+        "max_ms": 1353.94,
+        "median_ms_of_each_run": [
+          749.32,
+          209.03,
+          236.81,
+          295.84,
+          228.97,
+          251.94,
+          223.2,
+          246.32,
+          224.93,
+          221.75
+        ],
+        "p99_ms_of_each_run": [
+          1343.73,
+          330.65,
+          345.44,
+          406.65,
+          340.31,
+          365.44,
+          335.44,
+          344.0,
+          334.3,
+          341.78
+        ],
+        "by_code": {
+          "ok": 1000
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          },
+          {
+            "ok": 100
+          }
+        ],
+        "median_answer_bytes": 935,
+        "median_result_bytes": 2168
+      },
+      "16 publishes of one draft": {
+        "winners_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "winners_in_database_of_each_run": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "misses_of_each_run": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seconds_of_each_run": [
+          0.08,
+          0.11,
+          0.08,
+          0.09,
+          0.09,
+          0.08,
+          0.08,
+          0.08,
+          0.08,
+          0.08
+        ],
+        "calls_per_second": 189.6,
+        "runs": 10,
+        "calls": 160,
+        "median_ms": 72.54,
+        "p99_ms": 112.61,
+        "max_ms": 112.64,
+        "median_ms_of_each_run": [
+          72.03,
+          99.28,
+          75.71,
+          75.29,
+          70.74,
+          69.71,
+          72.15,
+          76.07,
+          70.14,
+          72.92
+        ],
+        "p99_ms_of_each_run": [
+          77.83,
+          112.64,
+          79.49,
+          83.26,
+          86.39,
+          77.51,
+          80.44,
+          79.3,
+          74.96,
+          77.81
+        ],
+        "by_code": {
+          "INVALID_STATE": 150,
+          "ok": 10
+        },
+        "by_code_of_each_run": [
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          },
+          {
+            "INVALID_STATE": 15,
+            "ok": 1
+          }
+        ],
+        "median_answer_bytes": 161,
+        "median_result_bytes": 523
+      }
+    },
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    }
+  }
+}

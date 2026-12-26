@@ -2,15 +2,15 @@
 
 The server was measured on PostgreSQL 16 and on SQLite on the same day, with 100,000 requests and 1,000,000 audit rows.
 
-- **Conflicts are decided correctly.** 200 people approved one task at the same moment, 20 times. Each time one succeeded and 199 got `INVALID_STATE`, with no `BUSY` and no `INTERNAL_ERROR`.
+- **Conflicts are decided correctly.** 200 people approved one task at the same moment, 20 times. Each time one succeeded and 199 got `INVALID_STATE`, with no `BUSY` and no `INTERNAL_ERROR`. No other load ran on purpose.
 - **One server is slower on PostgreSQL in this setup.** With 16 clients that mostly read, it gave 192 answers per second, and 312 on SQLite.
 - **Several servers that mostly write do better on PostgreSQL.** With 8 servers it gave 531 per second and no `BUSY`. SQLite gave 468, refused 45 calls with `BUSY`, and its p99 was 2.5 s and not 0.2 s. The gain in throughput is small, 6% to 47% within a round.
-- **It has a limit.** With 300 people at once on 8 servers, up to 52 of them got `BUSY`.
+- **It had a limit.** With 300 people at once on 8 servers, up to 52 of them got `BUSY`. On a busy machine 200 on 5 servers were enough. The cause is [removed since](#since-then), and the race of 300 has not been repeated.
 
 > **The two databases did not run on equal terms.** SQLite runs inside the server process, with all 12 cores of the Mac. PostgreSQL ran in a Linux virtual machine with 6 cores and 8 GB on the same Mac, and every statement went through a forwarded port. So a difference belongs to this setup. It does not say which database is faster.
 
-- **Reports:** [phase4_pg.json](phase4_pg.json) and [phase4_sqlite.json](phase4_sqlite.json) (everything that phase 1 measured), [phase4_races.json](phase4_races.json), [phase4_writes.json](phase4_writes.json) and [phase4_repeats.json](phase4_repeats.json). 26 December 2026.
-- **Code:** all five were measured at commit `3f19c11`, which each report names as `last_commit_that_changed_the_product`. The product has changed since.
+- **Reports:** [phase4_pg.json](phase4_pg.json) and [phase4_sqlite.json](phase4_sqlite.json) (everything that phase 1 measured), [phase4_races.json](phase4_races.json), [phase4_lock_queue.json](phase4_lock_queue.json) (later), [phase4_writes.json](phase4_writes.json) and [phase4_repeats.json](phase4_repeats.json). 26 December 2026.
+- **Code:** all but [phase4_lock_queue.json](phase4_lock_queue.json) were measured at commit `3f19c11`, which each report names as `last_commit_that_changed_the_product`. The product has changed since.
 - **What is in no report** is marked with *seen once*: somebody read it off a screen, and no file here has it.
 - **Machine:** Apple M6 with 12 cores and 16 GB, macOS (Darwin 27.3.0), Python 3.11.17, SQLite 3.53.1. Clients, servers and the virtual machine share it.
 - **PostgreSQL:** 16.16 in Docker, `shared_buffers` 1 GB, `max_connections` 400, `fsync` and `synchronous_commit` on, the rest as delivered. An empty statement takes 0.19 ms there and back.
@@ -40,6 +40,25 @@ Real MCP clients over HTTP. Everyone has a confirmation token before the race st
 | 5 | 1 | 249 | 50 | 8.12 |
 
 The callers take the lock of the request one after the other, also those who only learn that they are too late. A call gives up after 5 s of waiting. 200 callers on five servers needed up to 5.3 s, so 200 is close to the limit.
+
+### Since then
+
+That limit was the fault of the server. Each approval took the lock of the request twice, for a rehearsal and to write. The winner had to wait until nearly all others had rehearsed, and those then queued again, only to learn that they were too late. Since commit `4aa29b4` a rehearsal takes no lock, and whoever waits looks every 250 ms whether the task is already decided.
+
+[phase4_lock_queue.json](phase4_lock_queue.json) has the 200 approvals before and after. In the busy runs, twelve processes that only compute ran beside the race, one for each core.
+
+| 200 approvals of one task | Seconds of each run | `BUSY` of each run |
+| --- | --- | --- |
+| PostgreSQL, 5 servers, before, quiet | 2.25, 4.51, 4.58, 4.49 | 0, 0, 0, 0 |
+| PostgreSQL, 5 servers, before, busy | 4.03, 8.16, 8.07 | 0, 43, 39 |
+| PostgreSQL, 5 servers, after, quiet | 0.72, 0.80, 0.92 | 0, 0, 0 |
+| PostgreSQL, 5 servers, after, busy | 1.36, 1.45, 1.59 | 0, 0, 0 |
+| SQLite, 1 server, after, quiet | 0.56 to 0.71 in ten runs | 0 in each |
+| SQLite, 1 server, after, busy | 1.11 to 1.43 in ten runs | 0 in each |
+
+Each run had one approval, and each stored request has one approver. The busy runs after the change also had 100 starts with one key, which took 2.33 to 2.46 s. They still go one after the other.
+
+**This is less than it should be.** There are three runs on PostgreSQL and not ten, from before the change was committed, and none with one server or with 300 callers. Then the PostgreSQL server was gone. All other numbers in this document are from before the change.
 
 ## The load of phase 1
 
@@ -91,7 +110,7 @@ More servers do not help SQLite, and more than double the throughput of PostgreS
 - **Four and eight servers on PostgreSQL:** the processors. About 7 connections wanted one of the 6 cores of the virtual machine. It was 80% to 83% busy at its highest, and the Mac itself had moments without any idle time (both *seen once*). From 4 to 8 servers the throughput hardly grew, and each server used half a core and not a whole one. Writing the log of PostgreSQL to disk was a small part: 1 to 2 connections waited for it.
 - **Several servers on SQLite:** the one write lock. All servers together used 1.2 cores however many there were. The `BUSY` answers and the long p99 come from there too: inside one server the writers queue in order, and between servers nobody keeps an order.
 - **One server on SQLite:** Python and the write lock together. In the direct mode, some call holds the lock 84% of the time.
-- **The approvals of one task:** the lock of that request. The callers pass one at a time, so the time is the number of callers times one transaction, about 19 ms on one server. This is inferred from the times.
+- **The approvals of one task**, before the change: the lock of that request. The callers pass one at a time, so the time is the number of callers times one transaction, about 19 ms on one server. This is inferred from the times.
 - **The clients** did not limit anything: 0.3 to 0.4 of a core for the 16, and 0.16 of a core at most for each process of the 64.
 
 Two look-ups read more on PostgreSQL than they need to. Neither is changed here:
@@ -101,7 +120,7 @@ Two look-ups read more on PostgreSQL than they need to. Neither is changed here:
 
 So PostgreSQL is not tuned as far as it could be, which is one more reason not to take the table as a verdict. One setting was tried: `plan_cache_mode = force_custom_plan` changed neither the load nor the race (*seen once*).
 
-**Not explained:** the first race after the servers start takes half as long as the next ones, 2.2 s and not 4.6 s with five servers.
+The first race after the servers start took half as long as the next ones, 2.2 s and not 4.6 s with five servers. In that race only 17 rehearsals came before the approval that won, and in the others nearly all (*seen once*).
 
 ## After the load
 
