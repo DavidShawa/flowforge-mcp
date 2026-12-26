@@ -193,15 +193,15 @@ def _now() -> datetime:
 outbox = Table(
     "outbox",
     metadata,
-    Column("id", String, primary_key=True),
+    Column("id", Text, primary_key=True),
     Column("instance_id", ForeignKey("instances.id"), nullable=False),
-    Column("node_id", String, nullable=False),
+    Column("node_id", Text, nullable=False),
     Column("recipient_ids", JSON, nullable=False),
     Column("created_at", UtcDateTime, nullable=False, default=_now),
     Column("failures", Integer, nullable=False, default=0),
     Column("next_try_at", UtcDateTime, default=_now),
     Column("delivered_at", UtcDateTime),
-    Column("last_error", String),
+    Column("last_error", Text),
 )
 
 reminders = Table(
@@ -342,7 +342,7 @@ Index("tasks_pending", tasks.c.status, tasks.c.id, **only_where(is_pending))
 Index("task_candidates_by_user", task_candidates.c.user_id, task_candidates.c.task_id)
 Index("task_handovers_by_giver", task_handovers.c.from_user)
 Index("notifications_by_instance", notifications.c.instance_id)
-Index("outbox_undelivered", outbox.c.next_try_at, sqlite_where=is_undelivered)
+Index("outbox_undelivered", outbox.c.next_try_at, **only_where(is_undelivered))
 Index("reminders_by_instance", reminders.c.instance_id)
 # A caller can type a target of any length, and only this kind of index takes it on PostgreSQL.
 Index("audit_log_by_target", audit_log.c.target_id, postgresql_using="hash")
