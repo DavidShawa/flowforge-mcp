@@ -1,7 +1,7 @@
 {
-  "began": "2026-12-26T05:45:35Z",
-  "minutes": 4.8,
-  "command": "uv run python -m bench.baseline --dataset /tmp/ff-load/base --keep --out /tmp/ff-load/out/phase4_pg.json --url postgresql+psycopg://postgres:PASSWORD@127.0.0.1:55432/ff_load_base --vm-cores 6 --vm-memory-gb 8",
+  "began": "2026-12-26T14:27:50Z",
+  "minutes": 4.5,
+  "command": "uv run python -m bench.baseline --dataset /tmp/ff_fix3/d_load --keep --url postgresql://127.0.0.1:55432/ff_fix3_load --vm-cores 6 --vm-memory-gb 8 --out /tmp/ff_fix3/r2/pg.json",
   "commands_of_the_parts": {
     "seed": "uv run python -m bench.seed --dir DIR --keep",
     "copy": "uv run flowforge copy-to-postgres --from DIR/flowforge.db --to URL",
@@ -38,13 +38,13 @@
       "uvicorn": "0.58.0",
       "anyio": "4.16.0"
     },
-    "commit": "88aa6b989399033c09ee20cf2d3c4b8514440adb",
-    "last_commit_that_changed_the_product": "3f19c1186f62e69213d4874ca0ceca68276cb072",
+    "commit": "ad172c99099786d44228404358b1f7d5fb6ccf64",
+    "last_commit_that_changed_the_product": "ad172c99099786d44228404358b1f7d5fb6ccf64",
     "product_has_uncommitted_changes": false,
-    "load_average_before": 4.84521484375
+    "load_average_before": 13.33447265625
   },
   "database": {
-    "product": "PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1)",
+    "product": "PostgreSQL 16.16",
     "runs_in": "a virtual machine",
     "virtual_machine": {
       "cores": 6,
@@ -58,8 +58,8 @@
     },
     "driver": "psycopg 3.3.11",
     "round_trip_ms": {
-      "median": 0.19,
-      "p99": 0.26
+      "median": 0.21,
+      "p99": 0.42
     },
     "caveat": "Not a comparison of two databases on equal terms. SQLite runs inside the server process, with all cores of the machine. PostgreSQL is another process that is reached over a socket. Here it runs in a Linux virtual machine with 6 cores and 8 GB, behind a forwarded port. So a difference belongs to this setup and does not say which database is faster."
   },
@@ -74,34 +74,34 @@
       "running": 4029,
       "returned": 2043
     },
-    "bytes_on_disk": 524939264,
-    "projected_bytes": 518766984,
-    "seconds_to_seed": 98.1,
-    "bytes_on_disk_after_the_runs": 752090135
+    "bytes_on_disk": 524943360,
+    "projected_bytes": 518775200,
+    "seconds_to_seed": 93.9,
+    "bytes_on_disk_after_the_runs": 741964823
   },
   "single": {
     "direct": {
-      "load_average": 4.537109375,
+      "load_average": 12.5068359375,
       "operations": {
         "get_audit_log of one request, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 7.39,
-          "p99_ms": 8.37,
-          "max_ms": 8.49,
+          "median_ms": 8.51,
+          "p99_ms": 12.61,
+          "max_ms": 14.15,
           "median_ms_of_each_run": [
-            7.43,
-            7.33,
-            7.45,
-            7.32,
-            7.41
+            9.72,
+            8.44,
+            8.64,
+            8.14,
+            8.32
           ],
           "p99_ms_of_each_run": [
-            8.49,
-            8.37,
-            8.37,
-            7.83,
-            7.94
+            12.61,
+            10.43,
+            10.31,
+            14.15,
+            10.39
           ],
           "by_code": {
             "ok": 100
@@ -128,22 +128,22 @@
         "get_instance, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 7.78,
-          "p99_ms": 8.94,
-          "max_ms": 9.08,
+          "median_ms": 8.18,
+          "p99_ms": 10.4,
+          "max_ms": 10.44,
           "median_ms_of_each_run": [
-            7.79,
-            7.75,
-            7.79,
-            7.78,
-            7.78
+            8.6,
+            7.98,
+            8.27,
+            8.16,
+            7.92
           ],
           "p99_ms_of_each_run": [
-            8.21,
-            8.66,
-            9.08,
-            8.19,
-            8.94
+            9.88,
+            9.77,
+            10.44,
+            10.4,
+            9.3
           ],
           "by_code": {
             "ok": 100
@@ -170,22 +170,22 @@
         "list_pending_approvals, department manager": {
           "runs": 5,
           "calls": 25,
-          "median_ms": 10.02,
-          "p99_ms": 11.56,
-          "max_ms": 11.56,
+          "median_ms": 10.85,
+          "p99_ms": 13.7,
+          "max_ms": 13.7,
           "median_ms_of_each_run": [
-            10.11,
-            10.03,
-            10.07,
-            10.02,
-            9.96
+            11.12,
+            10.43,
+            11.25,
+            11.26,
+            10.19
           ],
           "p99_ms_of_each_run": [
-            10.19,
-            10.14,
-            11.56,
-            10.05,
-            10.3
+            11.95,
+            13.35,
+            13.01,
+            13.7,
+            10.55
           ],
           "by_code": {
             "ok": 25
@@ -213,22 +213,22 @@
         "list_pending_approvals, finance approver": {
           "runs": 5,
           "calls": 5,
-          "median_ms": 13.65,
-          "p99_ms": 15.23,
-          "max_ms": 15.23,
+          "median_ms": 14.49,
+          "p99_ms": 16.83,
+          "max_ms": 16.83,
           "median_ms_of_each_run": [
-            13.84,
-            13.53,
-            15.23,
-            13.65,
-            13.17
+            15.51,
+            16.83,
+            13.64,
+            14.49,
+            13.93
           ],
           "p99_ms_of_each_run": [
-            13.84,
-            13.53,
-            15.23,
-            13.65,
-            13.17
+            15.51,
+            16.83,
+            13.64,
+            14.49,
+            13.93
           ],
           "by_code": {
             "ok": 5
@@ -256,22 +256,22 @@
         "search_requests with text, admin": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 15.99,
-          "p99_ms": 18.59,
-          "max_ms": 19.67,
+          "median_ms": 18.21,
+          "p99_ms": 20.49,
+          "max_ms": 21.58,
           "median_ms_of_each_run": [
-            16.18,
-            15.92,
-            16.2,
-            15.85,
-            15.86
+            18.51,
+            18.03,
+            18.12,
+            17.97,
+            18.3
           ],
           "p99_ms_of_each_run": [
-            19.67,
-            18.59,
-            17.64,
-            17.54,
-            17.16
+            20.22,
+            20.47,
+            20.49,
+            21.58,
+            20.26
           ],
           "by_code": {
             "ok": 100
@@ -298,22 +298,22 @@
         "search_requests with text, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 15.7,
-          "p99_ms": 18.88,
-          "max_ms": 21.46,
+          "median_ms": 8.36,
+          "p99_ms": 15.61,
+          "max_ms": 18.14,
           "median_ms_of_each_run": [
-            16.09,
-            15.93,
-            15.67,
-            15.56,
-            15.51
+            9.87,
+            7.82,
+            8.67,
+            8.19,
+            8.06
           ],
           "p99_ms_of_each_run": [
-            18.88,
-            21.46,
-            17.96,
-            16.72,
-            16.27
+            18.14,
+            9.54,
+            10.05,
+            10.52,
+            8.82
           ],
           "by_code": {
             "ok": 100
@@ -340,27 +340,27 @@
       }
     },
     "http": {
-      "load_average": 4.14013671875,
+      "load_average": 10.96435546875,
       "operations": {
         "get_audit_log of one request, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 11.63,
-          "p99_ms": 13.66,
-          "max_ms": 13.78,
+          "median_ms": 13.74,
+          "p99_ms": 17.92,
+          "max_ms": 20.97,
           "median_ms_of_each_run": [
-            11.28,
-            11.69,
-            11.69,
-            11.76,
-            11.65
+            13.49,
+            13.46,
+            13.59,
+            14.69,
+            15.2
           ],
           "p99_ms_of_each_run": [
-            12.5,
-            13.78,
-            13.12,
-            13.66,
-            12.97
+            16.94,
+            15.22,
+            15.96,
+            16.44,
+            20.97
           ],
           "by_code": {
             "ok": 100
@@ -388,22 +388,22 @@
         "get_instance, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 11.18,
-          "p99_ms": 13.45,
-          "max_ms": 13.66,
+          "median_ms": 12.76,
+          "p99_ms": 15.95,
+          "max_ms": 16.0,
           "median_ms_of_each_run": [
-            11.0,
-            11.33,
-            11.59,
-            11.13,
-            11.12
+            12.83,
+            12.44,
+            12.3,
+            13.08,
+            14.12
           ],
           "p99_ms_of_each_run": [
-            13.37,
-            13.66,
-            13.45,
-            12.13,
-            12.05
+            16.0,
+            13.52,
+            15.29,
+            14.61,
+            15.95
           ],
           "by_code": {
             "ok": 100
@@ -431,22 +431,22 @@
         "list_pending_approvals, department manager": {
           "runs": 5,
           "calls": 25,
-          "median_ms": 14.75,
-          "p99_ms": 16.61,
-          "max_ms": 16.61,
+          "median_ms": 17.18,
+          "p99_ms": 20.33,
+          "max_ms": 20.33,
           "median_ms_of_each_run": [
-            14.53,
-            14.62,
-            14.92,
-            14.59,
-            14.87
+            17.39,
+            16.78,
+            16.51,
+            17.85,
+            17.54
           ],
           "p99_ms_of_each_run": [
-            16.29,
-            16.12,
-            16.61,
-            15.02,
-            15.26
+            19.68,
+            17.43,
+            20.33,
+            19.54,
+            18.57
           ],
           "by_code": {
             "ok": 25
@@ -475,22 +475,22 @@
         "list_pending_approvals, finance approver": {
           "runs": 5,
           "calls": 5,
-          "median_ms": 17.95,
-          "p99_ms": 18.76,
-          "max_ms": 18.76,
+          "median_ms": 20.49,
+          "p99_ms": 25.33,
+          "max_ms": 25.33,
           "median_ms_of_each_run": [
-            18.76,
-            17.9,
-            18.61,
-            17.95,
-            17.9
+            22.2,
+            25.33,
+            20.49,
+            19.76,
+            20.1
           ],
           "p99_ms_of_each_run": [
-            18.76,
-            17.9,
-            18.61,
-            17.95,
-            17.9
+            22.2,
+            25.33,
+            20.49,
+            19.76,
+            20.1
           ],
           "by_code": {
             "ok": 5
@@ -519,22 +519,22 @@
         "search_requests with text, admin": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 19.85,
-          "p99_ms": 23.96,
-          "max_ms": 36.69,
+          "median_ms": 23.41,
+          "p99_ms": 27.57,
+          "max_ms": 46.86,
           "median_ms_of_each_run": [
-            19.64,
-            19.87,
-            20.01,
-            19.75,
-            19.92
+            23.39,
+            23.47,
+            22.78,
+            23.42,
+            23.88
           ],
           "p99_ms_of_each_run": [
-            36.69,
-            23.96,
-            22.84,
-            21.68,
-            20.47
+            46.86,
+            25.63,
+            25.86,
+            25.9,
+            27.29
           ],
           "by_code": {
             "ok": 100
@@ -562,22 +562,22 @@
         "search_requests with text, applicant": {
           "runs": 5,
           "calls": 100,
-          "median_ms": 19.4,
-          "p99_ms": 21.98,
-          "max_ms": 21.99,
+          "median_ms": 12.63,
+          "p99_ms": 15.64,
+          "max_ms": 17.86,
           "median_ms_of_each_run": [
-            19.09,
-            19.31,
-            19.77,
-            19.42,
-            19.41
+            12.77,
+            12.55,
+            12.35,
+            12.68,
+            12.87
           ],
           "p99_ms_of_each_run": [
-            21.66,
-            21.46,
-            21.99,
-            20.36,
-            20.66
+            14.71,
+            17.86,
+            14.53,
+            15.62,
+            15.64
           ],
           "by_code": {
             "ok": 100
@@ -610,314 +610,314 @@
       "clients": 16,
       "reads": 0.8,
       "seconds_of_each_run": 20.0,
-      "load_average": 7.43994140625,
+      "load_average": 9.68603515625,
       "successful_calls_per_second": {
-        "median": 294.85,
-        "min": 293.63,
-        "max": 304.87
+        "median": 280.0,
+        "min": 236.14,
+        "max": 303.41
       },
       "all": {
         "runs": 5,
-        "calls": 29870,
-        "median_ms": 45.35,
-        "p99_ms": 144.81,
-        "max_ms": 273.94,
+        "calls": 27425,
+        "median_ms": 50.38,
+        "p99_ms": 152.22,
+        "max_ms": 272.88,
         "median_ms_of_each_run": [
-          45.34,
-          45.43,
-          45.75,
-          45.11,
-          45.21
+          58.06,
+          56.25,
+          48.68,
+          46.76,
+          46.31
         ],
         "p99_ms_of_each_run": [
-          152.03,
-          148.21,
-          142.31,
-          141.82,
-          139.64
+          170.91,
+          165.07,
+          141.65,
+          126.2,
+          128.69
         ],
         "by_code": {
-          "ok": 29870
+          "ok": 27425
         },
         "by_code_of_each_run": [
           {
-            "ok": 5913
+            "ok": 4733
           },
           {
-            "ok": 5885
+            "ok": 4941
           },
           {
-            "ok": 5908
+            "ok": 5609
           },
           {
-            "ok": 6104
+            "ok": 6062
           },
           {
-            "ok": 6060
+            "ok": 6080
           }
         ],
-        "median_answer_bytes": 1223
+        "median_answer_bytes": 1226
       },
       "operations": {
         "approve_request": {
           "runs": 5,
-          "calls": 2031,
-          "median_ms": 127.82,
-          "p99_ms": 240.15,
-          "max_ms": 273.94,
+          "calls": 1927,
+          "median_ms": 117.4,
+          "p99_ms": 207.4,
+          "max_ms": 272.88,
           "median_ms_of_each_run": [
-            129.14,
-            127.99,
-            126.32,
-            128.61,
-            127.37
+            135.29,
+            129.62,
+            112.84,
+            108.22,
+            107.33
           ],
           "p99_ms_of_each_run": [
-            244.6,
-            247.07,
-            227.26,
-            222.34,
-            241.04
+            229.06,
+            214.54,
+            186.94,
+            173.78,
+            164.06
           ],
           "by_code": {
-            "ok": 2031
+            "ok": 1927
           },
           "by_code_of_each_run": [
             {
-              "ok": 453
+              "ok": 381
             },
             {
-              "ok": 449
+              "ok": 379
             },
             {
-              "ok": 440
+              "ok": 467
             },
             {
-              "ok": 331
+              "ok": 324
             },
             {
-              "ok": 358
+              "ok": 376
             }
           ],
-          "median_answer_bytes": 1235
+          "median_answer_bytes": 1233
         },
         "get_audit_log": {
           "runs": 5,
-          "calls": 3635,
-          "median_ms": 42.13,
-          "p99_ms": 65.98,
-          "max_ms": 111.24,
+          "calls": 3332,
+          "median_ms": 47.81,
+          "p99_ms": 86.97,
+          "max_ms": 139.53,
           "median_ms_of_each_run": [
-            41.75,
-            41.88,
-            42.81,
-            42.21,
-            42.12
+            55.56,
+            52.75,
+            46.54,
+            44.77,
+            44.63
           ],
           "p99_ms_of_each_run": [
-            66.49,
-            66.39,
-            64.66,
-            64.74,
-            67.62
+            99.7,
+            87.56,
+            88.64,
+            72.47,
+            70.58
           ],
           "by_code": {
-            "ok": 3635
+            "ok": 3332
           },
           "by_code_of_each_run": [
             {
-              "ok": 715
+              "ok": 572
             },
             {
-              "ok": 723
+              "ok": 604
             },
             {
-              "ok": 712
+              "ok": 684
             },
             {
-              "ok": 722
+              "ok": 717
             },
             {
-              "ok": 763
+              "ok": 755
             }
           ],
-          "median_answer_bytes": 5391
+          "median_answer_bytes": 5199
         },
         "get_instance": {
           "runs": 5,
-          "calls": 9617,
-          "median_ms": 42.4,
-          "p99_ms": 66.99,
-          "max_ms": 116.78,
+          "calls": 8856,
+          "median_ms": 46.87,
+          "p99_ms": 84.11,
+          "max_ms": 170.78,
           "median_ms_of_each_run": [
-            41.95,
-            42.4,
-            42.64,
-            42.47,
-            42.39
+            54.74,
+            51.78,
+            45.77,
+            44.01,
+            43.81
           ],
           "p99_ms_of_each_run": [
-            65.53,
-            65.61,
-            66.99,
-            66.86,
-            68.87
+            94.51,
+            90.41,
+            82.98,
+            71.98,
+            73.89
           ],
           "by_code": {
-            "ok": 9617
+            "ok": 8856
           },
           "by_code_of_each_run": [
             {
-              "ok": 1830
+              "ok": 1460
             },
             {
-              "ok": 1839
+              "ok": 1568
             },
             {
-              "ok": 1909
+              "ok": 1788
             },
             {
-              "ok": 2061
+              "ok": 1975
             },
             {
-              "ok": 1978
+              "ok": 2065
             }
           ],
           "median_answer_bytes": 1149
         },
         "list_pending_approvals": {
           "runs": 5,
-          "calls": 7380,
-          "median_ms": 42.18,
-          "p99_ms": 69.36,
-          "max_ms": 103.18,
+          "calls": 6790,
+          "median_ms": 48.31,
+          "p99_ms": 85.41,
+          "max_ms": 137.37,
           "median_ms_of_each_run": [
-            41.98,
-            42.1,
-            42.48,
-            42.38,
-            41.75
+            54.78,
+            54.04,
+            46.99,
+            45.51,
+            44.35
           ],
           "p99_ms_of_each_run": [
-            69.79,
-            67.79,
-            69.19,
-            68.67,
-            71.98
+            97.89,
+            98.58,
+            79.83,
+            74.48,
+            76.88
           ],
           "by_code": {
-            "ok": 7380
+            "ok": 6790
           },
           "by_code_of_each_run": [
             {
-              "ok": 1480
+              "ok": 1199
             },
             {
-              "ok": 1438
+              "ok": 1198
             },
             {
-              "ok": 1415
+              "ok": 1348
             },
             {
-              "ok": 1556
+              "ok": 1541
             },
             {
-              "ok": 1491
+              "ok": 1504
             }
           ],
           "median_answer_bytes": 74
         },
         "search_requests": {
           "runs": 5,
-          "calls": 3694,
-          "median_ms": 57.58,
-          "p99_ms": 128.41,
-          "max_ms": 153.2,
+          "calls": 3390,
+          "median_ms": 54.64,
+          "p99_ms": 159.92,
+          "max_ms": 223.23,
           "median_ms_of_each_run": [
-            55.12,
-            57.03,
-            57.03,
-            59.96,
-            58.48
+            59.13,
+            58.86,
+            50.2,
+            51.36,
+            51.52
           ],
           "p99_ms_of_each_run": [
-            128.42,
-            124.9,
-            130.19,
-            128.07,
-            128.65
+            176.16,
+            171.56,
+            149.6,
+            131.42,
+            136.77
           ],
           "by_code": {
-            "ok": 3694
+            "ok": 3390
           },
           "by_code_of_each_run": [
             {
-              "ok": 707
+              "ok": 558
             },
             {
-              "ok": 752
+              "ok": 618
             },
             {
-              "ok": 737
+              "ok": 703
             },
             {
-              "ok": 771
+              "ok": 802
             },
             {
-              "ok": 727
+              "ok": 709
             }
           ],
-          "median_answer_bytes": 4876
+          "median_answer_bytes": 4845
         },
         "start_process_instance": {
           "runs": 5,
-          "calls": 3513,
-          "median_ms": 52.23,
-          "p99_ms": 77.15,
-          "max_ms": 91.14,
+          "calls": 3130,
+          "median_ms": 59.04,
+          "p99_ms": 99.17,
+          "max_ms": 141.81,
           "median_ms_of_each_run": [
-            52.23,
-            52.19,
-            52.19,
-            52.41,
-            52.26
+            69.14,
+            66.36,
+            57.58,
+            55.33,
+            54.92
           ],
           "p99_ms_of_each_run": [
-            76.86,
-            76.95,
-            77.44,
-            79.05,
-            79.58
+            110.05,
+            109.43,
+            96.22,
+            83.64,
+            85.26
           ],
           "by_code": {
-            "ok": 3513
+            "ok": 3130
           },
           "by_code_of_each_run": [
             {
-              "ok": 728
+              "ok": 563
             },
             {
-              "ok": 684
+              "ok": 574
             },
             {
-              "ok": 695
+              "ok": 619
             },
             {
-              "ok": 663
+              "ok": 703
             },
             {
-              "ok": 743
+              "ok": 671
             }
           ],
           "median_answer_bytes": 886
         }
       },
       "generator_cpu_of_each_run": [
-        1.3,
-        1.3,
-        1.29,
-        1.28,
-        1.29
+        1.22,
+        1.21,
+        1.25,
+        1.26,
+        1.26
       ],
       "server_cpu_of_each_run": null,
       "calls_without_an_audit_row_of_each_run": [
@@ -927,7 +927,7 @@
         0,
         0
       ],
-      "approvals_missed": 361,
+      "approvals_missed": 331,
       "logged": {
         "calls_without_an_audit_row": 0,
         "exceptions": {}
@@ -937,223 +937,223 @@
       "clients": 16,
       "reads": 0.8,
       "seconds_of_each_run": 20.0,
-      "load_average": 9.48681640625,
+      "load_average": 8.1640625,
       "successful_calls_per_second": {
-        "median": 191.59,
-        "min": 183.24,
-        "max": 207.45
+        "median": 202.04,
+        "min": 201.12,
+        "max": 206.21
       },
       "all": {
         "runs": 5,
-        "calls": 19499,
-        "median_ms": 65.89,
-        "p99_ms": 304.73,
-        "max_ms": 442.7,
+        "calls": 20332,
+        "median_ms": 65.5,
+        "p99_ms": 237.34,
+        "max_ms": 336.09,
         "median_ms_of_each_run": [
-          63.12,
-          66.47,
-          68.94,
-          68.23,
-          62.84
+          66.14,
+          65.12,
+          65.56,
+          65.14,
+          65.67
         ],
         "p99_ms_of_each_run": [
-          284.25,
-          304.51,
-          314.1,
-          310.59,
-          283.71
+          237.26,
+          239.0,
+          237.34,
+          235.44,
+          240.07
         ],
         "by_code": {
-          "ok": 19499
+          "ok": 20332
         },
         "by_code_of_each_run": [
           {
-            "ok": 4072
+            "ok": 4034
           },
           {
-            "ok": 3848
+            "ok": 4065
           },
           {
-            "ok": 3681
+            "ok": 4048
           },
           {
-            "ok": 3740
+            "ok": 4048
           },
           {
-            "ok": 4158
+            "ok": 4137
           }
         ],
-        "median_answer_bytes": 886,
-        "median_result_bytes": 2072
+        "median_answer_bytes": 891,
+        "median_result_bytes": 2082
       },
       "operations": {
         "approve_request": {
           "runs": 5,
-          "calls": 1345,
-          "median_ms": 269.15,
-          "p99_ms": 385.19,
-          "max_ms": 442.7,
+          "calls": 1487,
+          "median_ms": 215.13,
+          "p99_ms": 273.32,
+          "max_ms": 336.09,
           "median_ms_of_each_run": [
-            256.09,
-            270.08,
-            283.18,
-            278.82,
-            257.23
+            216.78,
+            215.87,
+            213.91,
+            213.58,
+            216.08
           ],
           "p99_ms_of_each_run": [
-            352.31,
-            391.05,
-            373.98,
-            382.38,
-            397.21
+            287.16,
+            271.42,
+            257.4,
+            271.34,
+            275.21
           ],
           "by_code": {
-            "ok": 1345
+            "ok": 1487
           },
           "by_code_of_each_run": [
             {
-              "ok": 276
+              "ok": 289
             },
             {
-              "ok": 286
+              "ok": 313
             },
             {
-              "ok": 260
+              "ok": 306
             },
             {
-              "ok": 272
+              "ok": 321
             },
             {
-              "ok": 251
+              "ok": 258
             }
           ],
-          "median_answer_bytes": 1113,
-          "median_result_bytes": 2572
+          "median_answer_bytes": 1114,
+          "median_result_bytes": 2574
         },
         "get_audit_log": {
           "runs": 5,
-          "calls": 2345,
-          "median_ms": 62.17,
-          "p99_ms": 93.27,
-          "max_ms": 144.2,
+          "calls": 2454,
+          "median_ms": 63.09,
+          "p99_ms": 96.03,
+          "max_ms": 146.64,
           "median_ms_of_each_run": [
-            58.86,
-            62.23,
-            65.56,
-            64.33,
-            59.44
+            63.3,
+            61.87,
+            63.28,
+            63.04,
+            63.87
           ],
           "p99_ms_of_each_run": [
-            97.98,
-            94.61,
-            96.76,
-            93.57,
-            84.86
+            105.99,
+            96.6,
+            93.45,
+            93.59,
+            94.69
           ],
           "by_code": {
-            "ok": 2345
+            "ok": 2454
           },
           "by_code_of_each_run": [
             {
-              "ok": 498
+              "ok": 493
             },
             {
-              "ok": 471
+              "ok": 495
             },
             {
-              "ok": 437
+              "ok": 497
             },
             {
-              "ok": 455
+              "ok": 490
             },
             {
-              "ok": 484
+              "ok": 479
             }
           ],
-          "median_answer_bytes": 2431,
-          "median_result_bytes": 5424
+          "median_answer_bytes": 2556,
+          "median_result_bytes": 5700
         },
         "get_instance": {
           "runs": 5,
-          "calls": 6156,
-          "median_ms": 61.9,
-          "p99_ms": 93.7,
-          "max_ms": 140.8,
+          "calls": 6410,
+          "median_ms": 62.19,
+          "p99_ms": 95.38,
+          "max_ms": 130.71,
           "median_ms_of_each_run": [
-            59.27,
-            62.15,
-            64.72,
-            63.85,
-            59.21
+            62.64,
+            61.81,
+            62.1,
+            62.42,
+            62.07
           ],
           "p99_ms_of_each_run": [
-            91.08,
-            96.94,
-            97.01,
-            96.17,
-            87.96
+            99.98,
+            96.52,
+            95.36,
+            96.16,
+            92.26
           ],
           "by_code": {
-            "ok": 6156
+            "ok": 6410
           },
           "by_code_of_each_run": [
             {
-              "ok": 1257
+              "ok": 1236
             },
             {
-              "ok": 1210
+              "ok": 1292
             },
             {
-              "ok": 1157
+              "ok": 1268
             },
             {
-              "ok": 1160
+              "ok": 1267
             },
             {
-              "ok": 1372
+              "ok": 1347
             }
           ],
-          "median_answer_bytes": 856,
-          "median_result_bytes": 2008
+          "median_answer_bytes": 855,
+          "median_result_bytes": 2006
         },
         "list_pending_approvals": {
           "runs": 5,
-          "calls": 4785,
-          "median_ms": 62.33,
-          "p99_ms": 95.2,
-          "max_ms": 148.03,
+          "calls": 5001,
+          "median_ms": 63.69,
+          "p99_ms": 97.17,
+          "max_ms": 119.84,
           "median_ms_of_each_run": [
-            59.59,
-            63.09,
-            65.74,
-            64.51,
-            59.57
+            64.28,
+            63.57,
+            63.54,
+            63.2,
+            63.92
           ],
           "p99_ms_of_each_run": [
-            90.91,
-            98.94,
-            99.28,
-            96.62,
-            90.19
+            104.56,
+            98.48,
+            98.12,
+            95.12,
+            96.72
           ],
           "by_code": {
-            "ok": 4785
+            "ok": 5001
           },
           "by_code_of_each_run": [
             {
-              "ok": 1041
+              "ok": 1043
             },
             {
-              "ok": 941
+              "ok": 992
             },
             {
-              "ok": 886
+              "ok": 961
             },
             {
-              "ok": 923
+              "ok": 976
             },
             {
-              "ok": 994
+              "ok": 1029
             }
           ],
           "median_answer_bytes": 74,
@@ -1161,42 +1161,42 @@
         },
         "search_requests": {
           "runs": 5,
-          "calls": 2433,
-          "median_ms": 78.77,
-          "p99_ms": 158.95,
-          "max_ms": 200.73,
+          "calls": 2524,
+          "median_ms": 67.91,
+          "p99_ms": 151.58,
+          "max_ms": 196.16,
           "median_ms_of_each_run": [
-            76.51,
-            77.88,
-            80.72,
-            80.82,
-            75.2
+            69.19,
+            68.48,
+            67.68,
+            66.7,
+            68.49
           ],
           "p99_ms_of_each_run": [
-            153.02,
-            146.96,
-            169.11,
-            163.87,
-            149.42
+            155.45,
+            156.85,
+            154.48,
+            145.44,
+            147.31
           ],
           "by_code": {
-            "ok": 2433
+            "ok": 2524
           },
           "by_code_of_each_run": [
             {
-              "ok": 484
+              "ok": 481
             },
             {
-              "ok": 447
+              "ok": 475
             },
             {
-              "ok": 495
+              "ok": 543
             },
             {
-              "ok": 476
+              "ok": 507
             },
             {
-              "ok": 531
+              "ok": 518
             }
           ],
           "median_answer_bytes": 5485,
@@ -1204,42 +1204,42 @@
         },
         "start_process_instance": {
           "runs": 5,
-          "calls": 2435,
-          "median_ms": 72.38,
-          "p99_ms": 104.77,
-          "max_ms": 124.96,
+          "calls": 2456,
+          "median_ms": 73.23,
+          "p99_ms": 105.93,
+          "max_ms": 127.6,
           "median_ms_of_each_run": [
-            70.07,
-            73.32,
-            76.39,
-            75.35,
-            68.56
+            73.35,
+            73.24,
+            73.03,
+            72.7,
+            73.63
           ],
           "p99_ms_of_each_run": [
-            98.07,
-            108.39,
-            107.92,
-            110.32,
+            110.26,
+            114.52,
+            102.67,
+            107.4,
             103.83
           ],
           "by_code": {
-            "ok": 2435
+            "ok": 2456
           },
           "by_code_of_each_run": [
             {
-              "ok": 516
+              "ok": 492
             },
             {
-              "ok": 493
+              "ok": 498
             },
             {
-              "ok": 446
+              "ok": 473
             },
             {
-              "ok": 454
+              "ok": 487
             },
             {
-              "ok": 526
+              "ok": 506
             }
           ],
           "median_answer_bytes": 885,
@@ -1247,18 +1247,18 @@
         }
       },
       "generator_cpu_of_each_run": [
+        0.33,
+        0.3,
         0.31,
-        0.29,
-        0.29,
-        0.29,
-        0.3
+        0.31,
+        0.32
       ],
       "server_cpu_of_each_run": [
-        1.26,
-        1.26,
-        1.24,
-        1.25,
-        1.26
+        1.22,
+        1.23,
+        1.23,
+        1.23,
+        1.22
       ],
       "calls_without_an_audit_row_of_each_run": [
         0,
@@ -1267,7 +1267,7 @@
         0,
         0
       ],
-      "approvals_missed": 57,
+      "approvals_missed": 42,
       "logged": {
         "calls_without_an_audit_row": 0,
         "exceptions": {}
@@ -1276,8 +1276,9 @@
   },
   "races": {
     "direct": {
-      "load_average": 8.0234375,
+      "load_average": 7.443359375,
       "servers": null,
+      "processes_that_only_compute": 0,
       "races": {
         "100 approvals of one any-of task": {
           "winners_of_each_run": [
@@ -1302,31 +1303,31 @@
             []
           ],
           "seconds_of_each_run": [
-            0.84,
-            2.11,
-            1.89,
-            1.89,
-            1.96
+            0.6,
+            0.69,
+            0.73,
+            0.68,
+            0.71
           ],
-          "calls_per_second": 57.6,
+          "calls_per_second": 147.2,
           "runs": 5,
           "calls": 500,
-          "median_ms": 1539.94,
-          "p99_ms": 2073.34,
-          "max_ms": 2105.2,
+          "median_ms": 594.81,
+          "p99_ms": 726.36,
+          "max_ms": 726.9,
           "median_ms_of_each_run": [
-            495.55,
-            1768.25,
-            1573.63,
-            1571.14,
-            1610.66
+            576.84,
+            667.05,
+            702.77,
+            647.68,
+            675.31
           ],
           "p99_ms_of_each_run": [
-            834.44,
-            2098.93,
-            1883.25,
-            1882.64,
-            1954.33
+            596.12,
+            685.08,
+            726.63,
+            668.96,
+            699.72
           ],
           "by_code": {
             "INVALID_STATE": 495,
@@ -1379,31 +1380,31 @@
             []
           ],
           "seconds_of_each_run": [
-            0.54,
-            0.46,
-            0.45,
-            0.45,
-            0.45
+            0.5,
+            0.42,
+            0.42,
+            0.42,
+            0.42
           ],
-          "calls_per_second": 106.6,
+          "calls_per_second": 115.1,
           "runs": 5,
           "calls": 250,
-          "median_ms": 246.53,
-          "p99_ms": 522.69,
-          "max_ms": 542.77,
+          "median_ms": 232.32,
+          "p99_ms": 479.2,
+          "max_ms": 497.4,
           "median_ms_of_each_run": [
-            293.83,
-            236.8,
-            232.57,
-            234.43,
-            238.29
+            273.34,
+            221.16,
+            221.42,
+            221.1,
+            219.7
           ],
           "p99_ms_of_each_run": [
-            542.77,
-            458.18,
-            444.97,
-            448.24,
-            451.57
+            497.4,
+            421.09,
+            421.31,
+            416.73,
+            415.31
           ],
           "by_code": {
             "ok": 250
@@ -1450,31 +1451,31 @@
             []
           ],
           "seconds_of_each_run": [
-            0.1,
-            0.13,
-            0.12,
-            0.12,
-            0.12
+            0.09,
+            0.05,
+            0.05,
+            0.05,
+            0.05
           ],
-          "calls_per_second": 132.3,
+          "calls_per_second": 268.7,
           "runs": 5,
           "calls": 80,
-          "median_ms": 110.02,
-          "p99_ms": 133.26,
-          "max_ms": 133.26,
+          "median_ms": 43.07,
+          "p99_ms": 93.15,
+          "max_ms": 93.15,
           "median_ms_of_each_run": [
-            86.9,
-            121.0,
-            111.97,
-            110.07,
-            111.23
+            78.78,
+            40.77,
+            40.08,
+            41.71,
+            41.59
           ],
           "p99_ms_of_each_run": [
-            101.94,
-            133.26,
-            124.19,
-            121.93,
-            122.97
+            93.15,
+            50.68,
+            50.2,
+            51.99,
+            51.37
           ],
           "by_code": {
             "INVALID_STATE": 75,
@@ -1511,8 +1512,9 @@
       }
     },
     "http": {
-      "load_average": 6.00146484375,
+      "load_average": 6.7080078125,
       "servers": 1,
+      "processes_that_only_compute": 0,
       "races": {
         "100 approvals of one any-of task": {
           "winners_of_each_run": [
@@ -1537,31 +1539,31 @@
             []
           ],
           "seconds_of_each_run": [
-            2.13,
-            2.02,
-            2.14,
-            1.91,
-            1.81
+            0.75,
+            0.69,
+            0.69,
+            0.75,
+            0.65
           ],
-          "calls_per_second": 50.0,
+          "calls_per_second": 141.2,
           "runs": 5,
           "calls": 500,
-          "median_ms": 1665.18,
-          "p99_ms": 2100.19,
-          "max_ms": 2136.58,
+          "median_ms": 564.36,
+          "p99_ms": 751.1,
+          "max_ms": 751.6,
           "median_ms_of_each_run": [
-            1751.46,
-            1707.24,
-            1780.88,
-            1612.14,
-            1505.8
+            570.76,
+            564.82,
+            556.8,
+            632.97,
+            521.95
           ],
           "p99_ms_of_each_run": [
-            2056.17,
-            2009.22,
-            2129.79,
-            1905.13,
-            1798.05
+            751.51,
+            691.14,
+            689.14,
+            749.18,
+            648.29
           ],
           "by_code": {
             "INVALID_STATE": 495,
@@ -1615,31 +1617,31 @@
             []
           ],
           "seconds_of_each_run": [
-            0.44,
+            0.45,
+            0.39,
+            0.38,
             0.43,
-            0.42,
-            0.44,
-            0.42
+            0.46
           ],
-          "calls_per_second": 116.0,
+          "calls_per_second": 117.6,
           "runs": 5,
           "calls": 250,
-          "median_ms": 241.42,
-          "p99_ms": 433.83,
-          "max_ms": 441.35,
+          "median_ms": 247.64,
+          "p99_ms": 450.29,
+          "max_ms": 461.53,
           "median_ms_of_each_run": [
-            251.39,
-            238.69,
-            232.83,
-            249.79,
-            233.92
+            265.76,
+            223.3,
+            218.36,
+            243.95,
+            292.83
           ],
           "p99_ms_of_each_run": [
-            441.35,
-            428.71,
-            420.0,
-            437.92,
-            422.39
+            450.29,
+            391.25,
+            382.83,
+            433.46,
+            461.53
           ],
           "by_code": {
             "ok": 250
@@ -1687,31 +1689,31 @@
             []
           ],
           "seconds_of_each_run": [
-            0.16,
-            0.16,
-            0.19,
-            0.15,
-            0.15
+            0.08,
+            0.08,
+            0.08,
+            0.08,
+            0.1
           ],
-          "calls_per_second": 98.3,
+          "calls_per_second": 190.6,
           "runs": 5,
           "calls": 80,
-          "median_ms": 141.6,
-          "p99_ms": 176.44,
-          "max_ms": 176.44,
+          "median_ms": 69.99,
+          "p99_ms": 101.1,
+          "max_ms": 101.1,
           "median_ms_of_each_run": [
-            140.87,
-            150.24,
-            143.49,
-            140.7,
-            132.89
+            66.77,
+            65.34,
+            67.81,
+            67.39,
+            89.64
           ],
           "p99_ms_of_each_run": [
-            155.87,
-            164.47,
-            176.44,
-            154.39,
-            146.78
+            78.57,
+            79.34,
+            79.15,
+            79.37,
+            101.1
           ],
           "by_code": {
             "INVALID_STATE": 75,
@@ -1752,75 +1754,75 @@
   "limits": {
     "look_ups": {
       "list_pending_approvals, finance approver": {
-        "profiled_ms": 17.2,
-        "share_waiting_for_postgresql": 0.71,
+        "profiled_ms": 17.0,
+        "share_waiting_for_postgresql": 0.68,
         "statements": 12,
         "slowest_statement": {
           "sql": "WITH waiting AS MATERIALIZED (SELECT tasks.id AS id, NOT (EXISTS (SELECT * FROM reminders JOIN reminder_recipients ON reminders.id = reminder_recipients.reminder_id WHERE reminders.instance_id = tasks.instance_id AND reminder_recipients.task_id = tasks.id)) AS not_reminded, length(tasks.instance_id) AS digits, tasks.instance_id AS instance_id, tasks.position AS position FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE (EXISTS (SELECT * FROM task_candidates AS task_candidates_1 WHERE task_candidates_1.user_id = %(user_id_1)s::VARCHAR COLLATE \"C\")) AND tasks.status = 'pending' AND task_candidates.user_id = %(user_id_2)s::VARCHAR COLLATE \"C\") SELECT waiting.instance_id, waiting.id, anon_1.total FROM (SELECT count(*) AS total FROM waiting) AS anon_1 LEFT OUTER JOIN waiting ON true ORDER BY waiting.not_reminded, waiting.digits, waiting.instance_id, waiting.position LIMIT %(param_1)s::INTEGER",
           "times": 1,
-          "share_of_the_call": 0.3,
+          "share_of_the_call": 0.33,
           "plan": [
-            "Limit  (cost=25898.04..25898.09 rows=21 width=81)",
+            "Limit  (cost=25303.29..25303.34 rows=21 width=81)",
             "  CTE waiting",
-            "    ->  Result  (cost=5062.27..25794.25 rows=1306 width=31)",
+            "    ->  Result  (cost=4873.28..25201.57 rows=1280 width=31)",
             "          One-Time Filter: $5",
             "          InitPlan 2 (returns $5)",
-            "            ->  Seq Scan on task_candidates task_candidates_1  (cost=0.00..13049.48 rows=68741 width=0)",
+            "            ->  Seq Scan on task_candidates task_candidates_1  (cost=0.00..12990.24 rows=68704 width=0)",
             "                  Filter: ((user_id)::text = 'staff0017'::text COLLATE \"C\")",
-            "          ->  Hash Join  (cost=5062.08..9136.03 rows=1306 width=26)",
+            "          ->  Hash Join  (cost=4873.09..8874.98 rows=1280 width=26)",
             "                Hash Cond: ((task_candidates.task_id)::text = (tasks.id)::text)",
-            "                ->  Index Only Scan using task_candidates_by_user on task_candidates  (cost=0.42..3893.93 rows=68741 width=13)",
+            "                ->  Index Only Scan using task_candidates_by_user on task_candidates  (cost=0.42..3821.97 rows=68704 width=13)",
             "                      Index Cond: (user_id = 'staff0017'::text COLLATE \"C\")",
-            "                ->  Hash  (cost=4990.21..4990.21 rows=5716 width=26)",
-            "                      ->  Bitmap Heap Scan on tasks  (cost=158.30..4990.21 rows=5716 width=26)",
+            "                ->  Hash  (cost=4805.09..4805.09 rows=5406 width=26)",
+            "                      ->  Bitmap Heap Scan on tasks  (cost=148.67..4805.09 rows=5406 width=26)",
             "                            Recheck Cond: ((status)::text = 'pending'::text)",
-            "                            ->  Bitmap Index Scan on tasks_pending  (cost=0.00..156.87 rows=5716 width=0)",
+            "                            ->  Bitmap Index Scan on tasks_pending  (cost=0.00..147.31 rows=5406 width=0)",
             "          SubPlan 1",
             "            ->  Nested Loop  (cost=0.70..12.75 rows=1 width=0)",
             "                  ->  Index Scan using reminders_by_instance on reminders  (cost=0.29..8.30 rows=1 width=8)",
             "                        Index Cond: ((instance_id)::text = (tasks.instance_id)::text)",
             "                  ->  Index Only Scan using reminder_recipients_pkey on reminder_recipients  (cost=0.42..4.44 rows=1 width=8)",
             "                        Index Cond: ((reminder_id = reminders.id) AND (task_id = (tasks.id)::text))",
-            "  ->  Sort  (cost=103.79..107.05 rows=1306 width=81)",
+            "  ->  Sort  (cost=101.72..104.92 rows=1280 width=81)",
             "        Sort Key: waiting.not_reminded, waiting.digits, waiting.instance_id COLLATE \"C\", waiting.\"position\"",
-            "        ->  Nested Loop Left Join  (cost=29.39..68.58 rows=1306 width=81)",
-            "              ->  Aggregate  (cost=29.39..29.40 rows=1 width=8)",
-            "                    ->  CTE Scan on waiting waiting_1  (cost=0.00..26.12 rows=1306 width=0)",
-            "              ->  CTE Scan on waiting  (cost=0.00..26.12 rows=1306 width=73)"
+            "        ->  Nested Loop Left Join  (cost=28.80..67.21 rows=1280 width=81)",
+            "              ->  Aggregate  (cost=28.80..28.81 rows=1 width=8)",
+            "                    ->  CTE Scan on waiting waiting_1  (cost=0.00..25.60 rows=1280 width=0)",
+            "              ->  CTE Scan on waiting  (cost=0.00..25.60 rows=1280 width=73)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "70%",
+          "connection.py:wait": "67%",
+          "<method 'validate_python' of 'pydantic_core._pydantic_core.SchemaValidator' objects>": "1%",
           "instances.py:load_reminders_of": "1%",
           "backends.py:load": "1%",
           "cursor.py:fetchone": "1%",
-          "coercions.py:expect": "1%",
-          "_cursor_base.py:_execute_send": "1%"
+          "coercions.py:expect": "1%"
         }
       },
       "list_pending_approvals, department manager": {
-        "profiled_ms": 12.5,
-        "share_waiting_for_postgresql": 0.72,
+        "profiled_ms": 12.0,
+        "share_waiting_for_postgresql": 0.67,
         "statements": 12,
         "slowest_statement": {
           "sql": "WITH waiting AS MATERIALIZED (SELECT tasks.id AS id, NOT (EXISTS (SELECT * FROM reminders JOIN reminder_recipients ON reminders.id = reminder_recipients.reminder_id WHERE reminders.instance_id = tasks.instance_id AND reminder_recipients.task_id = tasks.id)) AS not_reminded, length(tasks.instance_id) AS digits, tasks.instance_id AS instance_id, tasks.position AS position FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE (EXISTS (SELECT * FROM task_candidates AS task_candidates_1 WHERE task_candidates_1.user_id = %(user_id_1)s::VARCHAR COLLATE \"C\")) AND tasks.status = 'pending' AND task_candidates.user_id = %(user_id_2)s::VARCHAR COLLATE \"C\") SELECT waiting.instance_id, waiting.id, anon_1.total FROM (SELECT count(*) AS total FROM waiting) AS anon_1 LEFT OUTER JOIN waiting ON true ORDER BY waiting.not_reminded, waiting.digits, waiting.instance_id, waiting.position LIMIT %(param_1)s::INTEGER",
           "times": 1,
-          "share_of_the_call": 0.21,
+          "share_of_the_call": 0.23,
           "plan": [
-            "Limit  (cost=6782.02..6782.07 rows=21 width=81)",
+            "Limit  (cost=6370.52..6370.57 rows=21 width=81)",
             "  CTE waiting",
-            "    ->  Result  (cost=741.49..6774.62 rows=93 width=31)",
+            "    ->  Result  (cost=634.64..6363.92 rows=83 width=31)",
             "          One-Time Filter: $5",
             "          InitPlan 2 (returns $5)",
-            "            ->  Index Only Scan using task_candidates_by_user on task_candidates task_candidates_1  (cost=0.42..521.29 rows=4910 width=0)",
+            "            ->  Index Only Scan using task_candidates_by_user on task_candidates task_candidates_1  (cost=0.42..429.80 rows=4452 width=0)",
             "                  Index Cond: (user_id = 'staff0009'::text COLLATE \"C\")",
-            "          ->  Hash Join  (cost=740.96..5587.87 rows=93 width=26)",
+            "          ->  Hash Join  (cost=634.12..5304.73 rows=83 width=26)",
             "                Hash Cond: ((tasks.id)::text = (task_candidates.task_id)::text)",
-            "                ->  Bitmap Heap Scan on tasks  (cost=158.30..4990.21 rows=5716 width=26)",
+            "                ->  Bitmap Heap Scan on tasks  (cost=148.67..4805.09 rows=5406 width=26)",
             "                      Recheck Cond: ((status)::text = 'pending'::text)",
-            "                      ->  Bitmap Index Scan on tasks_pending  (cost=0.00..156.87 rows=5716 width=0)",
-            "                ->  Hash  (cost=521.29..521.29 rows=4910 width=13)",
-            "                      ->  Index Only Scan using task_candidates_by_user on task_candidates  (cost=0.42..521.29 rows=4910 width=13)",
+            "                      ->  Bitmap Index Scan on tasks_pending  (cost=0.00..147.31 rows=5406 width=0)",
+            "                ->  Hash  (cost=429.80..429.80 rows=4452 width=13)",
+            "                      ->  Index Only Scan using task_candidates_by_user on task_candidates  (cost=0.42..429.80 rows=4452 width=13)",
             "                            Index Cond: (user_id = 'staff0009'::text COLLATE \"C\")",
             "          SubPlan 1",
             "            ->  Nested Loop  (cost=0.70..12.75 rows=1 width=0)",
@@ -1828,142 +1830,117 @@
             "                        Index Cond: ((instance_id)::text = (tasks.instance_id)::text)",
             "                  ->  Index Only Scan using reminder_recipients_pkey on reminder_recipients  (cost=0.42..4.44 rows=1 width=8)",
             "                        Index Cond: ((reminder_id = reminders.id) AND (task_id = (tasks.id)::text))",
-            "  ->  Sort  (cost=7.40..7.63 rows=93 width=81)",
+            "  ->  Sort  (cost=6.61..6.81 rows=83 width=81)",
             "        Sort Key: waiting.not_reminded, waiting.digits, waiting.instance_id COLLATE \"C\", waiting.\"position\"",
-            "        ->  Nested Loop Left Join  (cost=2.09..4.89 rows=93 width=81)",
-            "              ->  Aggregate  (cost=2.09..2.10 rows=1 width=8)",
-            "                    ->  CTE Scan on waiting waiting_1  (cost=0.00..1.86 rows=93 width=0)",
-            "              ->  CTE Scan on waiting  (cost=0.00..1.86 rows=93 width=73)"
+            "        ->  Nested Loop Left Join  (cost=1.87..4.37 rows=83 width=81)",
+            "              ->  Aggregate  (cost=1.87..1.88 rows=1 width=8)",
+            "                    ->  CTE Scan on waiting waiting_1  (cost=0.00..1.66 rows=83 width=0)",
+            "              ->  CTE Scan on waiting  (cost=0.00..1.66 rows=83 width=73)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "71%",
-          "_cursor_base.py:_execute_send": "1%",
+          "connection.py:wait": "67%",
           "coercions.py:expect": "1%",
-          "_cursor_base.py:_maybe_prepare_gen": "1%",
+          "_cursor_base.py:_execute_send": "1%",
           "instances.py:_load_tasks": "1%",
-          "_connection_base.py:_exec_command": "1%"
+          "_cursor_base.py:_maybe_prepare_gen": "1%",
+          "<method 'validate_python' of 'pydantic_core._pydantic_core.SchemaValidator' objects>": "1%"
         }
       },
       "search_requests with text, admin": {
-        "profiled_ms": 20.0,
-        "share_waiting_for_postgresql": 0.83,
+        "profiled_ms": 19.6,
+        "share_waiting_for_postgresql": 0.81,
         "statements": 11,
         "slowest_statement": {
           "sql": "WITH matches AS MATERIALIZED (SELECT instances.id AS id FROM instances JOIN instance_texts ON instances.id = instance_texts.instance_id WHERE strpos(instance_texts.folded, %(param_1)s::VARCHAR) > 0) SELECT matches.id, anon_1.total FROM (SELECT count(*) AS total FROM matches) AS anon_1 LEFT OUTER JOIN matches ON true ORDER BY length(matches.id) DESC, matches.id DESC LIMIT %(param_2)s::INTEGER",
           "times": 1,
-          "share_of_the_call": 0.54,
+          "share_of_the_call": 0.55,
           "plan": [
-            "Limit  (cost=10090.12..10090.17 rows=21 width=44)",
+            "Limit  (cost=9790.58..9790.63 rows=21 width=44)",
             "  CTE matches",
-            "    ->  Hash Join  (cost=3301.82..7131.21 rows=36101 width=9)",
+            "    ->  Hash Join  (cost=3277.59..6853.39 rows=35836 width=9)",
             "          Hash Cond: ((instances.id)::text = (instance_texts.instance_id)::text)",
-            "          ->  Seq Scan on instances  (cost=0.00..3529.27 rows=114327 width=9)",
-            "          ->  Hash  (cost=2850.56..2850.56 rows=36101 width=9)",
-            "                ->  Seq Scan on instance_texts  (cost=0.00..2850.56 rows=36101 width=9)",
+            "          ->  Seq Scan on instances  (cost=0.00..3295.56 rows=106756 width=9)",
+            "          ->  Hash  (cost=2829.64..2829.64 rows=35836 width=9)",
+            "                ->  Seq Scan on instance_texts  (cost=0.00..2829.64 rows=35836 width=9)",
             "                      Filter: (strpos((folded)::text, 'oscilloscope'::text) > 0)",
-            "  ->  Sort  (cost=2958.91..3049.16 rows=36101 width=44)",
+            "  ->  Sort  (cost=2937.19..3026.78 rows=35836 width=44)",
             "        Sort Key: (length((matches.id)::text)) DESC, matches.id COLLATE \"C\" DESC",
-            "        ->  Nested Loop Left Join  (cost=812.27..1985.57 rows=36101 width=44)",
-            "              ->  Aggregate  (cost=812.27..812.28 rows=1 width=8)",
-            "                    ->  CTE Scan on matches matches_1  (cost=0.00..722.02 rows=36101 width=0)",
-            "              ->  CTE Scan on matches  (cost=0.00..722.02 rows=36101 width=32)"
+            "        ->  Nested Loop Left Join  (cost=806.31..1970.99 rows=35836 width=44)",
+            "              ->  Aggregate  (cost=806.31..806.32 rows=1 width=8)",
+            "                    ->  CTE Scan on matches matches_1  (cost=0.00..716.72 rows=35836 width=0)",
+            "              ->  CTE Scan on matches  (cost=0.00..716.72 rows=35836 width=32)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "83%",
+          "connection.py:wait": "81%",
           "decoder.py:raw_decode": "1%",
-          "_cursor_base.py:_execute_send": "1%",
           "instances.py:_load_tasks": "1%",
           "_cursor_base.py:_maybe_prepare_gen": "1%",
+          "_cursor_base.py:_execute_send": "1%",
           "coercions.py:expect": "0%"
         }
       },
       "search_requests with text, applicant": {
-        "profiled_ms": 18.0,
-        "share_waiting_for_postgresql": 0.84,
+        "profiled_ms": 8.3,
+        "share_waiting_for_postgresql": 0.63,
         "statements": 11,
         "slowest_statement": {
-          "sql": "WITH matches AS MATERIALIZED (SELECT instances.id AS id FROM instances JOIN instance_texts ON instances.id = instance_texts.instance_id WHERE (instances.applicant_id = %(applicant_id_1)s::VARCHAR COLLATE \"C\" OR instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_candidates ON tasks.id = task_candidates.task_id WHERE task_candidates.user_id = %(user_id_1)s::VARCHAR COLLATE \"C\") OR instances.id IN (SELECT tasks.instance_id FROM tasks JOIN task_handovers ON tasks.id = task_handovers.task_id WHERE task_handovers.from_user = %(from_user_1)s::VARCHAR COLLATE \"C\")) AND strpos(instance_texts.folded, %(param_1)s::VARCHAR) > 0) SELECT matches.id, anon_1.total FROM (SELECT count(*) AS total FROM matches) AS anon_1 LEFT OUTER JOIN matches ON true ORDER BY length(matches.id) DESC, matches.id DESC LIMIT %(param_2)s::INTEGER",
+          "sql": "SELECT coalesce(CAST(json_agg(json_build_object('id', users.id, 'name', users.name, 'department_id', users.department_id, 'roles', users.roles)) AS text), '[]') AS anon_1 FROM users",
           "times": 1,
-          "share_of_the_call": 0.57,
+          "share_of_the_call": 0.15,
           "plan": [
-            "Limit  (cost=10167.26..10167.31 rows=21 width=44)",
-            "  CTE matches",
-            "    ->  Hash Join  (cost=3335.43..7947.32 rows=27085 width=9)",
-            "          Hash Cond: ((instances.id)::text = (instance_texts.instance_id)::text)",
-            "          ->  Seq Scan on instances  (cost=33.61..4420.33 rows=85774 width=9)",
-            "                Filter: (((applicant_id)::text = 'staff0137'::text COLLATE \"C\") OR (hashed SubPlan 1) OR (hashed SubPlan 2))",
-            "                SubPlan 1",
-            "                  ->  Nested Loop  (cost=0.85..16.88 rows=1 width=9)",
-            "                        ->  Index Only Scan using task_candidates_by_user on task_candidates  (cost=0.42..8.44 rows=1 width=13)",
-            "                              Index Cond: (user_id = 'staff0137'::text COLLATE \"C\")",
-            "                        ->  Index Scan using tasks_pkey on tasks  (cost=0.42..8.44 rows=1 width=22)",
-            "                              Index Cond: ((id)::text = (task_candidates.task_id)::text)",
-            "                SubPlan 2",
-            "                  ->  Nested Loop  (cost=0.71..16.72 rows=1 width=9)",
-            "                        ->  Index Scan using task_handovers_by_giver on task_handovers  (cost=0.29..8.28 rows=1 width=13)",
-            "                              Index Cond: ((from_user)::text = 'staff0137'::text COLLATE \"C\")",
-            "                        ->  Index Scan using tasks_pkey on tasks tasks_1  (cost=0.42..8.44 rows=1 width=22)",
-            "                              Index Cond: ((id)::text = (task_handovers.task_id)::text)",
-            "          ->  Hash  (cost=2850.56..2850.56 rows=36101 width=9)",
-            "                ->  Seq Scan on instance_texts  (cost=0.00..2850.56 rows=36101 width=9)",
-            "                      Filter: (strpos((folded)::text, 'oscilloscope'::text) > 0)",
-            "  ->  Sort  (cost=2219.94..2287.65 rows=27085 width=44)",
-            "        Sort Key: (length((matches.id)::text)) DESC, matches.id COLLATE \"C\" DESC",
-            "        ->  Nested Loop Left Join  (cost=609.41..1489.69 rows=27085 width=44)",
-            "              ->  Aggregate  (cost=609.41..609.42 rows=1 width=8)",
-            "                    ->  CTE Scan on matches matches_1  (cost=0.00..541.70 rows=27085 width=0)",
-            "              ->  CTE Scan on matches  (cost=0.00..541.70 rows=27085 width=32)"
+            "Aggregate  (cost=28.53..28.55 rows=1 width=32)",
+            "  ->  Seq Scan on users  (cost=0.00..23.02 rows=1102 width=47)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "84%",
-          "_adapters_map.py:__init__": "1%",
+          "connection.py:wait": "63%",
+          "<built-in method __new__ of type object at 0x1052f3a30>": "2%",
           "_cursor_base.py:_execute_send": "1%",
           "coercions.py:expect": "1%",
           "_cursor_base.py:_maybe_prepare_gen": "1%",
-          "_connection_base.py:_exec_command": "0%"
+          "_connection_base.py:_exec_command": "1%"
         }
       },
       "get_audit_log of one request, applicant": {
-        "profiled_ms": 10.5,
-        "share_waiting_for_postgresql": 0.59,
+        "profiled_ms": 9.9,
+        "share_waiting_for_postgresql": 0.55,
         "statements": 13,
         "slowest_statement": {
           "sql": "SELECT coalesce(CAST(json_agg(json_build_object('id', users.id, 'name', users.name, 'department_id', users.department_id, 'roles', users.roles)) AS text), '[]') AS anon_1 FROM users",
           "times": 1,
-          "share_of_the_call": 0.11,
+          "share_of_the_call": 0.12,
           "plan": [
             "Aggregate  (cost=28.53..28.55 rows=1 width=32)",
             "  ->  Seq Scan on users  (cost=0.00..23.02 rows=1102 width=47)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "58%",
+          "connection.py:wait": "54%",
           "dataclasses.py:_asdict_inner": "3%",
           "copy.py:deepcopy": "3%",
           "_cursor_base.py:_execute_send": "1%",
-          "_cursor_base.py:_maybe_prepare_gen": "1%",
-          "coercions.py:expect": "1%"
+          "coercions.py:expect": "1%",
+          "<built-in method builtins.isinstance>": "1%"
         }
       },
       "get_instance, applicant": {
-        "profiled_ms": 9.4,
-        "share_waiting_for_postgresql": 0.72,
+        "profiled_ms": 8.1,
+        "share_waiting_for_postgresql": 0.67,
         "statements": 13,
         "slowest_statement": {
           "sql": "SELECT coalesce(CAST(json_agg(json_build_object('id', users.id, 'name', users.name, 'department_id', users.department_id, 'roles', users.roles)) AS text), '[]') AS anon_1 FROM users",
           "times": 1,
-          "share_of_the_call": 0.13,
+          "share_of_the_call": 0.14,
           "plan": [
             "Aggregate  (cost=28.53..28.55 rows=1 width=32)",
             "  ->  Seq Scan on users  (cost=0.00..23.02 rows=1102 width=47)"
           ]
         },
         "most_own_time": {
-          "connection.py:wait": "71%",
-          "_cursor_base.py:_execute_send": "2%",
+          "connection.py:wait": "65%",
+          "_cursor_base.py:_execute_send": "1%",
           "_cursor_base.py:_maybe_prepare_gen": "1%",
           "coercions.py:expect": "1%",
           "_connection_base.py:_exec_command": "1%",
@@ -1974,23 +1951,21 @@
     "mixed_http": {
       "seconds": 20.1,
       "by_code": {
-        "ok": 4360
+        "ok": 4197
       },
-      "server_cpu": 1.25,
-      "generator_cpu": 0.32,
-      "looks": 850,
-      "most_connections": 19,
+      "server_cpu": 1.22,
+      "generator_cpu": 0.33,
+      "looks": 833,
+      "most_connections": 17,
       "connections_on_average": {
-        "in a transaction, waiting for the server": 10.21,
-        "idle": 4.67,
-        "running": 1.93,
-        "Client: ClientRead": 0.09,
-        "IO: WALSync": 0.06,
-        "LWLock: WALWrite": 0.0,
-        "IO: DSMAllocate": 0.0,
+        "in a transaction, waiting for the server": 10.3,
+        "idle": 4.89,
+        "running": 1.59,
+        "Client: ClientRead": 0.1,
+        "IO: WALSync": 0.05,
         "IPC: ExecuteGather": 0.0,
-        "IO: WALWrite": 0.0,
-        "LWLock: XidGen": 0.0
+        "LWLock: WALWrite": 0.0,
+        "IO: WALWrite": 0.0
       }
     }
   }

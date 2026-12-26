@@ -336,20 +336,28 @@ def test_the_report_bears_out_what_the_page_says_about_the_write_heavy_load() ->
             result.postgresql.successful_calls_per_second.median
             / result.sqlite.successful_calls_per_second.median
         )
-        assert 1 < gain < 1.2
+        assert 0.9 < gain < 1.1
         assert result.postgresql.busy == 0 < result.sqlite.busy
         assert result.postgresql.p99_ms.median * 5 < result.sqlite.p99_ms.median
 
+    ahead: dict[int, list[bool]] = {4: [], 8: []}
     for part in json.loads((runs.PLACES[0] / runs.WRITES).read_text("utf-8")).values():
         rates = {
             (one["database"], one["servers"]): one["successful_calls_per_second_of_each_run"]
             for one in part["results"]
         }
         for servers in (1, 4, 8):
-            for lite, postgres in zip(
-                rates["sqlite", servers], rates["postgresql", servers], strict=True
-            ):
-                assert (postgres > lite) == (servers > 1)
+            is_ahead = [
+                postgres > lite
+                for lite, postgres in zip(
+                    rates["sqlite", servers], rates["postgresql", servers], strict=True
+                )
+            ]
+            if servers == 1:
+                assert not any(is_ahead)
+            else:
+                ahead[servers] += is_ahead
+    assert all(set(rounds) == {True, False} for rounds in ahead.values())
 
 
 def test_the_races_are_shown_as_their_report_has_them(site: TestClient) -> None:
@@ -366,7 +374,7 @@ def test_the_races_are_shown_as_their_report_has_them(site: TestClient) -> None:
     ] == [
         ("PostgreSQL", 200, [1, 5], 20, [1, 1], [199, 199], [0, 0]),
         ("SQLite", 200, [1], 10, [1, 1], [199, 199], [0, 0]),
-        ("PostgreSQL", 300, [8], 5, [1, 1], [247, 299], [0, 52]),
+        ("PostgreSQL", 300, [8], 5, [1, 1], [299, 299], [0, 0]),
     ]  # fmt: skip
     for part in json.loads((runs.PLACES[0] / shown["report"]).read_text("utf-8")).values():
         for name, race in part["races"].items():

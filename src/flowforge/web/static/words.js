@@ -395,7 +395,7 @@ const en = {
     `${runs} runs of ${seconds} s, ${clients} clients, ${reads}% look-ups`,
   writes: "Load test: several servers, mostly writes",
   writesFinding:
-    "With one server, PostgreSQL is behind. With several, it answers slightly more calls than SQLite, " +
+    "With one server, PostgreSQL is behind. With several, it answers about as many calls as SQLite, " +
     "refuses none with BUSY, and has a far lower p99.",
   writesLead: (clients, writes, runs) =>
     `${clients} clients share the servers, and all servers share one database. ${writes}% of the calls start a ` +
@@ -405,8 +405,8 @@ const en = {
   shareOfCalls: (share, calls) => `${share} of ${calls}`,
   notQuiet:
     "The machine was not quiet. Other programs ran during both sets of runs, and the low ends of the ranges come " +
-    "from that. Still, SQLite was ahead in every round with one server, and PostgreSQL in every round with four " +
-    "and with eight (docs/bench/phase4.md).",
+    "from that. Still, SQLite was ahead in every round with one server. With four and with eight, now one and now " +
+    "the other was ahead (docs/bench/phase4.md).",
   writesFrom: (began, machine, databases, seconds) =>
     `Measured on ${began.join(" and ")}, in runs of ${seconds} s. ${machine}. ${databases.join(". ")}. Report:`,
   races: "Race: everyone approves the same task",
@@ -812,7 +812,7 @@ const zh = {
     `${runs} 轮，每轮 ${seconds} 秒，${clients} 个客户端，${reads}% 是查询`,
   writes: "压测：多个 server，多数是写入",
   writesFinding:
-    "只有一个 server 时，PostgreSQL 落后。有多个 server 时，它答完的调用比 SQLite 略多，没有一次因 BUSY 被拒绝，p99 也低得多。",
+    "只有一个 server 时，PostgreSQL 落后。有多个 server 时，它答完的调用和 SQLite 差不多，没有一次因 BUSY 被拒绝，p99 也低得多。",
   writesLead: (clients, writes, runs) =>
     `${clients} 个客户端分给各个 server，所有 server 共用一个数据库，${writes}% 的调用是发起申请。` +
     `长条是 ${runs} 轮的中位数，上面的横线从最低的一轮画到最高的一轮。BUSY 按所有轮次合计。`,
@@ -820,7 +820,7 @@ const zh = {
   shareOfCalls: (share, calls) => `${calls} 次中的 ${share}`,
   notQuiet:
     "测的时候机器并不空闲：两组测量期间都有别的程序在运行，范围里偏低的数字就是这么来的。" +
-    "不过每一轮的胜负都一样：一个 server 时 SQLite 领先，四个和八个时 PostgreSQL 领先（docs/bench/phase4.md）。",
+    "不过只有一个 server 时，每一轮都是 SQLite 领先。四个和八个时互有胜负（docs/bench/phase4.md）。",
   writesFrom: (began, machine, databases, seconds) =>
     `测量时间：${began.join("、")}，每轮 ${seconds} 秒。${machine}。${databases.join("；")}。报告：`,
   races: "抢办：所有人同时批准同一个任务",
