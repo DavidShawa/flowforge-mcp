@@ -343,7 +343,8 @@ body {
   min-height: 0;
 }
 #stage[hidden],
-#calls[hidden] {
+#calls[hidden],
+#load[hidden] {
   display: none;
 }
 .title {
@@ -1293,12 +1294,14 @@ time {
 
 /* --- Calls --- */
 
-#calls {
+#calls,
+#load {
   min-width: 0;
   overflow-y: auto;
   padding: 18px 24px 24px;
 }
-#calls > p {
+#calls > p,
+#load > p {
   max-width: 80ch;
   margin: 2px 0 14px;
   color: var(--ink-soft);
@@ -1452,6 +1455,168 @@ summary .took,
   gap: 8px 14px;
 }
 
+/* --- Load --- */
+
+#load h2 {
+  padding-bottom: 4px;
+  font-size: var(--head);
+  font-weight: 700;
+}
+#load h3 {
+  margin: 0;
+  padding-bottom: 6px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+#load .aside-note {
+  max-width: 80ch;
+}
+.form.plate {
+  margin-top: 0;
+}
+.plate div {
+  min-width: 160px;
+}
+.plate dd {
+  font-size: var(--title);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+.minute {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 24px;
+  margin-top: 24px;
+}
+.figure strong {
+  font-size: var(--title);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+.figure code {
+  color: var(--ink-soft);
+}
+.chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin-top: 8px;
+}
+.chart svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+  height: 140px;
+}
+.chart line {
+  stroke: var(--rule);
+}
+.chart rect,
+.metrics rect {
+  fill: var(--print);
+}
+.chart .scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-block: -0.7em;
+  text-align: right;
+}
+.chart .span {
+  display: flex;
+  grid-column: 2;
+  justify-content: space-between;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+.throughput .said {
+  margin-top: 4px;
+}
+.latency {
+  margin-top: 24px;
+}
+.latency :is(th, td):nth-child(n + 2):nth-child(-n + 4) {
+  text-align: right;
+  white-space: nowrap;
+}
+.latency tbody th {
+  min-width: 0;
+}
+.latency .plot {
+  width: 45%;
+  padding-right: 0;
+}
+.latency thead .plot {
+  padding-block: 2px 6px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+  text-align: right;
+}
+.latency svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+  height: 20px;
+}
+.latency .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.latency .key svg {
+  width: 10px;
+  height: 14px;
+}
+.latency line {
+  stroke: var(--rule-strong);
+  stroke-width: 1.5;
+}
+.latency .p99 {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+.latency circle {
+  fill: var(--print);
+}
+#load-tests {
+  margin-top: 28px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 32px;
+  margin: 8px 0 16px;
+}
+.metrics li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding: 3px 0 7px;
+}
+.metrics svg {
+  display: block;
+  flex: 0 0 100%;
+  height: 10px;
+  background: var(--rule);
+}
+.metrics .missing {
+  color: var(--ink-soft);
+}
+.metrics .missing::after {
+  content: "";
+  flex: 0 0 100%;
+  height: 10px;
+  border: 1.5px dashed var(--rule-strong);
+}
+.origins td:nth-child(3) {
+  white-space: normal;
+}
+.origins code {
+  white-space: nowrap;
+}
+
 /* --- Narrower: half a desktop screen, then a phone --- */
 
 @media (max-width: 960px) {
@@ -1500,7 +1665,8 @@ summary .took,
   .views {
     padding: 0;
   }
-  #calls {
+  #calls,
+  #load {
     overflow: visible;
     padding-inline: 20px;
   }
@@ -1621,8 +1787,46 @@ summary .took,
     place-items: center;
     min-height: 44px;
   }
-  #calls {
+  #calls,
+  #load {
     padding-inline: 16px;
+  }
+  .minute,
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plate div {
+    min-width: 112px;
+  }
+  .plate dd {
+    font-size: var(--head);
+  }
+  /* The drawing of a tool goes below its numbers. */
+  .latency tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.5em 5em 5em;
+    border-bottom: 1px solid var(--rule);
+  }
+  .latency :is(th, td) {
+    padding-right: 0;
+    border: 0;
+  }
+  .latency .plot {
+    grid-column: 1 / -1;
+    width: auto;
+    padding-top: 0;
+  }
+  .origins tr {
+    display: grid;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .origins thead {
+    display: none;
+  }
+  .origins :is(th, td) {
+    padding: 0;
+    border: 0;
   }
   #calls summary {
     scroll-margin-top: 122px;
