@@ -5,15 +5,17 @@ import hmac
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from itertools import repeat
+from itertools import chain, repeat
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any
@@ -26,10 +28,20 @@ from office import Office
 from test_cli import flowforge
 
 from flowforge import delivery
+from flowforge.core.state import InstanceId
 from flowforge.delivery import CLAIM, Receiver, deliver_next, delivering, read_receiver
-from flowforge.store import Store, begin_to_use_outbox, claim_delivery, mark_failed, undelivered
+from flowforge.store import (
+    Delivery,
+    DeliveryId,
+    Store,
+    begin_to_use_outbox,
+    claim_delivery,
+    mark_failed,
+    undelivered,
+)
 
 SECRET = "fake-webhook-secret"
+CREATED = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 
 
 class Outside:
@@ -401,6 +413,41 @@ def test_one_deadline_holds_for_the_whole_answer(
     monkeypatch.setattr(delivery, "SECONDS_TO_ANSWER", 0.5)
     with answering(answer, pause=0.05) as outside:
         assert 0.5 <= seconds_until_it_failed(office, outside, "within 0.5 seconds") < 2
+
+
+@pytest.mark.parametrize("record", [16_000, 1], ids=["one record", "a record for each byte"])
+def test_a_handshake_in_drips_does_not_hold_the_thread_that_sends(
+    monkeypatch: pytest.MonkeyPatch, record: int
+) -> None:
+    """Python has one deadline for the whole handshake, and not one for each byte."""
+    monkeypatch.setattr(delivery, "SECONDS_TO_ANSWER", 0.5)
+    head = b"\x16\x03\x03" + record.to_bytes(2, "big")
+    hello = chain(b"\x02\x00\x30\x00", repeat(0))  # it says that it is long, and it never ends
+    over = Event()
+
+    def drip(listener: socket.socket) -> None:
+        peer, _ = listener.accept()
+        with peer, suppress(OSError):
+            for number, byte in enumerate(hello):
+                peer.sendall((head if number % record == 0 else b"") + bytes([byte]))
+                if over.wait(0.1):
+                    break
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        peer = Thread(target=drip, args=(listener,))
+        peer.start()
+        url = f"https://127.0.0.1:{listener.getsockname()[1]}/"
+        message = Delivery(DeliveryId("one"), InstanceId("REQ-0001"), "end", (), 0, CREATED)
+        try:
+            error = delivery._post(Receiver(urlsplit(url), SECRET.encode()), message)
+            assert error == "no complete answer within 0.5 seconds"
+            for thread in threading.enumerate():
+                if thread.name == "exchange":
+                    thread.join(2)
+                    assert not thread.is_alive()
+        finally:
+            over.set()
+            peer.join(5)
 
 
 def test_an_answer_without_an_end_is_not_read_for_long(office: Office) -> None:
