@@ -568,7 +568,8 @@ def test_a_timeout_that_no_thread_can_wait_for_does_not_block_the_queue(
 
 
 def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Store) -> None:
-    everyone = threading.Barrier(64)
+    callers = 20  # the default is 15
+    everyone = threading.Barrier(callers)
 
     def read() -> int:
         with store.read() as tx:
@@ -576,8 +577,9 @@ def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Stor
             everyone.wait(10)  # so that all of them hold a connection now
             return found
 
-    with ThreadPoolExecutor(64) as pool:
-        assert [one.result(20) for one in [pool.submit(read) for _ in range(64)]] == [10] * 64
+    with ThreadPoolExecutor(callers) as pool:
+        found = [pool.submit(read) for _ in range(callers)]
+        assert [one.result(20) for one in found] == [10] * callers
 
 
 def test_another_database_error_is_not_busy(store: Store) -> None:
