@@ -308,6 +308,8 @@ export FLOWFORGE_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
 uv run flowforge serve-http
 ```
 
+The URL needs one plain host and one plain database name. In a password, write `@` as `%40`, `/` as `%2F`, `?` as `%3F` and `#` as `%23`. The commands refuse a URL that could be read in two ways, because they print the host and the database.
+
 Every command then uses that database and ignores `FLOWFORGE_DB`. The server creates its tables at the first start. `flowforge reset` deletes every process and request there too.
 
 On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image has the driver. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
@@ -318,11 +320,11 @@ To move the data of an SQLite file, stop its servers and copy it into an empty d
 uv run flowforge copy-to-postgres --from flowforge.db --to postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
 ```
 
-It copies every table in one transaction, builds the search texts again, and ends with the check of `flowforge verify`. The exit status is 1 when a request does not match. It never writes to the file, and it refuses a database that has requests, processes or tables of something else. Without `--to`, it takes the database that `FLOWFORGE_DATABASE_URL` names. That keeps the password out of the list of processes, which other users of the machine can read.
+It copies every table in one transaction, builds the search texts again, and ends with the check of `flowforge verify`. The exit status is 1 when a request does not match. It never writes to the file, and it refuses a database that has requests, processes or tables of something else. It does not matter whether a delivery worker ever ran on either side. If one did, notifications in the copy go to the outbox too. Without `--to`, it takes the database that `FLOWFORGE_DATABASE_URL` names. That keeps the password out of the list of processes, which other users of the machine can read.
 
 ## REST
 
-The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321. On an address that others can reach, `serve-http` has only `/health` unless you add `--with-page`.
+The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321. On an address that others can reach, `serve-http` has only `/health` unless you add `--with-page`. While the database is busy, they answer 503 with a `Retry-After`.
 
 | Endpoint | Returns |
 | --- | --- |
@@ -505,6 +507,7 @@ uv run python -m bench.baseline --out report.json --scale 0.01    # a quick try 
 uv run python -m bench.load --mode http --clients 32 --reads 0.9 --seconds 20
 uv run python -m bench.race --mode http
 uv run python -m bench.race --mode http --dataset DIR --keep --url URL --approvals 200 --servers 5   # on PostgreSQL
+uv run python -m bench.race --mode http --busy 12   # beside 12 processes that only compute
 ```
 
 With `--url`, the tools measure a copy of a kept dataset in PostgreSQL, which `flowforge copy-to-postgres` makes. They write to that database.
