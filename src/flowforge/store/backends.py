@@ -399,6 +399,12 @@ def lock_rows(tx: Session, rows: Select[Any], table: Table) -> None:
         tx.execute(rows.with_for_update(of=table, key_share=True))
 
 
+def only_free(tx: Session, rows: Select[Any], table: Table) -> Select[Any]:
+    """The same query, but it locks the rows that it finds, and passes over those that another
+    transaction has locked. On SQLite there is no other transaction that writes."""
+    return rows.with_for_update(of=table, skip_locked=True) if _is_postgres(tx) else rows
+
+
 def lock_key(tx: Session, user_id: str, key: str) -> None:
     """As lock_rows, for an idempotency key that has no row yet."""
     if _is_postgres(tx):

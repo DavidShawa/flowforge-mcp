@@ -19,13 +19,14 @@ from sqlalchemy import select
 
 from flowforge.core.directory import UserId
 from flowforge.core.errors import DomainError
-from flowforge.core.state import InstanceId
+from flowforge.core.state import InstanceId, Notified
 from flowforge.store import (
     ClientRecord,
     SignInRecord,
     SignInToken,
     Store,
     StoreBusy,
+    claim_delivery,
     insert_client,
     insert_sign_in,
     insert_tokens,
@@ -34,6 +35,7 @@ from flowforge.store import (
     lock_instance,
     mark_token_used,
 )
+from flowforge.store.outbox import insert_delivery
 from flowforge.store.schema import instances
 from flowforge.usecases import (
     approve_request,
@@ -190,6 +192,32 @@ def test_a_draft_is_published_once(empty_office: Office) -> None:
     assert empty_office.ok("alice", "get_process", process_key=PURCHASE)["current"]
 
 
+def to_deliver(office: Office, count: int) -> datetime:
+    """That many rows in the outbox, and a time at which all of them are due."""
+    told = Notified("notify_office", frozenset({UserId("olivia")}))
+    request = InstanceId(office.buy())
+    with office.store.write() as tx:
+        for _ in range(count):
+            insert_delivery(tx, request, told)
+    return datetime.now(UTC) + timedelta(seconds=1)
+
+
+def claim(office: Office, now: datetime) -> Callable[[], str | None]:
+    def call() -> str | None:
+        with office.store.write() as tx:
+            delivery = claim_delivery(tx, now, now + timedelta(minutes=1))
+        return delivery and delivery.id
+
+    return call
+
+
+def test_workers_that_claim_at_the_same_moment_get_different_rows(office: Office) -> None:
+    now = to_deliver(office, THREADS)
+    claimed = at_once(office, [claim(office, now)] * THREADS)
+    assert None not in claimed and len(set(claimed)) == THREADS, Counter(claimed)
+    assert claim(office, now)() is None
+
+
 # --- Only on PostgreSQL ---
 
 only_postgres = pytest.mark.postgres(reason="SQLite has one lock for the whole file")
@@ -220,6 +248,17 @@ def test_a_change_waits_only_for_changes_of_the_same_request(office: Office) -> 
         impatient.ok("alice", "create_draft_from_published", process_key=PURCHASE)
         impatient.ok("alice", "publish_process", process_key=PURCHASE)
     office.ok("maya", "approve_request", task_id=first)
+
+
+@only_postgres
+def test_a_worker_does_not_wait_for_another_one_that_is_claiming(office: Office) -> None:
+    now = to_deliver(office, 2)
+    office.store = Store(office.path, busy_timeout=0.1)
+    with office.store.write() as tx:
+        first = claim_delivery(tx, now, now + timedelta(minutes=1))
+        second = claim(office, now)()
+        assert first and second and first.id != second
+        assert claim(office, now)() is None
 
 
 @only_postgres

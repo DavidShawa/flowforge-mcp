@@ -11,6 +11,7 @@ from sqlalchemy import ColumnElement, func, insert, select, update
 
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId, Notified
+from flowforge.store.backends import only_free
 from flowforge.store.database import Tx
 from flowforge.store.schema import is_undelivered, outbox
 
@@ -59,8 +60,7 @@ def claim_delivery(tx: Tx, now: datetime, until: datetime) -> Delivery | None:
     """The one that has been due for the longest, and None when none is due. When its worker dies,
     it is due again at `until`.
 
-    Two workers cannot claim the same row, because SQLite lets one transaction write at a time.
-    A database with several writers has to lock the row that the inner query finds.
+    Two workers cannot claim the same row, and none waits for another one that is claiming.
     """
     due = (
         select(outbox.c.id)
@@ -68,6 +68,7 @@ def claim_delivery(tx: Tx, now: datetime, until: datetime) -> Delivery | None:
         .order_by(outbox.c.next_try_at)
         .limit(1)
     )
+    due = only_free(tx, due, outbox)
     row = tx.execute(
         update(outbox)
         .where(outbox.c.id == due.scalar_subquery())
