@@ -239,7 +239,8 @@ ADD_WRITERS = (
 # would look as if they were yet to come.
 ADOPT_ROWS = (
     "UPDATE audit_log SET transaction_id = pg_current_xact_id() "
-    "WHERE transaction_id >= pg_snapshot_xmax(pg_current_snapshot())"
+    "WHERE transaction_id >= pg_snapshot_xmax(pg_current_snapshot()) "
+    "AND transaction_id IS DISTINCT FROM pg_current_xact_id_if_assigned()"  # those of a copy
 )
 # The first of the two keys of each advisory lock says what it is for.
 CREATING, KEYS, SIGN_INS = 1, 2, 3

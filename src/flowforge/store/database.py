@@ -57,6 +57,12 @@ class Store:
             self._backend.create_tables(conn, metadata, anew=anew)
             _add_missing_rows(conn)
 
+    def complete(self, tx: Tx) -> None:
+        """What initialize() does, in a transaction that has added rows in another way: the search
+        texts that are missing, and the numbers after the highest one."""
+        self._backend.create_tables(tx.connection(), metadata, anew=False)
+        _add_missing_rows(tx.connection())
+
     @contextmanager
     def write(self) -> Iterator[Tx]:
         """Commits on normal exit, rolls back when the block raises.

@@ -33,6 +33,7 @@ from flowforge.store.confirmations import (
     insert_confirmation,
     mark_confirmation_used,
 )
+from flowforge.store.copying import NotCopied, copy_all
 from flowforge.store.database import Store, Tx, database_name, load_directory
 from flowforge.store.feed import Watcher
 from flowforge.store.history import (
@@ -141,6 +142,7 @@ __all__ = [
     "InstanceRecord",
     "Involvement",
     "LogPlace",
+    "NotCopied",
     "Outcome",
     "POSTGRES_DRIVER",
     "ProcessRecord",
@@ -167,6 +169,7 @@ __all__ = [
     "all_instances",
     "candidates_of",
     "claim_delivery",
+    "copy_all",
     "database_name",
     "draft_of",
     "end_sign_ins",

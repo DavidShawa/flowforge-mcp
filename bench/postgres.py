@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import delete, insert, make_url, select, text
+from sqlalchemy import make_url, select, text
 
 from bench.dataset import deleted_afterwards, refusals_as_exit
 from bench.load import holders, with_requests
@@ -23,23 +23,7 @@ from flowforge import store
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
 from flowforge.store import Store, Tx
-from flowforge.store.schema import audit_log, metadata
-
-COPIED_AT_ONCE = 5000
-
-
-def copy(source: Store, target: Store) -> None:
-    target.reset()
-    with source.read() as rows_from, target.write() as rows_to:
-        for table in reversed(metadata.sorted_tables):
-            rows_to.execute(delete(table))
-        for table in metadata.sorted_tables:
-            found = rows_from.execute(select(table).execution_options(yield_per=COPIED_AT_ONCE))
-            for rows in found.mappings().partitions():
-                rows_to.execute(insert(table), [dict(row) for row in rows])
-    target.initialize()  # new rows get their numbers after the copied ones
-    with target.write() as tx:
-        tx.execute(text("ANALYZE"))
+from flowforge.store.schema import audit_log
 
 
 def questions(tx: Tx) -> dict[str, Callable[[Tx], object]]:
@@ -124,7 +108,8 @@ def main() -> None:
         sqlite = dataset.store()
         sqlite.initialize()
         say("Copying")
-        copy(sqlite, postgres)
+        postgres.reset()
+        store.copy_all(sqlite, postgres, lambda table, rows: say(f"{rows:,} {table}"))
         with postgres.read() as tx:
             print(tx.scalar(text("SELECT version()")), f"scale {options.scale:g}\n")
         with sqlite.read() as tx:
