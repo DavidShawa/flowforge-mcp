@@ -1,11 +1,14 @@
 """What PostgreSQL would do in another way than SQLite, if the tables and the driver let it."""
 
+from uuid import uuid4
+
 import pytest
 from databases import Location, connected, execute
 from definitions import purchase
 from office import Office
+from sqlalchemy import URL
 
-from flowforge.store import Store, list_audit, process_names
+from flowforge.store import Store, StoreBusy, list_audit, load_directory, process_names
 from flowforge.store.schema import metadata
 
 pytestmark = pytest.mark.postgres(reason="SQLite is the one that it is compared with")
@@ -72,10 +75,34 @@ def test_new_rows_get_their_numbers_after_copied_ones(office: Office) -> None:
     assert len(ids) == 4 and ids[0] > 5000
 
 
-def test_a_nul_character_comes_back(office: Office) -> None:
-    item = "a\0b \\u0000 c"
-    office.buy(item=item)
-    assert office.show("dana")["form"]["item"] == item
+@pytest.mark.parametrize("odd", ["\0", "\uffff", "\ufffe", "\uffff\ufffe", "\0\uffff\uffff\0"])
+def test_characters_that_postgresql_refuses_or_that_stand_for_them_come_back(
+    office: Office, odd: str
+) -> None:
+    text = f"a{odd}b \\u0000 \\uffff c"
+    office.buy(item=text)
+    office.approve("maya", comment=text)
+    seen = office.show("dana")
+    assert (seen["form"]["item"], seen["tasks"][0]["comment"]) == (text, text)
+    assert office.ok("dana", "search_requests", text=f"{odd}B")["total_matches"] == 1
+
+
+def test_a_call_that_gets_no_connection_is_told_to_try_again(office: Office) -> None:
+    assert isinstance(office.path, URL)
+    role = f"test_{uuid4().hex}"
+    execute(
+        office.path,
+        f"CREATE ROLE {role} LOGIN PASSWORD 'only-for-this-test' CONNECTION LIMIT 1 IN ROLE "
+        "pg_read_all_data, pg_write_all_data",
+    )
+    try:
+        limited = Store(office.path.set(username=role, password="only-for-this-test"))
+        with limited.read() as tx:
+            load_directory(tx)
+            with pytest.raises(StoreBusy), limited.read() as another:
+                load_directory(another)
+    finally:
+        execute(office.path, f"DROP ROLE {role}")
 
 
 def test_a_target_of_any_length_gets_its_audit_row(office: Office) -> None:

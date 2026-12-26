@@ -190,6 +190,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if isinstance(location, Path):
             raise
         sys.exit(f"flowforge: {store.name} cannot be used: {error.orig}")
+    except StoreBusy as error:
+        reason = f": {error.__cause__}" if error.__cause__ else ""
+        sys.exit(f"flowforge: {store.name} is busy, so try again shortly{reason}")
 
 
 def read_location() -> Path | URL:

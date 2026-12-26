@@ -213,9 +213,19 @@ def _begin(conn: Connection) -> None:
 # --- PostgreSQL ---
 
 LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE = "55P03", "40P01", "40001"
-# PostgreSQL refuses a NUL in a text. This character is in no text that people exchange.
-NUL, STAND_IN = "\0", "\uffff"
-JSON_ESCAPE = re.compile(r"\\(u[0-9a-f]{4}|.)")
+# Only as the server says it in English. In another language it stays an unexpected error.
+NO_CONNECTION_LEFT = re.compile(
+    "FATAL: +(sorry, too many clients|too many connections|remaining connection slots)"
+)
+# PostgreSQL refuses a NUL in a text, so these two stand for it. The first one is in no text that
+# people exchange. A text that has it all the same gets it twice.
+NUL, MARK, NUL_AFTER_MARK = "\0", "\uffff", "\ufffe"
+STAND_INS = {NUL: MARK + NUL_AFTER_MARK, MARK: MARK + MARK}
+STOOD_FOR = {stand_in: character for character, stand_in in STAND_INS.items()}
+STAND_IN = re.compile("|".join(STOOD_FOR))
+# The same in the escapes of JSON. What comes last keeps an escaped backslash together.
+JSON_REPLACED = re.compile(r"\\u0000|\\uffff|\\.")
+JSON_STAND_IN = re.compile(r"\\uffff\\ufffe|\\uffff\\uffff|\\.")
 REQUEST_NUMBERS = "request_numbers"  # the sequence
 NEWEST_REQUEST = (
     "SELECT CAST(substr(id, 5) AS BIGINT) FROM instances ORDER BY length(id) DESC, id DESC LIMIT 1"
@@ -263,8 +273,8 @@ class PostgresBackend:
         engine = create_engine(
             url,
             pool_size=0,  # as for SQLite
-            json_serializer=_json_with_stand_in,
-            json_deserializer=_json_with_nul,
+            json_serializer=_json_with_stand_ins,
+            json_deserializer=_json_without_stand_ins,
         )
         event.listen(engine, "connect", self._set_up)
         event.listen(engine, "handle_error", partial(_raise_when, _is_contended))
@@ -361,35 +371,53 @@ def _adapters() -> tuple[type, type]:
 
     class Dumper(StrDumperUnknown):
         def dump(self, obj: str) -> Any:
-            return super().dump(obj.replace(NUL, STAND_IN))
+            return super().dump(_with_stand_ins(obj))
 
     class Loader(TextLoader):
         def load(self, data: Any) -> Any:
             found = super().load(data)
-            return found.replace(STAND_IN, NUL) if isinstance(found, str) else found
+            return _without_stand_ins(found) if isinstance(found, str) else found
 
     return Dumper, Loader
 
 
+def _with_stand_ins(text: str) -> str:
+    return text.replace(MARK, STAND_INS[MARK]).replace(NUL, STAND_INS[NUL])
+
+
+def _without_stand_ins(stored: str) -> str:
+    if MARK not in stored:
+        return stored
+    return STAND_IN.sub(lambda found: STOOD_FOR[found[0]], stored)
+
+
 def _is_contended(error: BaseException | None) -> bool:
-    return getattr(error, "sqlstate", None) in (LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE)
+    code = getattr(error, "sqlstate", None)
+    if code is None:  # as for every error before there is a connection
+        return NO_CONNECTION_LEFT.search(str(error)) is not None
+    return code in (LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE)
 
 
-def _json_with_stand_in(value: object) -> str:
+def _json_with_stand_ins(value: object) -> str:
     """PostgreSQL stores a \\u0000, but then refuses to read any part of that value."""
-    return _swapped("u0000", "uffff", json.dumps(value))
-
-
-def _json_with_nul(stored: str | bytes) -> Any:
-    return json.loads(
-        _swapped("uffff", "u0000", stored if isinstance(stored, str) else stored.decode())
-    )
-
-
-def _swapped(old: str, new: str, written: str) -> str:
-    if f"\\{old}" not in written:
+    written = json.dumps(value)
+    if r"\u0000" not in written and r"\uffff" not in written:
         return written
-    return JSON_ESCAPE.sub(lambda found: f"\\{new}" if found[1] == old else found[0], written)
+    return JSON_REPLACED.sub(lambda found: _ESCAPED.get(found[0], found[0]), written)
+
+
+def _json_without_stand_ins(stored: str | bytes) -> Any:
+    written = stored if isinstance(stored, str) else stored.decode()
+    if r"\uffff" in written:
+        written = JSON_STAND_IN.sub(lambda found: _UNESCAPED.get(found[0], found[0]), written)
+    return json.loads(written)
+
+
+_ESCAPED = {
+    json.dumps(character)[1:-1]: json.dumps(stand_in)[1:-1]
+    for character, stand_in in STAND_INS.items()
+}
+_UNESCAPED = {stand_in: character for character, stand_in in _ESCAPED.items()}
 
 
 # --- Both ---
