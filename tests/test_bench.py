@@ -14,7 +14,7 @@ from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
 
 ROOT = Path(__file__).parent.parent
-STATS = 'INSERT INTO "audit_log_stats"'
+STATS = "audit_log_stats: "
 
 
 def without_durations(made: Dataset) -> list[str]:

@@ -148,27 +148,35 @@ AS_IN_SQLITE = [
 @contextmanager
 def postgres_schemas() -> Iterator[NewDatabase]:
     server = make_url(os.environ[TEST_URL]).set(drivername="postgresql+psycopg")
-    names: list[str] = []
+    made: list[URL] = []
 
     def new(_directory: Path) -> Location:
         name = f"test_{uuid4().hex}"
         functions = (f"CREATE FUNCTION {name}.{function}" for function in AS_IN_SQLITE)
         execute(server, f"CREATE SCHEMA {name}", *functions)
-        names.append(name)
         # The name of the application tells which connections belong to the test.
         own = {"options": f"-csearch_path={name}", "application_name": name}
-        return server.update_query_dict(own)
+        made.append(server.update_query_dict(own))
+        return made[-1]
 
     try:
         yield new
     finally:
-        for name in names:
-            execute(
-                server,
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                f"WHERE application_name = '{name}'",
-                f"DROP SCHEMA {name} CASCADE",
-            )
+        for location in made:
+            drop(location)
+
+
+def drop(location: Location) -> None:
+    """Also closes the connections that are left, because a server has only so many. Nothing happens
+    when it was done before."""
+    if isinstance(location, URL):
+        name = location.query["application_name"]
+        execute(
+            location.set(query={}),
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE application_name = '{name}'",
+            f"DROP SCHEMA IF EXISTS {name} CASCADE",
+        )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

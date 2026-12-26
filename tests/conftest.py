@@ -7,6 +7,7 @@ import pytest
 from databases import (
     Location,
     NewDatabase,
+    drop,
     postgres_schemas,
     pytest_addoption,
     pytest_collection_modifyitems,
@@ -37,9 +38,11 @@ def new_database(pytestconfig: pytest.Config) -> Iterator[NewDatabase]:
 
 
 @pytest.fixture
-def own_path(new_database: NewDatabase, tmp_path: Path) -> Location:
+def own_path(new_database: NewDatabase, tmp_path: Path) -> Iterator[Location]:
     """For the files whose tests share one database under `path`."""
-    return new_database(tmp_path)
+    location = new_database(tmp_path)
+    yield location
+    drop(location)
 
 
 @pytest.fixture
