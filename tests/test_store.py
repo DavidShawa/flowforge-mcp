@@ -395,12 +395,9 @@ def test_reset_works_on_a_missing_file(path: Path) -> None:
 
 
 @pytest.mark.sqlite(reason="PostgreSQL has many writers. test_concurrency.py has its locks")
-@pytest.mark.parametrize("kind", ["write", "preview"])
-def test_write_and_preview_hold_the_write_lock_before_any_statement(
-    store: Store, path: Path, kind: str
-) -> None:
+def test_a_write_holds_the_write_lock_before_any_statement(store: Store, path: Path) -> None:
     with closing(sqlite3.connect(path, timeout=0, isolation_level=None)) as other:
-        with getattr(store, kind)():
+        with store.write():
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 other.execute("BEGIN IMMEDIATE")
         other.execute("BEGIN IMMEDIATE")
@@ -437,9 +434,8 @@ def test_a_lock_that_is_not_free_in_time_is_reported_as_busy(store: Store, path:
     with store.write():
         with impatient.read() as tx:  # readers do not wait for a writer
             assert list_audit(tx) == []
-        for attempt in (impatient.write, impatient.preview):
-            with pytest.raises(StoreBusy), attempt():
-                raise AssertionError("the lock is taken")
+        with pytest.raises(StoreBusy), impatient.write():
+            raise AssertionError("the lock is taken")
         for begin in (impatient.initialize, impatient.reset):
             with pytest.raises(StoreBusy):
                 begin()
@@ -464,7 +460,7 @@ def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(sto
 
     names = [f"writer {number}" for number in range(8)]
     threads = [threading.Thread(target=write, args=(name,)) for name in names]
-    with store.preview():
+    with store.write():
         for place, thread in enumerate(threads, 1):
             thread.start()
             wait_until(lambda place=place: len(store._backend._turns._waiting) == place)  # type: ignore[misc]
@@ -602,18 +598,6 @@ def test_a_failed_write_leaves_nothing_behind(store: Store) -> None:
     with store.write() as tx:
         insert_audit(tx, audit("next"))
     assert audited_tools(store) == ["next"]
-
-
-def test_preview_shows_its_changes_inside_and_leaves_nothing_behind(store: Store) -> None:
-    with store.preview() as tx:
-        insert_audit(tx, audit("previewed"))
-        assert [entry.tool for entry in list_audit(tx)] == ["previewed"]
-    assert audited_tools(store) == []
-
-    with pytest.raises(RuntimeError), store.preview() as tx:
-        insert_audit(tx, audit("previewed"))
-        raise RuntimeError
-    assert audited_tools(store) == []
 
 
 def test_a_read_keeps_one_snapshot_and_does_not_block_a_writer(store: Store, path: Path) -> None:

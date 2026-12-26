@@ -71,7 +71,7 @@ UseCase = Callable[..., Done[View]]
 
 
 def check(
-    preview: Tx,
+    tx: Tx,
     principal: Principal,
     tool: str,
     usecase: UseCase[View],
@@ -80,15 +80,16 @@ def check(
     now: datetime,
     stages: Stages,
 ) -> Confirmed | TokenRequired:
-    """Run the use case in a transaction that is rolled back, and look at the token if any."""
-    view = usecase(preview, principal, **arguments).data
+    """Rehearse the use case, and look at the token if any. This only reads, so it waits for nobody
+    and nobody waits for it. `confirmed` compares the result once more under the lock."""
+    view = usecase(tx, principal, **arguments, rehearse=True).data
     fingerprint = _fingerprint(tool, principal, arguments, view)
     stages.end("rehearsal", "ok", fingerprint)
     if token is None:
-        return TokenRequired(_summary(view, load_directory(preview)), fingerprint)
+        return TokenRequired(_summary(view, load_directory(tx)), fingerprint)
 
     token_hash = _hash(token)
-    issued = find_confirmation(preview, token_hash)
+    issued = find_confirmation(tx, token_hash)
     if (
         issued is None
         or issued.used_at is not None

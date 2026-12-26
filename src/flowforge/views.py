@@ -12,7 +12,7 @@ from flowforge.core.describe import literal, resubmission_rule
 from flowforge.core.directory import Directory
 from flowforge.core.engine import handovers_of, rejected_task, standing_tasks
 from flowforge.core.form import listed
-from flowforge.core.state import Handover, InstanceState, InstanceStatus, TaskStatus
+from flowforge.core.state import Handover, InstanceState, InstanceStatus, Notified, TaskStatus
 from flowforge.store import (
     AuditEntry,
     InstanceRecord,
@@ -119,8 +119,12 @@ class AuditRow(BaseModel):
     detail: dict[str, Any] | None
 
 
-def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> InstanceView:
+def instance_view(
+    tx: Tx, record: InstanceRecord, directory: Directory, upcoming: Iterable[Notified] = ()
+) -> InstanceView:
+    """`upcoming` is what the change that led to this record tells people, if it is not stored."""
     state, nodes = record.state, record.defn.nodes
+    notified = load_notifications(tx, [state.id], {state.id: upcoming})
     return InstanceView(
         instance_id=state.id,
         process_key=record.version.process_key,
@@ -143,7 +147,7 @@ def instance_view(tx: Tx, record: InstanceRecord, directory: Directory) -> Insta
                 recipients=sorted(sent.recipients),
                 times_notified=sent.times,
             )
-            for sent in load_notifications(tx, [state.id])[state.id]
+            for sent in notified[state.id]
         ],
         reminders=reminder_views(load_reminders(tx, state.id)),
     )

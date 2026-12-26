@@ -47,8 +47,8 @@ def call(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Any:
 
 
 def preview(store: Store, user_id: str, usecase: UseCase, *args: Any) -> Any:
-    with store.preview() as tx:
-        return usecase(tx, principal(tx, user_id), *args).data
+    with store.read() as tx:
+        return usecase(tx, principal(tx, user_id), *args, rehearse=True).data
 
 
 def recorded(result: Done[Any]) -> dict[str, Any]:

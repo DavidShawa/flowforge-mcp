@@ -114,7 +114,7 @@ def plan(dataset: Dataset, statement: Statement) -> list[str]:
 class Hold:
     """One transaction that asked for the write lock."""
 
-    holder: str  # the tool, and whether it was its preview
+    holder: str  # the tool
     waited: float
     held: float | None  # None when it never got the lock
 
@@ -129,20 +129,10 @@ class ClockedStore(Store):
 
     @contextmanager
     def write(self) -> Iterator[Tx]:
-        with self._clocked("write", super().write) as tx:
-            yield tx
-
-    @contextmanager
-    def preview(self) -> Iterator[Tx]:
-        with self._clocked("preview", super().preview) as tx:
-            yield tx
-
-    @contextmanager
-    def _clocked(self, kind: str, transaction: Any) -> Iterator[Tx]:
         asked = time.perf_counter()
         got = None
         try:
-            with transaction() as tx:
+            with super().write() as tx:
                 got = time.perf_counter()
                 yield tx
         finally:
@@ -150,7 +140,7 @@ class ClockedStore(Store):
             with self._guard:
                 self.holds.append(
                     Hold(
-                        f"{running_tool.get()}, {kind}",
+                        running_tool.get(),
                         (got or ended) - asked,
                         ended - got if got else None,
                     )

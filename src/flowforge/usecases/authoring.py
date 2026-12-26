@@ -16,6 +16,7 @@ from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.validation import Issue, validate
 from flowforge.examples import load_example
 from flowforge.store import (
+    ProcessRecord,
     Tx,
     VersionRecord,
     draft_of,
@@ -130,11 +131,20 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
     return Done(report, "process", process_key, detail)
 
 
-def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
-    """VALIDATION_FAILED carries `details.issues`."""
-    process = process_to_change(tx, principal, process_key)
-    check_draft(draft_of(process), load_directory(tx))
-    published = publish_draft(tx, process)
+def publish_process(
+    tx: Tx, principal: Principal, process_key: str, *, rehearse: bool = False
+) -> Done[PublishView]:
+    """VALIDATION_FAILED carries `details.issues`. `rehearse` gives the same result, and only
+    reads."""
+    process: ProcessRecord
+    if rehearse:
+        process = visible_process(tx, principal, process_key)
+        published = draft_of(process)
+        check_draft(published, load_directory(tx))
+    else:
+        process = locked = process_to_change(tx, principal, process_key)
+        check_draft(draft_of(locked), load_directory(tx))
+        published = publish_draft(tx, locked)
     after = Counter(describe(published.definition))
     before = Counter(describe(process.current.definition)) if process.current else after
     view = PublishView(

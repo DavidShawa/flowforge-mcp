@@ -11,6 +11,7 @@ import argparse
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any
 
@@ -80,14 +81,19 @@ def anything() -> dict[str, Any]:
     return {"status": None, "process_key": None, "involvement": None, "text": ""}
 
 
+class _Undone(Exception):
+    """Rolls back, because one of the questions changes a request."""
+
+
 def timed(database: Store, ask: Callable[[Tx], object]) -> tuple[object, float]:
     """The first answer, and the milliseconds of the fastest of three calls."""
     answers, times = [], []
     for _ in range(3):
-        with database.preview() as tx:
+        with suppress(_Undone), database.write() as tx:
             began = time.perf_counter()
             answers.append(ask(tx))
             times.append((time.perf_counter() - began) * 1000)
+            raise _Undone
     return answers[0], min(times)
 
 

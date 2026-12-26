@@ -25,6 +25,7 @@ from flowforge.core.state import (
     InstanceState,
     Reject,
     Resubmit,
+    Task,
     TaskApproved,
     TaskCreated,
     Transfer,
@@ -118,6 +119,7 @@ def test_after_every_step_of_any_sequence_the_stored_state_is_what_the_log_gives
         )  # fmt: skip
         id_ = InstanceId(f"REQ-{seed + 1:04d}")
         steps = 0
+        decided: dict[str, Task] = {}
         for _ in range(15):
             actor, tool, arguments = call
             principal = directory.principal(UserId(actor))
@@ -127,6 +129,9 @@ def test_after_every_step_of_any_sequence_the_stored_state_is_what_the_log_gives
             assert steps, result.error
 
             now = stored(office, id_)
+            tasks = {task.id: task for task in now.tasks}
+            assert decided.items() <= tasks.items(), "whoever is too late relies on this"
+            decided = {key_: task for key_, task in tasks.items() if task.status != "pending"}
             if tool == "resubmit_request" and result.ok:
                 resubmitted[now.path_from_round == now.round] += 1
             replay = replayed(office, id_)

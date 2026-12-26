@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
@@ -187,8 +188,9 @@ def test_a_minute_in_which_the_ids_jump_can_still_be_read(desk: Desk, path: Loca
 @only_postgres
 def test_a_call_that_was_rolled_back_makes_the_number_of_rows_a_limit(desk: Desk) -> None:
     desk.call(0, 1)
-    with desk.store.preview() as tx:
+    with suppress(InterruptedError), desk.store.write() as tx:
         desk.insert(tx, 0, 1)
+        raise InterruptedError
     desk.call(0, 1)
     seen = desk.read(1)
     assert (seen.calls, seen.audit_rows, seen.audit_rows_are_exact) == (2, 3, False)
@@ -197,8 +199,9 @@ def test_a_call_that_was_rolled_back_makes_the_number_of_rows_a_limit(desk: Desk
 @pytest.mark.sqlite(reason="PostgreSQL uses up the numbers, see the test above")
 def test_a_call_that_was_rolled_back_leaves_the_number_of_rows_exact(desk: Desk) -> None:
     desk.call(0, 1)
-    with desk.store.preview() as tx:
+    with suppress(InterruptedError), desk.store.write() as tx:
         desk.insert(tx, 0, 1)
+        raise InterruptedError
     desk.call(0, 1)
     seen = desk.read(1)
     assert (seen.calls, seen.audit_rows, seen.audit_rows_are_exact) == (2, 2, True)

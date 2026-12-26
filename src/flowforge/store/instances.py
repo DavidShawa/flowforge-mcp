@@ -67,6 +67,7 @@ def _ids(ids: Iterable[InstanceId]) -> dict[str, str]:
     return {"ids": json.dumps(list(ids))}
 
 
+_NONE: Mapping[InstanceId, Iterable[Notified]] = {}
 REQUEST_ID = re.compile(r"REQ-\d+")
 TASK_ID = re.compile(r"(REQ-\d+)-T\d+")
 
@@ -140,12 +141,25 @@ def lock_instance(tx: Tx, instance_id: str) -> LockedInstance:
     return _read_locked(tx, InstanceId(instance_id))
 
 
-def lock_instance_of_task(tx: Tx, task_id: TaskId) -> LockedInstance:
-    """Raises NOT_FOUND."""
+def lock_instance_of_task(tx: Tx, task_id: TaskId) -> LockedInstance | InstanceRecord:
+    """Raises NOT_FOUND.
+
+    Whoever waits for the lock while another call decides the task gets the request without it, and
+    at once. All that is left for them is to be refused, and for that a plain read is enough: a
+    decided task never changes again, and the request is read after it was decided.
+    """
     of_it = select(instances.c.id).join(tasks).where(tasks.c.id == task_id)
-    if not lock_rows(tx, of_it, instances):
-        raise no_task(task_id)
-    return _read_locked(tx, instance_of_task(tx, task_id))
+    if lock_rows(tx, of_it, instances, needless=lambda: _is_decided(tx, task_id)):
+        return _read_locked(tx, instance_of_task(tx, task_id))
+    if _is_decided(tx, task_id):
+        return load_instance(tx, instance_of_task(tx, task_id))
+    raise no_task(task_id)
+
+
+def _is_decided(tx: Tx, task_id: TaskId) -> bool:
+    """Approved, rejected or cancelled. False when there is no such task."""
+    decided = select(tasks.c.id).where(tasks.c.id == task_id, tasks.c.status != "pending")
+    return tx.scalar(decided) is not None
 
 
 def _read_locked(tx: Tx, instance_id: InstanceId) -> LockedInstance:
@@ -386,10 +400,10 @@ def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notif
 
 def count_notifications(
     tx: Tx, ids: Sequence[InstanceId]
-) -> Mapping[InstanceId, Mapping[str, Counter[UserId]]]:
+) -> Mapping[InstanceId, dict[str, Counter[UserId]]]:
     """Of each request, by node, how many times each person was notified. The nodes are in the order
     in which they first notified someone."""
-    recipients: dict[InstanceId, defaultdict[str, Counter[UserId]]] = {
+    recipients: dict[InstanceId, dict[str, Counter[UserId]]] = {
         id_: defaultdict(Counter) for id_ in ids
     }
     for row in sorted(_rows(tx, _notifications, ids), key=itemgetter("id")):
@@ -398,15 +412,21 @@ def count_notifications(
 
 
 def load_notifications(
-    tx: Tx, ids: Sequence[InstanceId]
+    tx: Tx, ids: Sequence[InstanceId], upcoming: Mapping[InstanceId, Iterable[Notified]] = _NONE
 ) -> Mapping[InstanceId, Sequence[NotifiedSoFar]]:
-    """Of each request, in the order in which its steps first notified someone."""
+    """Of each request, in the order in which its steps first notified someone. `upcoming` counts
+    as if insert_notifications() had stored it."""
+    counts = count_notifications(tx, ids)
+    for id_, events in upcoming.items():
+        for notified in events:
+            if notified.recipients:
+                counts[id_].setdefault(notified.node_id, Counter()).update(notified.recipients)
     return {
         id_: [
             NotifiedSoFar(node_id, frozenset(people), max(people.values()))
             for node_id, people in by_node.items()
         ]
-        for id_, by_node in count_notifications(tx, ids).items()
+        for id_, by_node in counts.items()
     }
 
 

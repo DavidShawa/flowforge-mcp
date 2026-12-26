@@ -76,13 +76,6 @@ class Store:
             yield tx
 
     @contextmanager
-    def preview(self) -> Iterator[Tx]:
-        """As write(), but always rolls back."""
-        with self._backend.turn(), Session(self._backend.writer) as tx:
-            tx.connection()
-            yield tx
-
-    @contextmanager
     def read(self) -> Iterator[Tx]:
         """Sees one state of the database, whatever is committed meanwhile."""
         with Session(self._backend.reader) as tx:

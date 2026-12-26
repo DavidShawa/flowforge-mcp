@@ -24,7 +24,7 @@ from flowforge.core.directory import UserId
 from flowforge.core.text import MAX_NAME
 from flowforge.identity import FixedTokens
 from flowforge.server import build_server
-from flowforge.store import Store, Tx
+from flowforge.store import Store, StoreBusy, Tx
 
 pytestmark = pytest.mark.anyio
 
@@ -294,18 +294,25 @@ async def test_resources_and_prompts(waiting: Store, path: Path, transport: str,
 
 
 class BusyOnce(Store):
-    """Another process holds the file when this one wants to `write` or `preview` first."""
+    """Another process holds the file when this one wants to `write` first. A `read` never waits for
+    that, and is only busy when the server has no connection left."""
 
     def __init__(self, path: Location, first: str) -> None:
         super().__init__(path, busy_timeout=0.05)
-        self._path, self._first = path, first
+        self._path, self.first = path, first
         self.waited_ms = 0.0
 
     @contextmanager
     def _attempt(self, kind: str) -> Iterator[Tx]:
         begin = getattr(super(), kind)
-        if self._first == kind:
-            self._first = ""
+        if self.first == kind == "read":
+            self.first = ""
+            began = time.perf_counter()
+            time.sleep(0.05)
+            self.waited_ms = 1000 * (time.perf_counter() - began)
+            raise StoreBusy
+        if self.first == kind:
+            self.first = ""
             with held(self._path):
                 began = time.perf_counter()
                 try:
@@ -320,8 +327,8 @@ class BusyOnce(Store):
     def write(self) -> Any:
         return self._attempt("write")
 
-    def preview(self) -> Any:
-        return self._attempt("preview")
+    def read(self) -> Any:
+        return self._attempt("read")
 
 
 @pytest.mark.parametrize(
@@ -330,7 +337,7 @@ class BusyOnce(Store):
         ("dana", "remind_approvers", {"instance_id": "REQ-0001"}, "write", [("execution", "busy")]),
         # Only the row of a look-up has to wait.
         ("dana", "get_instance", {"instance_id": "REQ-0001"}, "write", [("execution", "read")]),
-        ("maya", "approve_request", TASK, "preview", [("rehearsal", "busy")]),
+        ("maya", "approve_request", TASK, "read", [("rehearsal", "busy")]),
         ("maya", "approve_request", TASK, "write", [("rehearsal", "ok"), ("confirmation", "busy")]),
     ],
 )
@@ -343,8 +350,9 @@ async def test_a_busy_database(
     first: str,
     expected: list[tuple[str, str]],
 ) -> None:
-    store = BusyOnce(path, first)
+    store = BusyOnce(path, "")
     async with client_of(store, user) as client:
+        store.first = first
         with one_more(path) as seen:
             await client.call_tool(tool, arguments)
     [row] = seen

@@ -425,7 +425,7 @@ def preview(
     try:
         principal, tool = _identify(app, stages), _tool_name(ctx)
         _check_role(tool, principal, stages)
-        with stages.cut_short("rehearsal"), app.store.preview() as tx:
+        with stages.cut_short("rehearsal"), app.store.read() as tx:
             return confirm.check(tx, principal, tool, usecase, arguments, token, app.now(), stages)
     except Exception as error:
         return Failed(error)

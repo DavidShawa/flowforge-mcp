@@ -7,6 +7,7 @@ have a lock of their own and touch none of these.
 """
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -255,6 +256,7 @@ ADOPT_ROWS = (
 )
 # What `pg_current_snapshot()` looks like: the oldest open transaction, the next one, the open ones.
 SNAPSHOT = re.compile(r"[1-9][0-9]*:[1-9][0-9]*:([1-9][0-9]*(,[1-9][0-9]*)*)?")
+ASK_AGAIN_AFTER_MS = 250  # how long one turn of `_wait_for_rows` is
 MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a read look at
 # The first of the two keys of each advisory lock says what it is for.
 CREATING, KEYS, SIGN_INS, OUTBOX_USE = 1, 2, 3, 4
@@ -272,6 +274,7 @@ class PostgresBackend:
         self._lock_timeout_ms = max(1, round(busy_timeout * 1000))  # 0 would wait forever
         engine = create_engine(
             url,
+            execution_options={"lock_timeout_ms": self._lock_timeout_ms},
             pool_size=0,  # as for SQLite
             json_serializer=_json_with_stand_ins,
             json_deserializer=_json_without_stand_ins,
@@ -454,7 +457,9 @@ def _is_postgres(tx: Session) -> bool:
     return tx.get_bind().dialect.name == "postgresql"
 
 
-def lock_rows(tx: Session, rows: Select[Any], table: Table) -> bool:
+def lock_rows(
+    tx: Session, rows: Select[Any], table: Table, needless: Callable[[], bool] | None = None
+) -> bool:
     """Until the transaction ends, nobody else can lock or change these rows of the table.
 
     False when there were none. Then nothing is locked, and the next statement can find one that was
@@ -463,10 +468,44 @@ def lock_rows(tx: Session, rows: Select[Any], table: Table) -> bool:
 
     Rows that refer to them can still be added, so a publication does not hold up those who start a
     request.
+
+    `needless` says whether what others have committed makes the lock useless to the caller. Whoever
+    waits asks it again and again, and also gets False once it does. PostgreSQL gives the lock to
+    one after the other. Without this, the last of many callers would learn what the first one has
+    done only after everyone in between has had the lock for nothing.
     """
     if not _is_postgres(tx):
         return True
-    return tx.execute(rows.with_for_update(of=table, key_share=True)).first() is not None
+    if needless is None:
+        return _found(tx, rows.with_for_update(of=table, key_share=True))
+    free = rows.with_for_update(of=table, key_share=True, skip_locked=True)
+    return _found(tx, free) or _wait_for_rows(tx, rows, table, needless)
+
+
+def _found(tx: Session, rows: Select[Any]) -> bool:
+    return tx.execute(rows).first() is not None
+
+
+def _wait_for_rows(
+    tx: Session, rows: Select[Any], table: Table, needless: Callable[[], bool]
+) -> bool:
+    """Waits as long as any other statement would, in short turns. After each one the caller is
+    again the last in the line, but the line moves as fast as before."""
+    limit: int = tx.connection().get_execution_options()["lock_timeout_ms"]
+    deadline = time.monotonic() + limit / 1000
+    while not needless():
+        left = math.ceil((deadline - time.monotonic()) * 1000)
+        if left <= 0:
+            raise StoreBusy
+        try:
+            with tx.begin_nested():  # an error ends the transaction, or only what is in here
+                tx.execute(text(f"SET LOCAL lock_timeout = {min(left, ASK_AGAIN_AFTER_MS)}"))
+                found = _found(tx, rows.with_for_update(of=table, key_share=True))
+                tx.execute(text(f"SET LOCAL lock_timeout = {limit}"))
+                return found
+        except StoreBusy:
+            continue
+    return False
 
 
 def only_free(tx: Session, rows: Select[Any], table: Table) -> Select[Any]:

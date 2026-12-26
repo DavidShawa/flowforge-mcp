@@ -259,10 +259,16 @@ def _received_from(task: Task, principal: Principal, directory: Directory) -> Re
 
 
 def approve_request(
-    tx: Tx, principal: Principal, task_id: str, comment: str | None = None
+    tx: Tx,
+    principal: Principal,
+    task_id: str,
+    comment: str | None = None,
+    *,
+    rehearse: bool = False,
 ) -> Done[ApprovalView]:
+    """`rehearse` gives the same result, and only reads."""
     command = Approve(TaskId(task_id), principal.user_id, _written(comment))
-    acted = _act_on_task(tx, principal, command)
+    acted = _act_on_task(tx, principal, command, rehearse=rehearse)
     view = ApprovalView(
         task_id=task_id,
         node_name=acted.node_name,
@@ -274,9 +280,12 @@ def approve_request(
     return Done(view, "instance", acted.instance.instance_id, acted.detail)
 
 
-def reject_request(tx: Tx, principal: Principal, task_id: str, comment: str) -> Done[RejectionView]:
+def reject_request(
+    tx: Tx, principal: Principal, task_id: str, comment: str, *, rehearse: bool = False
+) -> Done[RejectionView]:
+    """`rehearse` gives the same result, and only reads."""
     command = Reject(TaskId(task_id), principal.user_id, comment.strip())
-    acted = _act_on_task(tx, principal, command)
+    acted = _act_on_task(tx, principal, command, rehearse=rehearse)
     view = RejectionView(
         task_id=task_id,
         node_name=acted.node_name,
@@ -306,7 +315,7 @@ def transfer_task(
 
 @dataclass(frozen=True)
 class _Acted:
-    """What approving, rejecting and transferring a task have in common, once it is saved."""
+    """What approving, rejecting and transferring a task have in common."""
 
     instance: InstanceView
     node_name: str
@@ -315,9 +324,12 @@ class _Acted:
     detail: AuditDetail
 
 
-def _act_on_task(tx: Tx, principal: Principal, command: Approve | Reject | Transfer) -> _Acted:
-    record = instance_with_task_to_change(tx, principal, command.task_id)
-    instance, events = _applied(tx, record, command)
+def _act_on_task(
+    tx: Tx, principal: Principal, command: Approve | Reject | Transfer, *, rehearse: bool = False
+) -> _Acted:
+    find = instance_with_task if rehearse else instance_with_task_to_change
+    record = find(tx, principal, command.task_id)
+    instance, events = _applied(tx, record, command, rehearse=rehearse)
     return _Acted(
         instance=instance,
         node_name=next(t.node_name for t in instance.tasks if t.task_id == command.task_id),
@@ -412,14 +424,19 @@ def _changes(resubmitted: InstanceResubmitted) -> dict[str, Change]:
 
 
 def _applied(
-    tx: Tx, locked: LockedInstance, command: Command
+    tx: Tx, record: InstanceRecord, command: Command, *, rehearse: bool = False
 ) -> tuple[InstanceView, tuple[Event, ...]]:
+    """The view is made before anything is saved, so a rehearsal gets the same one."""
     directory = load_directory(tx)
-    state, events = engine.apply(locked.defn, directory, locked.state, command)
-    save_instance(tx, locked, state)
-    insert_notifications(tx, state.id, notified_in(events))
-    changed = InstanceRecord(locked.version, locked.defn, state)
-    return instance_view(tx, changed, directory), events
+    state, events = engine.apply(record.defn, directory, record.state, command)
+    changed = InstanceRecord(record.version, record.defn, state)
+    view = instance_view(tx, changed, directory, notified_in(events))
+    if not rehearse:
+        if not isinstance(record, LockedInstance):
+            raise RuntimeError(f"{state.id} was read without its lock, so it cannot be changed")
+        save_instance(tx, record, state)
+        insert_notifications(tx, state.id, notified_in(events))
+    return view, events
 
 
 def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[CommentContextView]:

@@ -64,12 +64,15 @@ def instance_to_change(tx: Tx, principal: Principal, instance_id: str) -> Locked
     return locked
 
 
-def instance_with_task_to_change(tx: Tx, principal: Principal, task_id: TaskId) -> LockedInstance:
-    """As instance_with_task, for whoever changes it."""
-    locked = lock_instance_of_task(tx, task_id)
-    if not is_visible(tx, locked.state.id, viewer_of(principal)):
+def instance_with_task_to_change(
+    tx: Tx, principal: Principal, task_id: TaskId
+) -> LockedInstance | InstanceRecord:
+    """As instance_with_task, for whoever changes it. Without the lock only when the task was
+    decided meanwhile, and then the engine refuses every command on it."""
+    found = lock_instance_of_task(tx, task_id)
+    if not is_visible(tx, found.state.id, viewer_of(principal)):
         raise no_task(task_id)
-    return locked
+    return found
 
 
 def sees_drafts(principal: Principal) -> bool:

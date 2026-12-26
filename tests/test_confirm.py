@@ -308,14 +308,12 @@ async def test_a_token_that_expires_while_the_write_waits_is_refused(
     arguments = {"task_id": task}
     arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
     locked_reads = 0
-    # On SQLite the preview holds a lock too, so the first look under a lock is the preview's.
-    looks_in_time = 1 if isinstance(path, Path) else 0
 
     def clock() -> datetime:
         """In time until the write has its lock."""
         nonlocal locked_reads
         locked_reads += has_writer(path)
-        return NOON + timedelta(minutes=11 if locked_reads > looks_in_time else 9)
+        return NOON + timedelta(minutes=11 if locked_reads else 9)
 
     server = build_server(App(store, find_principal(store, UserId("maya")), clock))
     async with Client(server) as client:
@@ -323,7 +321,7 @@ async def test_a_token_that_expires_while_the_write_waits_is_refused(
 
     assert envelope is not None and code(envelope) == "CONFIRMATION_INVALID"
     assert "without confirmation_token" in envelope["error"]["message"]
-    assert locked_reads > looks_in_time
+    assert locked_reads
     assert status(store, task) == "pending"
 
 

@@ -41,7 +41,9 @@ from flowforge.usecases import (
     approve_request,
     create_process,
     publish_process,
+    reject_request,
     start_process_instance,
+    transfer_task,
 )
 
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
@@ -248,6 +250,76 @@ def test_a_change_waits_only_for_changes_of_the_same_request(office: Office) -> 
         impatient.ok("alice", "create_draft_from_published", process_key=PURCHASE)
         impatient.ok("alice", "publish_process", process_key=PURCHASE)
     office.ok("maya", "approve_request", task_id=first)
+
+
+@only_postgres
+def test_whoever_is_too_late_does_not_wait_for_the_others_in_the_line(office: Office) -> None:
+    """The one who wins is followed by someone who keeps the lock. Everybody else came later."""
+    office.buy()
+    office.approve("maya")
+    task = office.task("fiona")
+    patient = Office(office.path)
+    patient.store = Store(office.path, busy_timeout=60)
+    office.store = Store(office.path, busy_timeout=3)
+    all_told = threading.Event()
+
+    def keep() -> None:
+        with patient.store.write() as tx:
+            lock_instance(tx, InstanceId("REQ-0001"))
+            all_told.wait(30)
+
+    def late(call: Callable[[], Any]) -> Any:
+        try:
+            return call()
+        except (DomainError, StoreBusy) as error:
+            return error
+
+    def wait_for(waiting: int) -> None:
+        deadline = time.monotonic() + 10
+        while waiting_writers(office) < waiting:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    calls = [
+        by(office, "frank", approve_request, task),
+        by(office, "frank", reject_request, task, "Too expensive"),
+        by(office, "fiona", transfer_task, task, "marcus"),
+        by(office, "maya", approve_request, task),
+        by(office, "evan", approve_request, task),
+    ]
+    with ThreadPoolExecutor(len(calls) + 1) as pool:
+        with patient.store.write() as tx:
+            winner = load_directory(tx).principal(UserId("fiona"))
+            approve_request(tx, winner, task)
+            keeper = pool.submit(keep)
+            wait_for(1)
+            told = [pool.submit(late, call) for call in calls]
+            wait_for(1 + len(calls))
+        try:
+            answers = [one.result(20) for one in told]
+        finally:
+            all_told.set()
+        keeper.result(10)
+
+    assert [getattr(one, "code", repr(one)) for one in answers] == [
+        "INVALID_STATE", "INVALID_STATE", "INVALID_STATE", "NOT_ASSIGNEE", "NOT_FOUND",
+    ]  # fmt: skip
+    at_leisure = [late(call) for call in calls]
+    assert [(str(one), one.details) for one in answers] == [
+        (str(one), one.details) for one in at_leisure
+    ]
+    assert answers[0].details["instance_status"] == "completed"
+
+
+@only_postgres
+def test_nobody_waits_to_see_what_an_approval_would_do(office: Office) -> None:
+    office.buy()
+    task = office.task("maya")
+    impatient = Office(office.path)
+    impatient.store = Store(office.path, busy_timeout=0.1)
+    with request_locked(office):
+        asked = impatient.call("maya", "approve_request", tokens=True, task_id=task)
+    assert asked["error"]["code"] == "CONFIRMATION_REQUIRED"
 
 
 @only_postgres

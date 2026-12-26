@@ -107,7 +107,12 @@ def interrupted(store: Store, is_there: Callable[[str], bool], *, before: bool, 
 
 
 def is_lock(statement: str) -> bool:
-    return "FOR NO KEY UPDATE" in statement
+    return "FOR NO KEY UPDATE" in statement and not is_first_look(statement)
+
+
+def is_first_look(statement: str) -> bool:
+    """Takes the lock only when it is free. Whoever finds nothing goes on and waits for it."""
+    return "SKIP LOCKED" in statement
 
 
 def is_change(statement: str) -> bool:
@@ -161,6 +166,20 @@ def test_a_task_that_appears_during_a_call_is_not_changed_by_it(
     assert (done["status"], [task["acted_by"] for task in done["tasks"]]) == (
         "completed", ["maya", "frank"],
     )  # fmt: skip
+
+
+def test_a_task_that_appears_before_the_call_waits_for_its_lock_is_changed_under_it(
+    office: Office, path: Location, uncommitted: Callable[..., Uncommitted]
+) -> None:
+    office.buy()
+    approval = uncommitted(office, ("maya", approve_request, office.task("maya")))
+    store = Store(path)
+    with interrupted(store, is_first_look, before=False, step=approval.commit):
+        with store.write() as tx:
+            acting(tx, "fiona", approve_request, "REQ-0001-T3")
+            with pytest.raises(StoreBusy), Store(path, busy_timeout=0.05).write() as other:
+                acting(other, "frank", approve_request, "REQ-0001-T3")
+    assert [task["acted_by"] for task in office.show("dana")["tasks"]] == ["maya", "fiona"]
 
 
 def test_a_request_that_appears_during_a_reminder_gets_none(
