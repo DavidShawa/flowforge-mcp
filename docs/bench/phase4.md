@@ -10,6 +10,8 @@ The server was measured on PostgreSQL 16 and on SQLite on the same day, with 100
 > **The two databases did not run on equal terms.** SQLite runs inside the server process, with all 12 cores of the Mac. PostgreSQL ran in a Linux virtual machine with 6 cores and 8 GB on the same Mac, and every statement went through a forwarded port. So a difference belongs to this setup. It does not say which database is faster.
 
 - **Reports:** [phase4_pg.json](phase4_pg.json) and [phase4_sqlite.json](phase4_sqlite.json) (everything that phase 1 measured), [phase4_races.json](phase4_races.json), [phase4_writes.json](phase4_writes.json) and [phase4_repeats.json](phase4_repeats.json). 26 December 2026.
+- **Code:** all five were measured at commit `3f19c11`, which each report names as `last_commit_that_changed_the_product`. The product has changed since.
+- **What is in no report** is marked with *seen once*: somebody read it off a screen, and no file here has it.
 - **Machine:** Apple M6 with 12 cores and 16 GB, macOS (Darwin 27.3.0), Python 3.11.17, SQLite 3.53.1. Clients, servers and the virtual machine share it.
 - **PostgreSQL:** 16.16 in Docker, `shared_buffers` 1 GB, `max_connections` 400, `fsync` and `synchronous_commit` on, the rest as delivered. An empty statement takes 0.19 ms there and back.
 - **Dataset:** one seeded file, copied with `flowforge copy-to-postgres` and then vacuumed. Each experiment began with a fresh copy.
@@ -70,7 +72,7 @@ SQLite gave 385 (382 to 395) on 25 December. The code has changed since then, an
 | Servers | Database | Successful calls per second, median (range) | `BUSY` | p99, median of the runs (range) | Slowest call |
 | --- | --- | --- | --- | --- | --- |
 | 1 | SQLite | 454 (325 to 465) | 0 of 43,346 | 0.19 s (0.17 to 0.28) | 0.34 s |
-| 1 | PostgreSQL | 232 (166 to 234) | 0 of 22,348 | 0.40 s (0.37 to 0.58) | 0.71 s |
+| 1 | PostgreSQL | 232 (166 to 234) | 0 of 22,348 | 0.39 s (0.37 to 0.58) | 0.71 s |
 | 4 | SQLite | 480 (270 to 496) | 39 of 45,544 | 2.5 s (1.9 to 4.4) | 6.1 s |
 | 4 | PostgreSQL | 518 (364 to 528) | 0 of 50,132 | 0.22 s (0.20 to 0.36) | 0.59 s |
 | 8 | SQLite | 468 (361 to 494) | 45 of 46,880 | 2.5 s (2.1 to 3.1) | 5.9 s |
@@ -78,32 +80,32 @@ SQLite gave 385 (382 to 395) on 25 December. The code has changed since then, an
 
 More servers do not help SQLite, and more than double the throughput of PostgreSQL. With 4 and with 8 servers, PostgreSQL was ahead in each of the ten rounds. An SQLite file with one server is still ahead of PostgreSQL with one, and close to PostgreSQL with eight.
 
-**Both sets were disturbed.** Another program used the same PostgreSQL server during the first, and other programs took more than three cores in the fourth round of the second. That is where the low ends of the ranges come from. The ranking was the same in both sets.
+**Both sets were disturbed.** Another program used the same PostgreSQL server during the first, and other programs were busy in the fourth round of the second (*seen once*). That is probably where the low ends of the ranges come from. The ranking was the same in both sets.
 
 ## What limits each number
 
-`limits` in the two reports, `in_a_separate_run_that_was_watched` in [phase4_writes.json](phase4_writes.json), and the processor time of the virtual machine, which was read every two seconds by hand and is in no report.
+`limits` in the two reports, `in_a_separate_run_that_was_watched` in [phase4_writes.json](phase4_writes.json), and the processor time of the virtual machine, which was read every two seconds by hand (*seen once*).
 
-- **One server on PostgreSQL:** Python, in the one server process. It used 1.3 cores, and Python runs one thread at a time. On average 10 of 16 connections, and in the write-heavy load 33 of 42, were in a transaction and waited for the next statement of the server. PostgreSQL worked on 1 to 2 at a time, and its virtual machine was about 40% busy in the load of phase 1.
-- **Why that is slower than SQLite:** a call sends 11 to 20 statements, and each one is a round trip and work for the driver. `get_instance` spends 72% of its time waiting for PostgreSQL. On SQLite, 13% of it is inside the database.
-- **Four and eight servers on PostgreSQL:** the processors. The virtual machine was 80% to 83% busy at its highest, and 7 connections wanted one of its 6 cores. The Mac itself had moments without any idle time. From 4 to 8 servers the throughput hardly grew, and each server used half a core and not a whole one. Writing the log of PostgreSQL to disk was a small part: 1 to 2 connections waited for it.
+- **One server on PostgreSQL:** Python, in the one server process. It used 1.3 cores, and Python runs one thread at a time. On average 10 of 16 connections, and in the write-heavy load 33 of 42, were in a transaction and waited for the next statement of the server. PostgreSQL worked on 1 to 2 at a time, and its virtual machine was about 40% busy in the load of phase 1 (*seen once*).
+- **Why that is slower than SQLite:** a look-up sends 11 to 13 statements, and each one is a round trip and work for the driver. `get_instance` spends 72% of its time waiting for PostgreSQL. On SQLite, 13% of it is inside the database.
+- **Four and eight servers on PostgreSQL:** the processors. About 7 connections wanted one of the 6 cores of the virtual machine. It was 80% to 83% busy at its highest, and the Mac itself had moments without any idle time (both *seen once*). From 4 to 8 servers the throughput hardly grew, and each server used half a core and not a whole one. Writing the log of PostgreSQL to disk was a small part: 1 to 2 connections waited for it.
 - **Several servers on SQLite:** the one write lock. All servers together used 1.2 cores however many there were. The `BUSY` answers and the long p99 come from there too: inside one server the writers queue in order, and between servers nobody keeps an order.
 - **One server on SQLite:** Python and the write lock together. In the direct mode, some call holds the lock 84% of the time.
-- **The approvals of one task:** the lock of that request. The callers pass one at a time, so the time is the number of callers times one transaction, about 19 ms on one server. This is inferred from the times, and 200 connections were seen waiting for that lock.
+- **The approvals of one task:** the lock of that request. The callers pass one at a time, so the time is the number of callers times one transaction, about 19 ms on one server. This is inferred from the times.
 - **The clients** did not limit anything: 0.3 to 0.4 of a core for the 16, and 0.16 of a core at most for each process of the 64.
 
-Two look-ups read more on PostgreSQL than they need to. Both were seen in the plans, and neither is changed here:
+Two look-ups read more on PostgreSQL than they need to. Neither is changed here:
 
-- **An applicant who searches for a text** makes PostgreSQL read all requests and all texts, which takes 17 ms. SQLite starts from the requests of that person.
-- **The reminders of a request** are found by reading the whole table of 28,123 reminders, in 1 to 1.6 ms. That happens in calls that return a request, and grows with the table.
+- **An applicant who searches for a text** makes PostgreSQL read all requests and all texts, which takes 18 ms (`limits` in the report). SQLite starts from the requests of that person.
+- **The reminders of a request** are found by reading the whole table of 28,123 reminders, in 1 to 1.6 ms (*seen once*, in a plan). That happens in calls that return a request, and grows with the table.
 
-So PostgreSQL is not tuned as far as it could be, which is one more reason not to take the table as a verdict. One setting was tried: `plan_cache_mode = force_custom_plan` changed neither the load (202 and 179 calls per second with it, 204 and 184 without) nor the race.
+So PostgreSQL is not tuned as far as it could be, which is one more reason not to take the table as a verdict. One setting was tried: `plan_cache_mode = force_custom_plan` changed neither the load nor the race (*seen once*).
 
 **Not explained:** the first race after the servers start takes half as long as the next ones, 2.2 s and not 4.6 s with five servers.
 
 ## After the load
 
-`flowforge verify --sample 5000` replays requests from the audit log and compares them with what is stored.
+`flowforge verify --sample 5000` replays requests from the audit log and compares them with what is stored. Its answers were *seen once*.
 
 | Database, after | Matched | Mismatched | Unverifiable |
 | --- | --- | --- | --- |
