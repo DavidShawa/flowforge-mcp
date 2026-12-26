@@ -985,7 +985,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - Claude Desktop 没有试过，也不打算试。
 - MCP Inspector 2.20 只用命令行方式手动试过一次：HTTP 和 stdio 都能连上，列出 19 个工具，调用成功。加了登录之后又试过一次登录加调用，也成功。2026-12-25 又用固定 token 和 stdio 试过列出和读取资源、资源模板和 prompt，都成功。它的网页界面没有打开过。
 
-- 发件箱只对着本机的接收端试过，用的是 http。没有试过 https 的接收端，也没有试过真的外部系统。SIGKILL 只对单独的 `flowforge worker` 做过，没有对带着 worker 的 `serve-http` 做过，两者跑的是同一段代码。
+- 发件箱只对着本机的接收端试过，用的是 http。没有试过 https 的接收端，也没有试过真的外部系统。`bench/outbox.py` 杀的是单独的 `flowforge worker`。换成带着 worker 的 `serve-http` 只手动跑过一次，结果相同。
 
 原来的两条设计前提都已实测：
 
