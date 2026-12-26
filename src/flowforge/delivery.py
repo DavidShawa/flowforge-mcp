@@ -35,9 +35,7 @@ logger = logging.getLogger(__name__)
 
 SECONDS_TO_ANSWER = 5.0  # for all of it: the name, the connection, TLS, the message, the answer
 MAX_ANSWER_BYTES = 64 * 1024  # of the head of an answer. Its body is not read
-SECONDS_TO_FINISH = (
-    2.0  # what a worker that is told to stop still has for the message it is sending
-)
+SECONDS_TO_FINISH = 2.0  # that a worker which is told to stop still has for its last message
 CLAIM = timedelta(seconds=60)  # much longer than one try takes, or two workers could send one row
 WAITS = (  # after each failure but the last one
     timedelta(seconds=10),
