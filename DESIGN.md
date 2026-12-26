@@ -221,7 +221,7 @@ The four plies follow the order of the list of departments.
 
 ## Layout
 
-The page fills the window. A 232px rail switches between two views and lists processes and requests. The list of calls is one scrolling column. On the workflow view, the rest is a stack of three: a title area, the diagram across the full width, and a deck of two equal columns with details on the left and activity on the right. Each deck column scrolls on its own. With no process yet, the deck shows only activity, in one column.
+The page fills the window. A 232px rail switches between three views and lists processes and requests. The list of calls and the load are one scrolling column each. On the workflow view, the rest is a stack of three: a title area, the diagram across the full width, and a deck of two equal columns with details on the left and activity on the right. Each deck column scrolls on its own. With no process yet, the deck shows only activity, in one column.
 
 Side gutters are 24px, then 20px from 960px down and 16px from 700px down. Table rows have 8px and activity rows 9px of padding above and below. Small gaps are mostly 6px, 8px or 10px.
 
@@ -284,7 +284,7 @@ The request's data as a row of printed boxes.
 - **Current:** A white sheet with Ink text.
 - **Changed:** An 8px white dot stays until the item is opened.
 - **Requests:** The second line shows a swatch for each step that is waiting, and names the departments.
-- **View links:** Two links under the logo, Workflow and Calls. The current one is a white sheet, like the current rail link.
+- **View links:** Three links under the logo, Workflow, Calls and Load. The current one is a white sheet, like the current rail link.
 - **Version links:** Small links under the process name. The current one is filled with Carbon Blue.
 
 ### Tables and Activity
@@ -306,6 +306,14 @@ The second view: one row for each call, separated by 1px rules, newest first. A 
 - **Not needed and not reached:** A dashed Strong Rule border, Soft Ink text and the words. No bar.
 - **Fingerprints:** Two printed boxes side by side, then a check and a sentence when they match, or the refusal icon and a red sentence when they differ.
 - **Before the stages were measured:** A sentence, and no boxes.
+
+### Load
+The third view: how much is stored, the last minute, and the measured load tests. Its drawings are SVG in Printing Blue with Rule for lines, and their text is HTML beside them, so it keeps its size at every width. They are drawn again once a second, without motion.
+- **Nameplate:** A form field strip with the database, the requests and the audit rows. The values have the size of a Title, and of a Head on a phone.
+- **Calls per second:** One bar for each second, on a scale that ends with a round number. The average is a figure at Title size above it. The sentence below gives the total, or the second under the pointer. A second that was not read has no bar, and a sentence says so.
+- **Refused calls:** Two figures with their error codes. They are Ink and not red, because a count of zero is the good news here.
+- **Time per tool:** A table. A Printing Blue dot is the median, an Ink tick is the p99, and the table heads show both marks. All tools share one scale. On a phone, the drawing goes below the numbers.
+- **Load tests:** Four measures with one bar for each run, always in the same order. The value stands above its bar. A run that nobody has measured has a dashed Strong Rule box and says so. A table names the date, the machine, the data and the report of each run.
 
 ### Inside the Engine
 Two index tabs stand on the top edge of the diagram: how it stands, and how the engine came to it. The current tab is Sheet with a Rule border and joins the sheet below. The second one replaces the deck and adds a strip.
