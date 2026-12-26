@@ -265,7 +265,7 @@ def _race(callers: int, parts: list[Any]) -> Race:
     return Race(
         database=parts[0][0]["database"],
         callers=callers,
-        servers=sorted(part["servers"] for part, _ in parts),
+        servers=sorted({part["servers"] for part, _ in parts}),
         runs=len(answers),
         succeeded=in_each_run("ok"),
         invalid_state=in_each_run("INVALID_STATE"),

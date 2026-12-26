@@ -6,17 +6,18 @@ database, and not only from the answers. A run in which anything else happened i
 `misses`, and then the exit status is 1.
 
 One server works on 40 calls at a time and lets the others wait. With --servers 5, 200 callers can
-all be in the database at once.
+all be in the database at once. With --busy 12, twelve processes that only compute run beside them.
 """
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -297,6 +298,22 @@ async def _run(
     return result
 
 
+@contextmanager
+def _busy(processes: int) -> Iterator[None]:
+    """That many processes keep a core each busy, as other programs on the machine would."""
+    running = [
+        subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(processes)
+    ]
+    try:
+        if running:
+            time.sleep(1)
+        yield
+    finally:
+        for process in running:
+            process.kill()
+            process.wait()
+
+
 def race_report(
     dataset: Dataset,
     mode: Mode,
@@ -305,19 +322,21 @@ def race_report(
     approvals: int = APPROVALS,
     starts: int = STARTS,
     servers: int = 1,
+    busy: int = 0,
 ) -> Any:
     prepare(dataset.store(), approvals)
     wanted = races(approvals, starts)
     everyone = [user for _, people in wanted.values() for user in people]
     if mode == "http":
-        with serving_with(servers, dataset, everyone) as running:
+        with serving_with(servers, dataset, everyone) as running, _busy(busy):
             outcomes = anyio.run(_run, dataset, running, wanted, runs)
     else:
-        with logging_here(dataset):
+        with logging_here(dataset), _busy(busy):
             outcomes = anyio.run(_run, dataset, [], wanted, runs)
     return {
         "load_average": os.getloadavg()[0],
         "servers": servers if mode == "http" else None,
+        "processes_that_only_compute": busy,
         "races": {
             name: {
                 "winners_of_each_run": [one.winners for one in done],
@@ -345,6 +364,9 @@ def main() -> None:
     parser.add_argument("--starts", type=int, default=STARTS, help="callers of that race")
     parser.add_argument("--servers", type=int, default=1, help="on the one database, over HTTP")
     parser.add_argument(
+        "--busy", type=int, default=0, help="processes that only compute, beside the race"
+    )
+    parser.add_argument(
         "--dataset", type=Path, help="a directory that bench.seed kept. By default a new one"
     )
     add_postgres_options(parser)
@@ -366,6 +388,7 @@ def main() -> None:
                     approvals=options.approvals,
                     starts=options.starts,
                     servers=options.servers,
+                    busy=options.busy,
                 ),
             }
             print(json.dumps(report, indent=2))
