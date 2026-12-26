@@ -14,7 +14,7 @@ from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, EmbeddedResource, TextReso
 from pydantic import Field
 
 from flowforge import usecases
-from flowforge.calls import App, read, resolve_principal
+from flowforge.calls import App, busy_as_error, read, resolve_principal
 from flowforge.policy import POLICY
 from flowforge.resources import DEFINITION_SCHEMA, REQUEST, REQUEST_TIMELINE, USER_INBOX
 
@@ -92,7 +92,8 @@ instructions.
 def add_prompts(server: MCPServer[App], app: App) -> None:
     def prompt(title: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def add(show: Callable[..., Any]) -> Callable[..., Any]:
-            return server.prompt(title=title, description=cleandoc(show.__doc__ or ""))(show)
+            description = cleandoc(show.__doc__ or "")
+            return server.prompt(title=title, description=description)(busy_as_error()(show))
 
         return add
 

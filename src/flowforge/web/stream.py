@@ -8,7 +8,7 @@ import anyio
 from anyio import to_thread
 from fastapi.sse import ServerSentEvent
 
-from flowforge.store import ReadUpTo, Store, Watcher, named_place, newest_place
+from flowforge.store import ReadUpTo, Store, StoreBusy, Watcher, named_place, newest_place
 from flowforge.web.board import read_board, read_delta
 
 STOP_SECONDS = 0.25  # how often a stream with no news asks whether the server is stopping
@@ -60,12 +60,21 @@ class BoardStream:
         self, last_event_id: str | None, stopping: Callable[[], bool]
     ) -> AsyncIterator[ServerSentEvent]:
         """A connection that was lost goes on after the id. It gets a delta even when it missed
-        nothing, so that the page can tell whether that id is still the same call."""
+        nothing, so that the page can tell whether that id is still the same call.
+
+        It ends when the database is busy. A browser then connects again by itself, which it would
+        not do after an answer of 503."""
         place = None
         if last_event_id:
-            place = await to_thread.run_sync(self._named_place, last_event_id)
+            try:
+                place = await to_thread.run_sync(self._named_place, last_event_id)
+            except StoreBusy:
+                return
         while not stopping():
-            frame = await self._frame_after(place)
+            try:
+                frame = await self._frame_after(place)
+            except StoreBusy:
+                return
             yield frame.event
             place = frame.place
             while place == self._newest and not stopping():

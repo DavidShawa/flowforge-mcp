@@ -169,6 +169,8 @@ async def test_without_a_caller_nothing_is_served(store: Store, mode: Any) -> No
 
     async with Client(build_server(app), mode=mode) as client:  # past the check of the token
         result = await client.call_tool("get_definition_schema", {})
-    assert result.is_error and result.structured_content is None
+    assert result.is_error and result.structured_content is not None
+    assert result.structured_content["data"] is None
+    assert result.structured_content["error"]["code"] == "INTERNAL_ERROR"
     with store.read() as tx:
         assert list_audit(tx) == []

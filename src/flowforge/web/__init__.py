@@ -12,8 +12,10 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
-from flowforge.store import Store
+from flowforge.store import Store, StoreBusy
 from flowforge.web.api import create_api, create_health
 from flowforge.web.stream import BoardStream
 
@@ -36,6 +38,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # Keeps a website from reading the page by pointing its own name at this machine.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=names, www_redirect=False)
+    app.add_exception_handler(StoreBusy, _busy)
     app.include_router(create_health(store))
     if not with_page:
         return app
@@ -59,6 +62,11 @@ def create_app(
     app.include_router(create_api(store))
     app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True))
     return app
+
+
+async def _busy(_request: Request, _error: Exception) -> Response:
+    problem = "Another process is using the database. Try again shortly."
+    return JSONResponse({"detail": problem}, status_code=503, headers={"Retry-After": "1"})
 
 
 def serve(store: Store, port: int) -> None:

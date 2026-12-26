@@ -12,6 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from flowforge import web
 from flowforge.calls import App
@@ -88,6 +89,7 @@ def serve(
                         route.app, allowed_hosts=names, www_redirect=False
                     )
             site.add_exception_handler(StoreBusy, _busy)
+            site.add_middleware(_BusyWhileSigningIn)  # the last one added is the first one to run
             site.mount("/", web.create_app(store, stopping, names, with_page=with_page))
             return site
 
@@ -128,8 +130,24 @@ def _sign_in_line(origin: str | None, demo_passwords: bool) -> str:
     return f"Sign-in: clients have to use {origin}/mcp exactly. {passwords}"
 
 
+class _BusyWhileSigningIn:
+    """The SDK looks up the token of a request in a middleware, and what that raises never comes to
+    an exception handler."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self._app(scope, receive, send)
+        except StoreBusy as error:
+            answer = await _busy(Request(scope), error)
+            await answer(scope, receive, send)
+
+
 async def _busy(_request: Request, _error: Exception) -> Response:
-    """For the OAuth endpoints. Tools and the sign-in page answer in their own way."""
+    """For the OAuth endpoints, and for /mcp when the token could not be looked up. Tools, the
+    sign-in page and REST answer in their own way."""
     problem = "Another process is using the database, so nothing was changed. Try again shortly."
     answer = {"error": "temporarily_unavailable", "error_description": problem}
     return JSONResponse(answer, status_code=503, headers={"Retry-After": "1"})

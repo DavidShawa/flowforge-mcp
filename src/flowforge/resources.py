@@ -18,7 +18,7 @@ from mcp.types import (
 )
 
 from flowforge import usecases
-from flowforge.calls import App, read, resolve_principal
+from flowforge.calls import App, busy_as_error, read, resolve_principal
 
 DEFINITION_SCHEMA = "flowforge://schema/definition"
 PROCESSES = "flowforge://processes"
@@ -150,6 +150,10 @@ def add_completion(server: MCPServer[App], app: App) -> None:
         filled = (context.arguments if context else None) or {}
 
         def look_up() -> Completion:
+            with busy_as_error():
+                return found()
+
+        def found() -> Completion:
             principal = resolve_principal(app)
             with app.store.read() as tx:
                 values, more = usecases.complete(

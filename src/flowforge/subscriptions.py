@@ -28,7 +28,7 @@ from mcp.types import (
     SubscriptionsListenResult,
 )
 
-from flowforge.calls import App, is_still_signed_in, resolve_principal
+from flowforge.calls import App, busy_as_error, is_still_signed_in, resolve_principal
 from flowforge.core.directory import Principal
 from flowforge.core.errors import DomainError
 from flowforge.policy import require_role
@@ -133,6 +133,7 @@ class Subscriptions(MethodMiddleware):
         finally:
             self._followed.pop(stream, None)
 
+    @busy_as_error()
     def _readable(self, uris: Sequence[str]) -> list[str]:
         principal = resolve_principal(self._app)
         with self._app.store.read() as tx:
@@ -147,6 +148,7 @@ class Subscriptions(MethodMiddleware):
                 self._last = await to_thread.run_sync(self._newest_place)
             self._followed[stream] = uris
 
+    @busy_as_error()
     def _newest_place(self) -> ReadUpTo | None:
         with self._app.store.read() as tx:
             return newest_place(tx)
@@ -208,7 +210,9 @@ class Subscriptions(MethodMiddleware):
         if message.method == "notifications/resources/updated":
             if not await to_thread.run_sync(self._may_read_now, message.params["uri"]):
                 return None
-            if not await is_still_signed_in(self._app):
+            with busy_as_error():
+                signed_in = await is_still_signed_in(self._app)
+            if not signed_in:
                 raise MCPError(
                     INVALID_REQUEST,
                     "The token of this subscription has expired, or its sign-in has ended. "
@@ -217,6 +221,7 @@ class Subscriptions(MethodMiddleware):
                 )
         return await call_next(message)
 
+    @busy_as_error()
     def _may_read_now(self, uri: str) -> bool:
         principal = resolve_principal(self._app)
         with self._app.store.read() as tx:

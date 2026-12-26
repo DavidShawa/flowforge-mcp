@@ -20,7 +20,13 @@ from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
-from mcp.types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    INTERNAL_ERROR,
+    ClientCapabilities,
+    ElicitationCapability,
+    FormElicitationCapability,
+)
 from pydantic import BaseModel
 from pydantic_core import to_json
 
@@ -239,12 +245,22 @@ def _audited(
 ) -> Done[T] | Exception:
     """A DomainError that the use case raises rolls back. One that it returns is committed.
 
-    A look-up holds the write lock only for its audit row. Without that row there is no answer.
+    A look-up holds the write lock only for its audit row. Without that row there is no answer. When
+    the caller cannot be found out, there is an error and no row, because a row needs an actor.
     `attempt` is the stage that the use case stands for, if any.
     """
     stages = request.stages
     stages.resume()
-    principal = _identify(app, stages)
+    try:
+        principal = _identify(app, stages)
+    except Exception as error:
+        logger.error(
+            "No audit row could be written for tool=%r, because its caller is not known: %r",
+            tool,
+            error,
+            exc_info=not isinstance(error, StoreBusy),
+        )
+        return error
 
     def row(answer: Done[T] | Exception, result_bytes: int) -> _Row:
         entry = audit_entry(app.now(), principal, tool, arguments, answer, source)
@@ -371,6 +387,16 @@ def _error_info(error: Exception) -> ErrorInfo:
         code="INTERNAL_ERROR",
         message="The server failed unexpectedly and changed nothing. Its log has the details.",
     )
+
+
+@contextmanager
+def busy_as_error() -> Iterator[None]:
+    """For what has no envelope and no `read` around it: a prompt, a completion, a subscription.
+    The SDK passes the text of an MCPError on, and hides that of any other exception."""
+    try:
+        yield
+    except StoreBusy as error:
+        raise MCPError(INTERNAL_ERROR, _error_info(error).message) from error
 
 
 def audit_entry(
