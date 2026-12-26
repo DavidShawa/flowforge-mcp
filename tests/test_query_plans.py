@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ from flowforge import usecases
 from flowforge.__main__ import find_principal
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
-from flowforge.store import Store, newest_place, verify_instances, visibility
+from flowforge.store import Store, claim_delivery, newest_place, verify_instances, visibility
 from flowforge.store.schema import metadata
 from flowforge.usecases.changes import changes_after
 from flowforge.web.board import read_requests
@@ -22,7 +23,7 @@ from flowforge.web.pipeline import read_calls
 
 GROWING = (
     "instances|instance_texts|instance_routes|tokens|tasks|task_candidates|task_handovers|"
-    "notifications|reminders|reminder_recipients|idempotency_keys|audit_log|audit_log_stats"
+    "notifications|outbox|reminders|reminder_recipients|idempotency_keys|audit_log|audit_log_stats"
 )
 SCAN = re.compile(rf"SCAN ({GROWING})\b")
 
@@ -104,6 +105,12 @@ def changes(office: Office) -> object:
         return changes_after(tx, newest_place(tx))
 
 
+def claim(office: Office) -> object:
+    now = datetime.now(UTC)
+    with office.store.write() as tx:
+        return claim_delivery(tx, now, now + timedelta(minutes=1))
+
+
 def verify(office: Office) -> object:
     with office.store.read() as tx:
         return verify_instances(tx, [InstanceId("REQ-0001")])
@@ -135,6 +142,7 @@ CALLS: dict[str, Callable[[Office], object]] = {
     "completion": resource(usecases.complete, "fiona", "instance_id", "REQ-", {}),
     "changes to tell about": changes,
     "verify one request": verify,
+    "claim of a delivery": claim,
     "log of a person": log("alice", actor="dana"),
     "log of refused calls": log("alice", outcome="denied"),
     "start": look(

@@ -15,11 +15,13 @@ from flowforge.store import load_directory
 
 ROOT = Path(__file__).parent.parent
 STATS = 'INSERT INTO "audit_log_stats"'
+OUTBOX = 'INSERT INTO "outbox"'
 
 
 def without_durations(made: Dataset) -> list[str]:
-    """Everything that is stored, except how long each call took, which is never the same twice."""
-    return [line for line in dump(made.database) if not line.startswith(STATS)]
+    """Everything that is stored, except what is never the same twice: how long each call took, and
+    the random ids of the deliveries."""
+    return [line for line in dump(made.database) if not line.startswith((STATS, OUTBOX))]
 
 
 def test_the_seeded_rows_are_those_that_the_tools_store_for_the_same_calls(tmp_path: Path) -> None:
@@ -42,7 +44,8 @@ def test_the_seeded_rows_are_those_that_the_tools_store_for_the_same_calls(tmp_p
     assert {"transfer_task", "reject_request", "resubmit_request", "remind_approvers"} <= done
     assert len(calls) + 2 * len(seed.PROCESSES) == 1500
     assert sorted(without_durations(seeded)) == sorted(without_durations(replayed))
-    # The seed tool measures no call of the past, as in a file from before there were durations.
+    # The seed tool measures no call of the past and leaves nothing to send, as in a file from
+    # before there were durations and deliveries.
     assert sum(line.startswith(STATS) for line in dump(replayed.database)) == 1500
 
 

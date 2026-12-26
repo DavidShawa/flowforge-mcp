@@ -28,6 +28,7 @@ from flowforge.core.directory import UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.state import Handover, InstanceId, InstanceState, Notified, Task, TaskId, Token
 from flowforge.store.database import Tx
+from flowforge.store.outbox import insert_delivery
 from flowforge.store.processes import (
     VersionRecord,
     find_version,
@@ -364,7 +365,10 @@ def no_task(task_id: str) -> DomainError:
 
 
 def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notified]) -> None:
+    """With what an outside system has to hear of them."""
     for notified in events:
+        if notified.recipients:
+            insert_delivery(tx, instance_id, notified)
         for recipient in sorted(notified.recipients):
             tx.execute(
                 insert(notifications).values(

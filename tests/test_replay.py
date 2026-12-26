@@ -376,7 +376,9 @@ def test_verify_counts_and_names_what_does_not_match_and_writes_nothing(
 
 
 @pytest.mark.parametrize(
-    "missing", [["instance_routes"], ["instance_routes", "task_handovers"]], ids=len
+    "missing",
+    [["outbox"], ["outbox", "instance_routes"], ["outbox", "instance_routes", "task_handovers"]],
+    ids=len,
 )
 def test_verify_reads_a_file_from_before_a_table_was_added_and_leaves_it_alone(
     office: Office, tmp_path: Path, missing: list[str]
