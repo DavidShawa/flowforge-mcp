@@ -21,12 +21,13 @@ from urllib.parse import urlsplit
 
 import pytest
 from databases import environment, execute
+from definitions import purchase
 from office import Office
 from test_cli import flowforge
 
 from flowforge import delivery
 from flowforge.delivery import CLAIM, Receiver, deliver_next, delivering, read_receiver
-from flowforge.store import Store, claim_delivery, mark_failed, undelivered
+from flowforge.store import Store, begin_to_use_outbox, claim_delivery, mark_failed, undelivered
 
 SECRET = "fake-webhook-secret"
 
@@ -89,8 +90,19 @@ def clock(office: Office) -> Clock:
     return Clock()
 
 
+def there_is_a_receiver(office: Office) -> None:
+    """As after the first start of a worker."""
+    with office.store.write() as tx:
+        begin_to_use_outbox(tx)
+
+
 def notify(office: Office, count: int = 1) -> list[str]:
     """Below the threshold, the approval of the manager leads straight to the notification."""
+    there_is_a_receiver(office)
+    return notify_nobody_outside(office, count)
+
+
+def notify_nobody_outside(office: Office, count: int = 1) -> list[str]:
     made = [office.buy(100) for _ in range(count)]
     for instance_id in made:
         office.approve("maya", instance_id)
@@ -113,7 +125,53 @@ def wait_until(done: Callable[[], bool]) -> None:
 # --- What is written, and when ---
 
 
+def test_nothing_is_stored_until_someone_has_a_receiver(
+    office: Office, outside: Outside, tmp_path: Path
+) -> None:
+    notify_nobody_outside(office)
+    assert waiting(office.store) == (0, 0)
+    env = environment(office.path)
+    assert "no message was stored" in flowforge(tmp_path, "deliveries", **env).stdout
+
+    with delivering(office.store, outside.receiver):
+        pass
+    [second] = notify_nobody_outside(office)
+    assert waiting(office.store) == (0, 1), "also while no worker runs"
+    with delivering(office.store, outside.receiver):
+        wait_until(lambda: waiting(office.store) == (0, 0))
+    assert outside.requests == [second], "and not what came before the first worker"
+
+
+def test_a_reset_beside_a_worker_does_not_lose_what_comes_after_it(
+    office: Office, outside: Outside
+) -> None:
+    with delivering(office.store, outside.receiver):
+        office.store.reset()
+        office.publish(purchase())
+        made = notify_nobody_outside(office)
+        assert made == ["REQ-0001"]
+        wait_until(lambda: outside.requests == made)
+
+
+def test_a_backlog_can_be_discarded(office: Office, outside: Outside, tmp_path: Path) -> None:
+    [failed, _] = notify(office, 2)
+    execute(
+        office.path, f"UPDATE outbox SET next_try_at = NULL WHERE instance_id = '{failed}'"
+    )  # fmt: skip
+    assert waiting(office.store) == (1, 1)
+    env = environment(office.path)
+    assert "Discarded: 2." in flowforge(tmp_path, "discard-deliveries", **env).stdout
+    assert waiting(office.store) == (0, 0)
+    assert office.show("dana", failed)["notifications"], "the request keeps its notification"
+
+    [later] = notify_nobody_outside(office)
+    with delivering(office.store, outside.receiver):
+        wait_until(lambda: waiting(office.store) == (0, 0))
+    assert outside.requests == [later]
+
+
 def test_only_a_committed_change_leaves_something_to_send(office: Office) -> None:
+    there_is_a_receiver(office)
     office.buy(100)
     office.ok("dana", "simulate_request", process_key="purchase_approval",
               form={"item": "Oscilloscope", "amount": 100})  # fmt: skip

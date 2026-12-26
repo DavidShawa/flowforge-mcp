@@ -2,7 +2,9 @@
 chosen statement, lets the others commit there, and then lets it go on."""
 
 import threading
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
@@ -10,7 +12,8 @@ import pytest
 from databases import Location
 from definitions import PURCHASE, purchase
 from office import Office
-from sqlalchemy import Connection, Engine, event
+from sqlalchemy import Connection, Engine, event, func, select
+from test_concurrency import waiting_writers
 
 from flowforge.core.directory import UserId
 from flowforge.core.errors import DomainError
@@ -18,10 +21,13 @@ from flowforge.store import (
     Store,
     StoreBusy,
     Tx,
+    begin_to_use_outbox,
+    is_outbox_used,
     load_directory,
     load_process,
     load_version,
 )
+from flowforge.store.schema import notifications, outbox
 from flowforge.usecases import (
     approve_request,
     create_draft_from_published,
@@ -280,3 +286,50 @@ def test_a_repeated_start_answers_a_state_that_the_request_was_in(
     assert [step.waiting_for for step in seen.current_nodes] == [["maya"]]
     assert [task.status for task in seen.tasks] == ["pending"] and seen.notifications == []
     assert waited == [True]
+
+
+# --- The first worker starts ---
+
+
+def without_a_message(tx: Tx) -> int:
+    """Notifications that nobody outside will ever hear of."""
+    told = tx.scalars(select(func.count()).select_from(notifications)).one()
+    return told - tx.scalars(select(func.count()).select_from(outbox)).one()
+
+
+def begin(path: Location) -> None:
+    with Store(path).write() as tx:
+        begin_to_use_outbox(tx)
+
+
+def test_a_notification_that_is_committed_after_the_first_worker_began_has_a_message(
+    office: Office, path: Location
+) -> None:
+    """Its transaction had already looked, and found that nobody was interested."""
+    office.buy(100)
+    store = Store(path)
+    with interrupted(
+        store, lambda sql: "outbox_use" in sql, before=False, step=lambda: begin(path)
+    ):
+        with store.write() as tx:
+            acting(tx, "maya", approve_request, office.task("maya"))
+    with office.store.read() as tx:
+        assert without_a_message(tx) == 0
+
+
+def test_the_first_worker_waits_for_a_notification_that_has_no_message(
+    office: Office, path: Location, uncommitted: Callable[..., Uncommitted]
+) -> None:
+    """Or it would say that it had begun, and then one without a message would be committed."""
+    office.buy(100)
+    approval = uncommitted(office, ("maya", approve_request, office.task("maya")))
+    with ThreadPoolExecutor(1) as pool:
+        beginning = pool.submit(begin, path)
+        deadline = time.monotonic() + 5
+        while not waiting_writers(office):
+            assert not beginning.done() and time.monotonic() < deadline
+            time.sleep(0.01)
+        approval.commit()
+        beginning.result(10)
+    with office.store.read() as tx:
+        assert without_a_message(tx) == 1 and is_outbox_used(tx)

@@ -1,5 +1,9 @@
 """What an outside system has to hear. A row is written in the transaction of the notification that
-it tells of, so a change that rolls back leaves none."""
+it tells of, so a change that rolls back leaves none.
+
+Nobody writes a row before the first worker with an outside system has run. Whoever writes cannot
+see what a worker is configured with, so the worker leaves word in the database.
+"""
 
 import uuid
 from collections.abc import Collection
@@ -7,13 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import NewType
 
-from sqlalchemy import ColumnElement, func, insert, select, update
+from sqlalchemy import ColumnElement, delete, func, insert, select, update
 
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId, Notified
-from flowforge.store.backends import only_free
+from flowforge.store.backends import insert_if_new, lock_outbox_use, only_free
 from flowforge.store.database import Tx
-from flowforge.store.schema import is_undelivered, outbox
+from flowforge.store.schema import is_undelivered, outbox, outbox_use
 
 DeliveryId = NewType("DeliveryId", str)
 
@@ -41,6 +45,24 @@ class Undelivered:
     failures: int
     next_try_at: datetime | None  # None when it has failed for good
     last_error: str | None
+
+
+def begin_to_use_outbox(tx: Tx) -> None:
+    """Every notification that is committed after this has a row, also while no worker runs. The
+    earlier ones get none."""
+    if not is_outbox_used(tx):
+        lock_outbox_use(tx, shared=False)
+        insert_if_new(tx, outbox_use, id=1)
+
+
+def is_outbox_used(tx: Tx) -> bool:
+    return tx.scalar(select(outbox_use.c.id)) is not None
+
+
+def insert_delivery_if_used(tx: Tx, instance_id: InstanceId, notified: Notified) -> None:
+    # The second look is one that nobody can make outdated before this transaction has ended.
+    if is_outbox_used(tx) or (lock_outbox_use(tx, shared=True) and is_outbox_used(tx)):
+        insert_delivery(tx, instance_id, notified)
 
 
 def insert_delivery(tx: Tx, instance_id: InstanceId, notified: Notified) -> None:
@@ -141,3 +163,9 @@ def send_again(tx: Tx, ids: Collection[str] | None, now: datetime) -> list[Deliv
             .returning(outbox.c.id)
         )
     )
+
+
+def discard_undelivered(tx: Tx) -> int:
+    """How many there were: those that failed and those that wait. One that a worker is sending
+    right now can still arrive."""
+    return len(tx.scalars(delete(outbox).where(is_undelivered).returning(outbox.c.id)).all())

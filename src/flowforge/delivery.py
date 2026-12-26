@@ -25,6 +25,7 @@ from flowforge.store import (
     Store,
     StoreBusy,
     Tx,
+    begin_to_use_outbox,
     claim_delivery,
     mark_delivered,
     mark_failed,
@@ -227,7 +228,11 @@ class _Answer(RawIOBase):
 @contextmanager
 def delivering(store: Store, receiver: Receiver) -> Iterator[None]:
     """A worker in a thread. The end gives it a moment to record what it is sending, but does not
-    wait for the receiver. What is not recorded is sent again when the claim runs out."""
+    wait for the receiver. What is not recorded is sent again when the claim runs out.
+
+    Once this has begun, no committed notification is lost."""
+    with store.write() as tx:
+        begin_to_use_outbox(tx)
     stopping = Event()
     worker = Thread(target=_work, args=(store, receiver, stopping), name="delivery", daemon=True)
     worker.start()

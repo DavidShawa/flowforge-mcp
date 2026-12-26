@@ -2,8 +2,8 @@
 
 SQLite has one writer at a time. PostgreSQL has many, so a transaction there locks what it is about
 to change, before its first look at it. Every transaction locks in this order, so that no two can
-wait for each other: an idempotency key, a process, a request. The sign-ins have a lock of their own
-and touch none of these.
+wait for each other: an idempotency key, a process, a request, the use of the outbox. The sign-ins
+have a lock of their own and touch none of these.
 """
 
 import json
@@ -48,6 +48,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql.functions import FunctionElement
 
 POSTGRES_DRIVER = "postgresql+psycopg"
+SURVIVES_RESET = "survives_reset"
 
 
 class StoreBusy(Exception):
@@ -68,7 +69,7 @@ class Backend(Protocol):
     def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
         """Those that are missing, and their indexes. Safe to run from five processes at once.
 
-        `anew` drops all of them first.
+        `anew` drops them first, but for those with SURVIVES_RESET in their `info`.
         """
 
     def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
@@ -165,7 +166,7 @@ class SqliteBackend:
 
     def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
         if anew:
-            metadata.drop_all(conn)
+            _drop_all(conn, metadata)
         # Not create_all(), which adds no index to a table that exists. The order of the indexes is
         # the same in every file, because SQLite can choose between two equal ones by it.
         for table in metadata.sorted_tables:
@@ -246,7 +247,7 @@ ADOPT_ROWS = (
 SNAPSHOT = re.compile(r"[1-9][0-9]*:[1-9][0-9]*:([1-9][0-9]*(,[1-9][0-9]*)*)?")
 MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a read look at
 # The first of the two keys of each advisory lock says what it is for.
-CREATING, KEYS, SIGN_INS = 1, 2, 3
+CREATING, KEYS, SIGN_INS, OUTBOX_USE = 1, 2, 3, 4
 
 
 # The parts of a query that `name` shows. A driver can take a password, or the way to one, from any
@@ -298,7 +299,7 @@ class PostgresBackend:
         there = set(conn.scalars(text(EXISTING)))
         if anew:
             self._lock_tables(conn, sorted(metadata.tables.keys() & there))
-            metadata.drop_all(conn)
+            _drop_all(conn, metadata)
             there = set()
         if not metadata.tables.keys() <= there:
             metadata.create_all(conn)
@@ -400,6 +401,11 @@ def backend_for(location: Path | URL, busy_timeout: float, *, read_only: bool) -
     return SqliteBackend(location, busy_timeout, read_only=read_only)
 
 
+def _drop_all(conn: Connection, metadata: MetaData) -> None:
+    tables = [table for table in metadata.sorted_tables if SURVIVES_RESET not in table.info]
+    metadata.drop_all(conn, tables=tables)
+
+
 def _raise_when(is_busy: Callable[[BaseException | None], bool], context: ExceptionContext) -> None:
     if is_busy(context.original_exception):
         raise StoreBusy from context.original_exception
@@ -454,6 +460,17 @@ def lock_sign_ins(tx: Session) -> None:
     rare, and each one depends on rows that another could be adding."""
     if _is_postgres(tx):
         tx.execute(select(func.pg_advisory_xact_lock(SIGN_INS, 0)))
+
+
+def lock_outbox_use(tx: Session, *, shared: bool) -> bool:
+    """Those who write a notification and no message share this lock, and whoever begins to use the
+    outbox waits for them. So nobody can miss that it has begun. False on SQLite, where nobody else
+    can have begun since the transaction did."""
+    if not _is_postgres(tx):
+        return False
+    lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+    tx.execute(select(lock(OUTBOX_USE, 0)))
+    return True
 
 
 def leaves_gaps(tx: Session) -> bool:

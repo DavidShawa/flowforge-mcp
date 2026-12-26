@@ -34,6 +34,8 @@ from flowforge.store import (
     Verdict,
     all_instances,
     copy_all,
+    discard_undelivered,
+    is_outbox_used,
     load_directory,
     newest_sign_in_events,
     send_again,
@@ -151,6 +153,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     which.add_argument("--all-failed", action="store_true", help="every one that has failed")
     which.add_argument("ids", nargs="*", default=[], metavar="ID", help="as deliveries lists it")
     commands.add_parser(
+        "discard-deliveries",
+        help="delete every message to the outside system that has failed or still waits, so that "
+        "no worker sends it. The requests and their notifications stay",
+    )
+    commands.add_parser(
         "reset",
         help="delete all processes, requests, passwords and sign-ins, keep the seed users",
     )
@@ -243,6 +250,11 @@ def run(arguments: argparse.Namespace, location: Path | URL, store: Store) -> No
         case "resend":
             store.initialize()
             resend(store, None if arguments.all_failed else set(arguments.ids))
+        case "discard-deliveries":
+            store.initialize()
+            with store.write() as tx:
+                discarded = discard_undelivered(tx)
+            print(f"Discarded: {discarded:,}.")
         case "verify":
             verify(location, arguments.sample)
         case "watch":
@@ -402,6 +414,9 @@ def work(store: Store) -> None:
 def list_deliveries(store: Store, limit: int) -> None:
     with store.read() as tx:
         found, failed, waiting = undelivered(tx, limit)
+        is_used = is_outbox_used(tx)
+    if not is_used:
+        print("No worker has had an outside system to tell yet, so no message was stored.")
     print(f"failed:  {failed:,}\nwaiting: {waiting:,}")
     for delivery in found:
         print(delivery_line(delivery))
