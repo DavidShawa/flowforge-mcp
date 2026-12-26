@@ -9,9 +9,10 @@ from typing import Any
 
 import anyio
 import pytest
+from databases import Location, execute
 from fastapi.testclient import TestClient
 from mcp import Client
-from office import Office, execute
+from office import Office
 from test_stages import BusyOnce
 
 from flowforge import web
@@ -69,9 +70,10 @@ def site(office: Office) -> Iterator[TestClient]:
         yield client
 
 
-def test_an_empty_log_has_a_minute_without_calls(desk: Desk) -> None:
+def test_an_empty_log_has_a_minute_without_calls(desk: Desk, path: Location) -> None:
     seen = desk.read(0)
-    assert re.fullmatch(r"SQLite \d+\.\d+\.\d+", seen.database)
+    name = r"SQLite \d+\.\d+\.\d+" if isinstance(path, Path) else r"PostgreSQL \d+\.\d+.*"
+    assert re.fullmatch(name, seen.database)
     assert (seen.requests, seen.audit_rows, seen.calls) == (0, 0, 0)
     assert (seen.calls_of_each_second, seen.calls_per_second) == ([0] * 60, 0)
     assert (seen.invalid_state, seen.busy, seen.tools) == (0, 0, [])
@@ -136,7 +138,9 @@ def test_a_row_that_was_written_late_still_counts_for_its_second(desk: Desk) -> 
     assert (seen.calls, seen.busy, seen.calls_of_each_second[-9]) == (3, 1, 1)
 
 
-def test_older_rows_without_stages_count_as_calls_without_a_latency(desk: Desk, path: Path) -> None:
+def test_older_rows_without_stages_count_as_calls_without_a_latency(
+    desk: Desk, path: Location
+) -> None:
     desk.call(0, 1)
     execute(path, "DELETE FROM audit_log_stats")
     seen = desk.read(1)

@@ -200,7 +200,7 @@ def run(arguments: argparse.Namespace, location: Path | URL, store: Store) -> No
                 for event in newest_sign_in_events(tx, max(arguments.limit, 0)):
                     print(sign_in_line(event))
         case "worker":
-            work(store, path)
+            work(store)
         case "deliveries":
             store.initialize()
             list_deliveries(store, max(arguments.limit, 0))
@@ -347,7 +347,7 @@ def sign_in_line(event: SignInEvent) -> str:
     return f"{event.at:%Y-%m-%d %H:%M:%SZ}  {user:14}  {client}  {WHAT_HAPPENED[event.event]}"
 
 
-def work(store: Store, path: Path) -> None:
+def work(store: Store) -> None:
     receiver = read_receiver()
     if receiver is None:
         sys.exit(
@@ -359,7 +359,7 @@ def work(store: Store, path: Path) -> None:
     ends = {signal.SIGINT, signal.SIGTERM}
     signal.pthread_sigmask(signal.SIG_BLOCK, ends)
     with delivering(store, receiver):
-        print(f"Sending the notifications in {path} to {receiver.origin}.", flush=True)
+        print(f"Sending the notifications in {store.name} to {receiver.origin}.", flush=True)
         signal.sigwait(ends)
 
 

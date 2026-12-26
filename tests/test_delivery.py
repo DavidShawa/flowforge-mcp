@@ -19,7 +19,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from office import Office, execute
+from databases import environment, execute
+from office import Office
 from test_cli import flowforge
 
 from flowforge.delivery import CLAIM, Receiver, deliver_next, delivering, read_receiver
@@ -168,7 +169,7 @@ def test_it_waits_longer_after_each_failure_and_stops_after_five(
     assert not deliver_next(office.store, outside.receiver, clock)
     assert waiting(office.store) == (1, 0)
 
-    env = {"FLOWFORGE_DB": str(office.path)}
+    env = environment(office.path)
     listed = flowforge(tmp_path, "deliveries", **env).stdout
     assert listed.startswith("failed:  1\nwaiting: 0\n")
     assert row.id in listed and "failed 5 times, last: the receiver answered 503" in listed
@@ -190,7 +191,7 @@ def test_resend_takes_every_failed_one_and_refuses_the_others(
         office.path, "UPDATE outbox SET next_try_at = NULL WHERE instance_id IN "
         "('REQ-0001', 'REQ-0002')",
     )  # fmt: skip
-    env = {"FLOWFORGE_DB": str(office.path)}
+    env = environment(office.path)
     with office.store.read() as tx:
         *_, third = undelivered(tx, 9)[0]
     refused = flowforge(tmp_path, "resend", third.id, "no-such-id", **env)
@@ -348,7 +349,7 @@ def test_without_a_configuration_there_is_no_receiver(
 def running(office: Office, outside: Outside, *command: str) -> Iterator[subprocess.Popen[str]]:
     process = subprocess.Popen(
         [sys.executable, "-m", "flowforge", *command],
-        env=os.environ | outside.env | {"FLOWFORGE_DB": str(office.path)},
+        env=os.environ | outside.env | environment(office.path),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
