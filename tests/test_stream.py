@@ -76,6 +76,11 @@ class Frame(NamedTuple):
     size: int
 
     @property
+    def newest(self) -> int:
+        """The highest id. On PostgreSQL, more follows it in the id of the frame."""
+        return int(self.id.partition("-")[0])
+
+    @property
     def calls(self) -> list[int]:
         return [entry["id"] for entry in self.data["activity"]]
 
@@ -142,12 +147,12 @@ def test_one_call_sends_only_what_it_changed(quick: None, office: Office, site: 
         assert started.event == "delta" and started.size <= MOST_BYTES
         assert [request["id"] for request in started.data["requests"]] == ["REQ-0006"]
         assert started.data["processes"] == []
-        assert started.calls == [int(first.id) + 1] == [int(started.id)]
+        assert started.calls == [first.newest + 1] == [started.newest]
 
         office.pending("maya")
         looked_up = next_frame(stream)
         assert looked_up.data["requests"] == looked_up.data["processes"] == []
-        assert looked_up.calls == [int(started.id) + 1]
+        assert looked_up.calls == [started.newest + 1]
 
 
 def test_a_change_to_a_process_sends_only_the_version_that_changed(
@@ -171,12 +176,12 @@ def test_a_change_to_a_process_sends_only_the_version_that_changed(
 
 def test_calls_in_quick_succession_are_merged(office: Office, site: Site) -> None:
     with site.open() as stream:
-        last = int(next_frame(stream).id)
+        last = next_frame(stream).newest
         begin = time.monotonic()
         for _ in range(40):
             office.pending("maya")
         frames = []
-        while not frames or int(frames[-1].id) < last + 40:
+        while not frames or frames[-1].newest < last + 40:
             frames.append(next_frame(stream))
         seconds = time.monotonic() - begin
     assert len(frames) <= 10 * seconds + 1 and len(frames) < 40
@@ -230,21 +235,22 @@ def test_a_client_that_comes_back_gets_what_it_missed_once(
 ) -> None:
     office.buy()
     with site.open() as stream:
-        last = next_frame(stream).id
+        first = next_frame(stream)
     office.approve("maya")
     office.buy()
-    with site.open(last) as stream:
+    with site.open(first.id) as stream:
         missed = next_frame(stream)
         assert missed.event == "delta"
         assert [r["id"] for r in missed.data["requests"]] == ["REQ-0002", "REQ-0001"]
         count = len(missed.calls)
         assert count >= 3  # the approval also listed the tasks
-        assert missed.calls == [int(last) + number for number in range(count, 0, -1)]
+        assert missed.calls == [first.newest + number for number in range(count, 0, -1)]
         office.buy()
-        assert next_frame(stream).calls == [int(missed.id) + 1]
-    with site.open(str(int(missed.id) + 1)) as stream:
+        last = next_frame(stream)
+        assert last.calls == [missed.newest + 1]
+    with site.open(last.id) as stream:
         nothing = next_frame(stream)
-        assert (nothing.event, nothing.id, nothing.calls) == ("delta", str(int(missed.id) + 1), [])
+        assert (nothing.event, nothing.newest, nothing.calls) == ("delta", last.newest, [])
 
 
 def test_a_client_too_far_behind_gets_a_snapshot(
@@ -280,14 +286,19 @@ def test_whatever_ids_are_sent_only_a_few_frames_are_kept(
 
     monkeypatch.setattr("flowforge.web.stream.read_board", counted)
     monkeypatch.setattr(board, "MAX_ACTIVITY", 20)
+    places = []
     for _ in range(40):
         office.pending("maya")
+        with office.store.read() as tx:
+            place = newest_place(tx)
+        assert place is not None
+        places.append(place.name)
     before = frames_in_memory()
     with site.open() as idle:
-        newest = int(next_frame(idle).id)
+        next_frame(idle)
         seen: Counter[str] = Counter()
-        for last in range(newest - 39, newest + 1):
-            with site.open(str(last)) as other:
+        for last in places:
+            with site.open(last) as other:
                 seen[next_frame(other).event] += 1
         assert seen == {"snapshot": 19, "delta": 21}
         assert boards == 1
@@ -295,7 +306,21 @@ def test_whatever_ids_are_sent_only_a_few_frames_are_kept(
         wait_until(lambda: frames_in_memory() - before <= MAX_FRAMES + own)
 
 
-@pytest.mark.parametrize("last", ["0", "999", "-1", "x", "\u00b2", "9" * 30])
+@pytest.mark.parametrize(
+    "last",
+    [
+        "0",
+        "999",
+        "-1",
+        "x",
+        "\u00b2",
+        "9" * 30,
+        "1-",
+        "1-9:1:",
+        "1-7:7:\x7f",
+        f"1-{10**15}:{10**15}:",
+    ],
+)
 def test_an_id_that_no_call_has_gets_a_snapshot(office: Office, site: Site, last: str) -> None:
     with site.open(last) as stream:
         assert next_frame(stream).event == "snapshot"
@@ -326,7 +351,38 @@ def test_the_page_keeps_as_much_as_the_server_sends() -> None:
     }
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="runs the script of the page in Node.js")
+needs_node = pytest.mark.skipif(
+    shutil.which("node") is None, reason="runs the script of the page in Node.js"
+)
+
+
+def follow_as_the_page(script: Path, first: dict[str, Any], frames: list[dict[str, Any]]) -> None:
+    """After each delta, the page has to have this board, and to know which calls were new."""
+    code = f"""
+        import {{ applied, newsSince }} from "./{script.name}";
+        import assert from "node:assert/strict";
+        import {{ readFileSync }} from "node:fs";
+        const {{ first, frames }} = JSON.parse(readFileSync(0));
+        let board = first;
+        for (const {{ delta, board: right }} of frames) {{
+          const before = board;
+          board = applied(before, delta);
+          assert.deepEqual(board, right);
+          assert.deepEqual(newsSince(before, board), delta.activity.toReversed());
+        }}
+        assert.equal(applied(first, frames.at(-1).delta), null);
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", code],
+        input=json.dumps({"first": first, "frames": frames}),
+        cwd=script.parent,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@needs_node
 def test_the_page_has_the_same_board_as_one_that_was_just_opened(
     empty_office: Office, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -369,26 +425,7 @@ def test_the_page_has_the_same_board_as_one_that_was_just_opened(
             now = read_board(tx).model_dump(mode="json")
         frames.append({"delta": delta.model_dump(mode="json"), "board": now})
 
-    code = """
-        import { applied } from "./board.mjs";
-        import assert from "node:assert/strict";
-        import { readFileSync } from "node:fs";
-        const { first, frames } = JSON.parse(readFileSync(0));
-        let board = first;
-        for (const frame of frames) {
-          board = applied(board, frame.delta);
-          assert.deepEqual(board, frame.board);
-        }
-        assert.equal(applied(first, frames.at(-1).delta), null);
-    """
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", code],
-        input=json.dumps({"first": first, "frames": frames}),
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+    follow_as_the_page(tmp_path / "board.mjs", first, frames)
 
 
 # --- What is read ---

@@ -1,16 +1,23 @@
 """The audit log: one row for each tool call and each resource read."""
 
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from itertools import takewhile
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, and_, func, insert, or_, select
+from sqlalchemy import ColumnElement, TextClause, and_, func, insert, or_, select, true
 
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
-from flowforge.store.backends import any_case, unindexed
+from flowforge.store.backends import (
+    any_case,
+    committed_after,
+    committed_now,
+    unindexed,
+    was_committed,
+)
 from flowforge.store.database import Tx
 from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task
 
@@ -51,6 +58,19 @@ class LogPlace:
 
 
 @dataclass(frozen=True)
+class ReadUpTo:
+    """How far someone who follows the log has read it: all that one state of the database had."""
+
+    newest: LogPlace  # the row with the highest id. When it is gone, the database was reset
+    state: str  # as from `committed_now`
+
+    @property
+    def name(self) -> str:
+        """For `named_place`."""
+        return f"{self.newest.id}-{self.state}" if self.state else str(self.newest.id)
+
+
+@dataclass(frozen=True)
 class CallTiming:
     """What the numbers about the load are made from."""
 
@@ -75,7 +95,7 @@ _audit_columns = [audit_log.c[field.name] for field in fields(AuditEntry)]
 _stats_columns = [audit_log_stats.c[field.name] for field in fields(CallStats)]
 
 
-def list_audit(tx: Tx, *where: ColumnElement[bool]) -> list[AuditEntry]:
+def list_audit(tx: Tx, *where: ColumnElement[bool] | TextClause) -> list[AuditEntry]:
     """Oldest first."""
     rows = tx.execute(select(*_audit_columns).where(*where).order_by(audit_log.c.id))
     return [AuditEntry(**row._asdict()) for row in rows]
@@ -220,11 +240,23 @@ def newest_audit_id(tx: Tx) -> int:
     return tx.scalar(select(func.max(audit_log.c.id))) or 0
 
 
-def newest_place(tx: Tx) -> LogPlace | None:
-    """None when the log is empty."""
+def newest_place(tx: Tx, known: ReadUpTo | None = None) -> ReadUpTo | None:
+    """None when the log is empty. It is `known` itself when nothing has been added since, because
+    PostgreSQL also has a new state when others only end their transactions."""
+    if known and audit_after(tx, known, 1) == []:
+        return known
     newest = select(audit_log.c.id, audit_log.c.at).order_by(audit_log.c.id.desc()).limit(1)
     row = tx.execute(newest).first()
-    return None if row is None else LogPlace(row.id, row.at)
+    return None if row is None else ReadUpTo(LogPlace(row.id, row.at), committed_now(tx))
+
+
+def named_place(tx: Tx, name: str) -> ReadUpTo | None:
+    """Takes any text. None when it is not the name of a place in this log."""
+    parts = re.fullmatch("([0-9]{1,18})(?:-(.+))?", name, re.ASCII)
+    if parts is None:
+        return None
+    newest, state = place_of(tx, int(parts[1])), parts[2] or ""
+    return ReadUpTo(newest, state) if newest and was_committed(tx, state) else None
 
 
 def place_of(tx: Tx, id_: int) -> LogPlace | None:
@@ -233,16 +265,16 @@ def place_of(tx: Tx, id_: int) -> LogPlace | None:
     return None if at is None else LogPlace(id_, at)
 
 
-def audit_after(tx: Tx, last: LogPlace, limit: int) -> list[tuple[int, AuditEntry]] | None:
-    """Ids and entries of at most `limit` calls since that row, oldest first.
+def audit_after(tx: Tx, last: ReadUpTo, limit: int) -> list[tuple[int, AuditEntry]] | None:
+    """Ids and entries of at most `limit` calls that were committed since, by their ids.
 
-    Returns None when that row is not there any more, because the database was reset.
+    Returns None when the database was reset.
     """
-    if place_of(tx, last.id) != last:
+    if place_of(tx, last.newest.id) != last.newest:
         return None
     rows = tx.execute(
         select(audit_log.c.id, *_audit_columns)
-        .where(audit_log.c.id > last.id)
+        .where(committed_after(last.newest.id, last.state))
         .order_by(audit_log.c.id)
         .limit(limit)
     )
@@ -250,17 +282,18 @@ def audit_after(tx: Tx, last: LogPlace, limit: int) -> list[tuple[int, AuditEntr
 
 
 def successes_after(
-    tx: Tx, last: LogPlace | None, tools: Collection[str]
+    tx: Tx, last: ReadUpTo | None, tools: Collection[str]
 ) -> Sequence[AuditEntry] | None:
-    """The calls of these tools since that row, oldest first. None means the start of the log.
+    """The calls of these tools that were committed since, by their ids. None means the start of the
+    log.
 
-    Returns None when that row is not there any more, because the database was reset.
+    Returns None when the database was reset.
     """
-    if last and place_of(tx, last.id) != last:
+    if last and place_of(tx, last.newest.id) != last.newest:
         return None
     return list_audit(
         tx,
-        audit_log.c.id > (last.id if last else 0),
+        committed_after(last.newest.id, last.state) if last else true(),
         unindexed(audit_log.c.outcome) == "ok",
         audit_log.c.tool.in_(tools),
     )

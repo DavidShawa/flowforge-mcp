@@ -32,6 +32,7 @@ from sqlalchemy import (
     Select,
     String,
     Table,
+    TextClause,
     create_engine,
     event,
     func,
@@ -226,6 +227,20 @@ CONTINUE_AFTER = (
     "SELECT setval('{sequence}', newest) FROM (SELECT ({number}) AS newest) AS copied "
     "WHERE newest > coalesce(pg_sequence_last_value('{sequence}'), 0)"
 )
+# Which transaction wrote each row of the log, for `committed_after`. It is no part of schema.py,
+# because SQLite has no use for it. Rows from before the column count as written by the transaction
+# that adds it.
+WRITERS_INDEX = "audit_log_by_transaction"
+ADD_WRITERS = (
+    "ALTER TABLE audit_log ADD COLUMN transaction_id xid8 NOT NULL DEFAULT pg_current_xact_id()",
+    f"CREATE INDEX {WRITERS_INDEX} ON audit_log (transaction_id)",
+)
+# A dump that was restored on another server has numbers that this one has not reached. Its rows
+# would look as if they were yet to come.
+ADOPT_ROWS = (
+    "UPDATE audit_log SET transaction_id = pg_current_xact_id() "
+    "WHERE transaction_id >= pg_snapshot_xmax(pg_current_snapshot())"
+)
 # The first of the two keys of each advisory lock says what it is for.
 CREATING, KEYS, SIGN_INS = 1, 2, 3
 
@@ -281,6 +296,11 @@ class PostgresBackend:
             for index in table.indexes:  # create_all() adds none to a table that exists
                 if table.name in there and index.name not in there:
                     conn.execute(CreateIndex(index))
+        if WRITERS_INDEX in there:
+            conn.execute(text(ADOPT_ROWS))
+        else:
+            for statement in ADD_WRITERS:
+                conn.execute(text(statement))
         # Rows that were copied into the database did not take their numbers from its sequences.
         # Without such rows this does nothing, because none is above the last number that was given.
         newest = {REQUEST_NUMBERS: NEWEST_REQUEST}
@@ -311,7 +331,8 @@ class PostgresBackend:
     def watch(self) -> Iterator[Callable[[], bool]]:
         """The snapshot lists the transactions that are not finished, so every commit changes it.
 
-        So does every rollback, and what happens in another database of the same server.
+        So does every rollback, and what happens in another database of the same server. NOTIFY
+        would tell only of commits here, but it makes all commits of the server wait in one line.
         """
 
         def snapshot() -> object:
@@ -412,6 +433,43 @@ def lock_sign_ins(tx: Session) -> None:
     rare, and each one depends on rows that another could be adding."""
     if _is_postgres(tx):
         tx.execute(select(func.pg_advisory_xact_lock(SIGN_INS, 0)))
+
+
+def committed_now(tx: Session) -> str:
+    """The transactions whose rows this one can see, for `committed_after`. On SQLite that is empty,
+    because there the ids of the log have the order of the commits."""
+    if not _is_postgres(tx):
+        return ""
+    return str(tx.scalar(text("SELECT CAST(pg_current_snapshot() AS text)")))
+
+
+def was_committed(tx: Session, state: str) -> bool:
+    """Whether `committed_now` can have returned this before, on this server. Takes any text."""
+    if not _is_postgres(tx):
+        return state == ""
+    if not tx.scalar(text("SELECT pg_input_is_valid(:state, 'pg_snapshot')"), {"state": state}):
+        return False
+    is_past = text(
+        "SELECT pg_snapshot_xmax(CAST(:state AS pg_snapshot)) "
+        "<= pg_snapshot_xmax(pg_current_snapshot())"
+    )
+    return bool(tx.scalar(is_past, {"state": state}))
+
+
+def committed_after(newest_id: int, state: str) -> ColumnElement[bool] | TextClause:
+    """Rows of the log that were not there when `newest_id` was the highest id and `committed_now`
+    returned `state`.
+
+    PostgreSQL gives an id at the insert, so a row can appear after others with a higher one. What
+    decides is whether the transaction that wrote it had ended.
+    """
+    if not state:
+        return literal_column("audit_log.id") > newest_id
+    # The first condition follows from the second, and is the one that an index can answer.
+    return text(
+        "audit_log.transaction_id >= CAST(:oldest_open AS xid8) AND NOT "
+        "pg_visible_in_snapshot(audit_log.transaction_id, CAST(:state AS pg_snapshot))"
+    ).bindparams(oldest_open=state.partition(":")[0], state=state)
 
 
 def insert_if_new(tx: Session, table: Table, **values: Any) -> bool:

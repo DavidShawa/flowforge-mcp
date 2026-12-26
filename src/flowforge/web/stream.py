@@ -1,6 +1,5 @@
 """The board as a stream: a snapshot, and then deltas with only what has changed."""
 
-import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -9,7 +8,7 @@ import anyio
 from anyio import to_thread
 from fastapi.sse import ServerSentEvent
 
-from flowforge.store import LogPlace, Store, Watcher, place_of
+from flowforge.store import ReadUpTo, Store, Watcher, named_place, newest_place
 from flowforge.web.board import read_board, read_delta
 
 STOP_SECONDS = 0.25  # how often a stream with no news asks whether the server is stopping
@@ -18,7 +17,7 @@ MAX_FRAMES = 8  # kept for others who have got equally far
 
 @dataclass(frozen=True)
 class _Frame:
-    place: LogPlace | None  # the newest call that it includes. None when there is none yet
+    place: ReadUpTo | None  # what it includes. None when there is no call yet
     event: ServerSentEvent
 
 
@@ -37,10 +36,10 @@ class BoardStream:
         self._watcher = Watcher(store, self._look)
         self._followers = 0
         self._reading = anyio.Lock()  # for whoever changes the next three
-        self._newest: LogPlace | None = None
+        self._newest: ReadUpTo | None = None
         # Up to the newest, by where they start. The one that was used last is at the end. The
         # snapshot is under None, and under the place of whoever got it instead of a delta.
-        self._frames: dict[LogPlace | None, _Frame] = {}
+        self._frames: dict[ReadUpTo | None, _Frame] = {}
         self._moved = anyio.Event()
 
     @asynccontextmanager
@@ -63,8 +62,8 @@ class BoardStream:
         """A connection that was lost goes on after the id. It gets a delta even when it missed
         nothing, so that the page can tell whether that id is still the same call."""
         place = None
-        if last_event_id and re.fullmatch("[0-9]{1,18}", last_event_id):
-            place = await to_thread.run_sync(self._place_of, int(last_event_id))
+        if last_event_id:
+            place = await to_thread.run_sync(self._named_place, last_event_id)
         while not stopping():
             frame = await self._frame_after(place)
             yield frame.event
@@ -73,11 +72,11 @@ class BoardStream:
                 with anyio.move_on_after(STOP_SECONDS):
                     await self._moved.wait()
 
-    def _place_of(self, id_: int) -> LogPlace | None:
+    def _named_place(self, name: str) -> ReadUpTo | None:
         with self._store.read() as tx:
-            return place_of(tx, id_)
+            return named_place(tx, name)
 
-    async def _frame_after(self, place: LogPlace | None) -> _Frame:
+    async def _frame_after(self, place: ReadUpTo | None) -> _Frame:
         async with self._reading:
             frame = self._frames.get(place)
             if frame is None:
@@ -92,7 +91,7 @@ class BoardStream:
             if frame.place != self._newest:  # or the commit was none that the page shows
                 self._keep(self._newest, frame)
 
-    def _keep(self, start: LogPlace | None, frame: _Frame) -> None:
+    def _keep(self, start: ReadUpTo | None, frame: _Frame) -> None:
         if frame.place != self._newest:
             self._newest = frame.place
             self._frames.clear()
@@ -104,7 +103,7 @@ class BoardStream:
         while len(self._frames) > MAX_FRAMES:
             del self._frames[next(iter(self._frames))]
 
-    def _read(self, after: LogPlace | None, snapshot: _Frame | None = None) -> _Frame:
+    def _read(self, after: ReadUpTo | None, snapshot: _Frame | None = None) -> _Frame:
         """What came after that place. When a delta cannot tell it, that is `snapshot`, or else a
         new one."""
         with self._store.read() as tx:
@@ -112,12 +111,12 @@ class BoardStream:
             if snapshot and not delta:
                 return snapshot
             board = delta or read_board(tx)
-        place = after if delta else None  # unless there are calls
-        if board.activity:
-            place = LogPlace(board.activity[0].id, board.activity[0].at)
+            # The same place as before when there is no new call. Otherwise the connections would
+            # send each other from place to place, with nothing to tell.
+            place = newest_place(tx, self._newest)
         event = ServerSentEvent(
             event="delta" if delta else "snapshot",
-            id=str(place.id if place else 0),
+            id=place.name if place else "0",
             raw_data=board.model_dump_json(),
         )
         return _Frame(place, event)

@@ -41,7 +41,7 @@ from flowforge.store import (
     TASK_ID,
     AuditEntry,
     InstanceRecord,
-    LogPlace,
+    ReadUpTo,
     Reminder,
     Tx,
     VersionRecord,
@@ -201,11 +201,14 @@ class Board(BaseModel):
 class Delta(BaseModel):
     """What the calls since one of them have changed. The people never change."""
 
-    after: datetime  # when that call was. Another time means that the database was reset
+    # When the call with the highest id before them was. Another time means that the database was
+    # reset.
+    after: datetime
     processes: list[ProcessBoard]  # those that changed, each with only the versions that changed
     requests: list[RequestBoard]  # those that changed and are among the newest, newest first
     older_requests: int
-    activity: list[Activity]  # every call since then, newest first
+    # Every call since then, newest first. On PostgreSQL one can be older than the call above.
+    activity: list[Activity]
 
 
 def read_board(tx: Tx) -> Board:
@@ -230,7 +233,7 @@ def _newest_activity(tx: Tx) -> list[tuple[int, AuditEntry]]:
     return sorted(rows.items(), reverse=True, key=itemgetter(0))
 
 
-def read_delta(tx: Tx, after: LogPlace) -> Delta | None:
+def read_delta(tx: Tx, after: ReadUpTo) -> Delta | None:
     """None when it would not be shorter than the board, or when the database was reset."""
     rows = audit_after(tx, after, MAX_ACTIVITY + 1)
     if rows is None or len(rows) > MAX_ACTIVITY:
@@ -248,7 +251,7 @@ def read_delta(tx: Tx, after: LogPlace) -> Delta | None:
     newest, total = newest_instances(tx, MAX_REQUESTS)
     directory = load_directory(tx)
     return Delta(
-        after=after.at,
+        after=after.newest.at,
         processes=[
             _process(tx, key, [load_version(tx, key, no) for no in sorted(numbers)], directory)
             for key, numbers in sorted(versions.items())

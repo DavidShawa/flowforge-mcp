@@ -1,4 +1,4 @@
-import { listed } from "./board.js";
+import { listed, newsSince } from "./board.js";
 import { refreshCalls, translateCalls } from "./calls.js";
 import { drawChecks } from "./checks.js";
 import { decisionMark, drawDiagram, signature, stepOf } from "./diagram.js";
@@ -56,7 +56,7 @@ follow(receive);
 async function receive(next, isBehind) {
   const previous = board;
   board = next;
-  const news = previous ? newsSince(previous) : [];
+  const news = previous ? newsSince(previous, board) : [];
   if (!news) {
     unseen.clear(); // the database was reset
     selected = null;
@@ -81,15 +81,6 @@ async function receive(next, isBehind) {
 
   drawLists(news ?? []);
   await drawStage(isBehind() ? [] : route);
-}
-
-/** Entries that were not there before, oldest first. Null when the history is not the same one. */
-function newsSince(previous) {
-  const last = previous.activity[0];
-  if (!last) return board.activity.toReversed();
-  const kept = board.activity.find((entry) => entry.id === last.id);
-  if (kept ? kept.at !== last.at : (board.activity[0]?.id ?? 0) < last.id) return null;
-  return board.activity.filter((entry) => entry.id > last.id).toReversed();
 }
 
 // --- What is on the stage ---
