@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from databases import dump
 
-from bench import crowd, dataset, load, race, seed, stats
+from bench import crowd, dataset, load, pictures, race, seed, stats
 from bench.callers import answer
 from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
@@ -205,3 +205,18 @@ def test_a_crowd_that_never_pauses_gets_only_answers(tmp_path: Path) -> None:
     report = crowd.crowd_report(made, threads=32, seconds=0.5)
     assert report["by_code"].keys() == {"ok"}
     assert report["logged"]["calls_without_an_audit_row"] == 0
+
+
+# --- Pictures ---
+
+
+@pytest.mark.parametrize("missing", ["ffmpeg", "Chrome"])
+def test_the_pictures_name_the_program_that_is_missing(
+    missing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = {"ffmpeg": "/bin/ffmpeg"} if missing == "Chrome" else {}
+    monkeypatch.setattr(pictures.shutil, "which", found.get)
+    monkeypatch.setattr(sys, "argv", ["bench.pictures", "--out", str(tmp_path / "out")])
+    with pytest.raises(SystemExit, match=f"{missing} is missing. Install"):
+        pictures.main()
+    assert not (tmp_path / "out").exists()
