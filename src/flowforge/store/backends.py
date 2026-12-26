@@ -249,9 +249,15 @@ MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a 
 CREATING, KEYS, SIGN_INS = 1, 2, 3
 
 
+# The parts of a query that `name` shows. A driver can take a password, or the way to one, from any
+# other part, and hide_password only hides the one in front of the host.
+NOT_SECRET = {"host", "port", "user", "dbname"}
+
+
 class PostgresBackend:
     def __init__(self, url: URL, busy_timeout: float, *, read_only: bool) -> None:
-        self.name = url.render_as_string(hide_password=True)
+        shown = {key: value for key, value in url.query.items() if key in NOT_SECRET}
+        self.name = url.set(query=shown).render_as_string(hide_password=True)
         self._lock_timeout_ms = max(1, round(busy_timeout * 1000))  # 0 would wait forever
         engine = create_engine(
             url,

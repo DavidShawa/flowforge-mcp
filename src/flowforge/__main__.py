@@ -200,10 +200,19 @@ def postgres_url(written: str, source: str, otherwise: str = "") -> URL:
         url = make_url(written)
     except (ArgumentError, ValueError):
         url = None
-    if url is None or url.drivername not in ("postgresql", POSTGRES_DRIVER) or not url.database:
+    if (
+        url is None
+        or url.drivername not in ("postgresql", POSTGRES_DRIVER)
+        or not url.database
+        # A password with one of these is cut in two, and half of it would be shown as the host or
+        # as the database.
+        or written.count("@") > 1
+        or "=" in f"{url.username}{url.host}{url.database}"
+    ):
         sys.exit(
             f"flowforge: {source} is not the URL of a PostgreSQL database, such as "
-            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. {otherwise}".rstrip()
+            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. In a password, "
+            f"write @ as %40. {otherwise}".rstrip()
         )
     if not find_spec("psycopg"):
         sys.exit(
