@@ -999,7 +999,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 ## 11. 仍未证明的事
 
-- Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。之后改过启动命令，也让 compose 不再需要 `.env`，这两处没有在容器里试过。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
+- Docker 只手动测过一次，见 7.2 节，而且是在加登录之前。2026-12-26 又试过不带 `.env` 的 compose 和 `scale` 这个 profile：两个 server 都健康，PostgreSQL 上的单据在 `down` 再 `up` 之后还在。`env_file` 的 `required: false` 要 Docker Compose 2.24 以上（根据文档）。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`。
 - Claude Code 只用固定 token 连过 HTTP，没有自动测试。它列不出资源模板，还会把 server 对资源的拒绝换成自己的一句话。各客户端试过什么，见 README 的 Clients 一节。自动测试用的是 SDK 自己的客户端。
 - `evals/` 还没有用真的模型跑过，所以不知道哪个模型能做成多少件。
 - 登录没有用 Claude Code 试过。手动试过的是：SDK 的 OAuth 客户端配真的 Chrome，两个人各一个会话，员工发起、经理批准；以及 MCP Inspector 2.20 的命令行方式。

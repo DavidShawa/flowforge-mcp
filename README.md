@@ -294,7 +294,7 @@ docker compose --profile scale up --build
 
 It is at <http://127.0.0.1:8323>, and the one on the SQLite file stays at port 8322. The two share nothing. The PostgreSQL of the profile publishes no port, so only the containers reach it, and it keeps its data in a volume of its own.
 
-Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. `scripts/check-image` builds the image, starts it and asks for `/health`, and CI runs it on every pull request.
+Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. On 26 December 2026 the profile `scale` was tried by hand too, with sign-in in place: both servers were healthy, and a request on PostgreSQL was still there after `down` and `up`. The image now takes 348 MB. `scripts/check-image` builds the image, starts it and asks for `/health`, and CI runs it on every pull request.
 
 ## PostgreSQL
 
