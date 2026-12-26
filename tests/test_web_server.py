@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import Location, NewDatabase, environment
 from definitions import PURCHASE
 from mcp import Client, types
 from mcp.client.streamable_http import streamable_http_client
@@ -32,11 +33,11 @@ FORM = {"item": "Oscilloscope", "amount": 8000}
 
 @contextmanager
 def serving(
-    path: Path, *options: str, tokens: str = TOKENS
+    path: Location, *options: str, tokens: str = TOKENS
 ) -> Iterator[tuple[str, subprocess.Popen[str]]]:
     process = subprocess.Popen(
         [sys.executable, "-m", "flowforge", "serve-http", *options, "--port", "0"],
-        env=os.environ | {"FLOWFORGE_DB": str(path), "FLOWFORGE_TOKENS": tokens},
+        env=os.environ | environment(path) | {"FLOWFORGE_TOKENS": tokens},
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -51,18 +52,18 @@ def serving(
 
 
 @pytest.fixture
-def url(path: Path) -> Iterator[str]:
+def url(path: Location) -> Iterator[str]:
     with serving(path) as (url, _):
         yield url
 
 
 @pytest.fixture(scope="module")
-def empty_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def empty_url(tmp_path_factory: pytest.TempPathFactory, new_database: NewDatabase) -> Iterator[str]:
     """The command of the container on a free port, for all the tests that write nothing."""
     [command] = re.findall(r"^CMD (.*)$", (ROOT / "Dockerfile").read_text(), re.M)
     [program, name, *options, flag, port] = json.loads(command)
     assert (program, name, flag, port) == ("flowforge", "serve-http", "--port", "8322")
-    path = tmp_path_factory.mktemp("empty") / "flowforge.db"
+    path = new_database(tmp_path_factory.mktemp("empty"))
     with serving(path, *options) as (url, _):
         yield url
 
@@ -96,7 +97,7 @@ async def publish(admin: Client) -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 async def test_each_token_acts_as_its_own_user_in_one_server(
-    url: str, path: Path, mode: Any
+    url: str, path: Location, mode: Any
 ) -> None:
     async with (
         connect(url, "alice", mode=mode) as alice,
@@ -160,9 +161,9 @@ async def test_the_user_is_asked_through_the_client(url: str, mode: Any) -> None
 
 @pytest.mark.anyio
 async def test_a_call_leaves_the_same_audit_row_as_over_stdio(
-    url: str, path: Path, tmp_path: Path
+    url: str, path: Location, new_database: NewDatabase, tmp_path: Location
 ) -> None:
-    other = tmp_path / "stdio.db"
+    other = new_database(tmp_path / "stdio")
     async with connect(url, "alice") as over_http, Client(server(other, "alice")) as over_stdio:
         for client in (over_http, over_stdio):
             await publish(client)
@@ -321,9 +322,9 @@ DANA = {"Authorization": "Bearer fake-demo-token-dana"}
 
 
 @pytest.fixture(scope="module")
-def bare_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+def bare_url(tmp_path_factory: pytest.TempPathFactory, new_database: NewDatabase) -> Iterator[str]:
     """Listens on every address and was not told to serve the page."""
-    path = tmp_path_factory.mktemp("bare") / "flowforge.db"
+    path = new_database(tmp_path_factory.mktemp("bare"))
     with serving(path, *OPEN_TO_ALL, "--allow-host", "flow.test", "--allow-host", "10.1.2.3") as (
         url,
         _,
@@ -366,18 +367,18 @@ def test_any_other_name_is_refused(bare_url: str, host: str) -> None:
     assert fetch(f"{bare_url}/health", headers={"Host": host})[0] == 400
 
 
-def test_the_operator_can_serve_the_page_to_everyone_who_reaches_the_port(path: Path) -> None:
+def test_the_operator_can_serve_the_page_to_everyone_who_reaches_the_port(path: Location) -> None:
     with serving(path, *OPEN_TO_ALL, "--with-page", "--allow-host", "flow.test") as (url, _):
         for host in ("127.0.0.1", "flow.test"):
             for address in ("health", "api/processes"):
                 assert fetch(f"{url}/{address}", headers={"Host": host})[0] == 200
 
 
-def test_the_output_says_where_the_page_is_or_how_to_turn_it_on(path: Path) -> None:
+def test_the_output_says_where_the_page_is_or_how_to_turn_it_on(path: Location) -> None:
     def third_line(*options: str) -> str:
         process = subprocess.Popen(
             [sys.executable, "-m", "flowforge", "serve-http", *options, "--port", "0"],
-            env=os.environ | {"FLOWFORGE_DB": str(path), "FLOWFORGE_TOKENS": TOKENS},
+            env=os.environ | environment(path) | {"FLOWFORGE_TOKENS": TOKENS},
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -433,7 +434,9 @@ def test_the_health_check_of_the_container_passes_and_fails(empty_url: str) -> N
         ("alice=secret-1,dana=secret-1", "entry 2 of FLOWFORGE_TOKENS repeats"),
     ],
 )
-def test_it_refuses_to_start_with_bad_tokens(tmp_path: Path, tokens: str, complaint: str) -> None:
+def test_it_refuses_to_start_with_bad_tokens(
+    tmp_path: Location, tokens: str, complaint: str
+) -> None:
     result = flowforge(tmp_path, "serve-http", "--port", "0", FLOWFORGE_TOKENS=tokens)
     assert result.returncode != 0
     assert complaint in result.stderr and "Traceback" not in result.stderr
@@ -441,7 +444,7 @@ def test_it_refuses_to_start_with_bad_tokens(tmp_path: Path, tokens: str, compla
 
 
 @pytest.mark.anyio
-async def test_it_stops_while_a_client_is_listening(path: Path) -> None:
+async def test_it_stops_while_a_client_is_listening(path: Location) -> None:
     with serving(path) as (url, process):
         with suppress(Exception):  # the client loses its server
             async with connect(url, "dana") as dana, dana.listen(tools_list_changed=True):
@@ -464,7 +467,7 @@ async def test_it_stops_while_a_client_is_listening(path: Path) -> None:
     ],
 )
 def test_an_address_that_would_not_work_is_refused(
-    tmp_path: Path, options: tuple[str, str], complaint: str
+    tmp_path: Location, options: tuple[str, str], complaint: str
 ) -> None:
     result = flowforge(tmp_path, "serve-http", *options, FLOWFORGE_TOKENS=TOKENS)
     assert result.returncode != 0

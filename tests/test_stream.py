@@ -187,6 +187,7 @@ def test_calls_in_quick_succession_are_merged(office: Office, site: Site) -> Non
 # --- How often the database is read ---
 
 
+@pytest.mark.sqlite(reason="there, a commit in any other database of the server counts too")
 def test_twenty_connections_cost_one_read_for_each_call(
     quick: None, office: Office, site: Site
 ) -> None:
@@ -410,6 +411,7 @@ def test_look_ups_do_not_push_out_the_calls_that_did_something(
     ]
 
 
+@pytest.mark.sqlite(reason="it reads the plans of SQLite")
 def test_a_delta_reads_no_whole_table(office: Office) -> None:
     with office.store.read() as tx:
         place = newest_place(tx)
@@ -426,6 +428,7 @@ def test_a_delta_reads_no_whole_table(office: Office) -> None:
     assert whole == ["SELECT count(*) AS count_1 FROM instances"]  # from an index
 
 
+@pytest.mark.sqlite(reason="it reads the plans of SQLite")
 def test_the_activity_is_read_from_the_end_of_the_log(office: Office) -> None:
     def activity() -> None:
         with office.store.read() as tx:

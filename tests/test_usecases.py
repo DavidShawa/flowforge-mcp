@@ -1,13 +1,11 @@
 import json
-import sqlite3
 from collections.abc import Callable
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import connected, dump, execute
 from definitions import purchase
-from office import dump
 
 from flowforge.audit_detail import write_detail
 from flowforge.core.directory import Principal, UserId
@@ -65,7 +63,7 @@ def refused(store: Store, user_id: str, usecase: UseCase, *args: Any) -> DomainE
 
 
 def notified(path: Path) -> list[tuple[str, str]]:
-    with closing(sqlite3.connect(path)) as conn:
+    with connected(path) as conn:
         return conn.execute(
             "SELECT instance_id, recipient_id FROM notifications ORDER BY id"
         ).fetchall()
@@ -1002,8 +1000,7 @@ def test_a_request_of_a_version_from_before_these_fields_still_works(
     publish(store, purchase())
     old = purchase()
     del old["form_fields"][1]["min"]
-    with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("UPDATE process_versions SET definition = ?", [json.dumps(old)])
+    execute(path, f"UPDATE process_versions SET definition = '{json.dumps(old)}'")
     assert "completion" not in json.dumps(old)
 
     start_purchase(store, 0)

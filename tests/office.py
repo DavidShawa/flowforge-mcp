@@ -1,17 +1,16 @@
 """People who use the tools as an agent does: through the server, with every call audited."""
 
 import socket
-import sqlite3
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from pathlib import Path
 from threading import Thread
 from typing import Any
 
 import anyio
 import uvicorn
+from databases import Location, dump
 from definitions import PURCHASE
 from mcp import Client, types
 from mcp.client.streamable_http import streamable_http_client
@@ -23,18 +22,6 @@ from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.server import build_server
 from flowforge.store import Store
-
-
-def dump(path: Path) -> list[str]:
-    """Everything that is stored."""
-    with closing(sqlite3.connect(path)) as conn:
-        return list(conn.iterdump())
-
-
-def execute(path: Path, *statements: str) -> None:
-    with closing(sqlite3.connect(path)) as conn, conn:
-        for statement in statements:
-            conn.execute(statement)
 
 
 async def agree(_context: Any, _params: types.ElicitRequestParams) -> types.ElicitResult:
@@ -64,7 +51,7 @@ async def signed_in(url: str, token: str, **options: Any) -> AsyncIterator[Clien
 
 
 class Office:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Location) -> None:
         self.path = path
         self.store = Store(path)
         self.store.initialize()
@@ -99,7 +86,7 @@ class Office:
 
     def dump(self) -> list[str]:
         """Everything that is stored except the audit log, which gets a row for every call."""
-        return [line for line in dump(self.path) if "audit_log" not in line]
+        return [line for line in dump(self.path) if not line.startswith("audit_log")]
 
     def publish(self, definition: dict[str, Any]) -> None:
         self.ok("alice", "create_process", definition=definition)

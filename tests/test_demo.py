@@ -13,6 +13,7 @@ from typing import Any
 
 import anyio
 import pytest
+from databases import Location, environment
 from definitions import purchase
 from mcp import Client, StdioServerParameters, types
 
@@ -99,26 +100,25 @@ def at(instance: dict[str, Any]) -> set[str]:
     return {node["node_id"] for node in instance["current_nodes"]}
 
 
-def parameters(role: str, database: Path, **env: str) -> StdioServerParameters:
+def parameters(role: str, database: Location, **env: str) -> StdioServerParameters:
     entry = json.loads((ROOT / ".mcp.json").read_text("utf-8"))["mcpServers"][f"flowforge-{role}"]
     assert (entry["command"], entry["args"]) == ("uv", ["run", "flowforge", "serve"])
     # The same entry point without uv, so that the test uses the environment it runs in.
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "flowforge", "serve"],
-        env=entry["env"] | {"FLOWFORGE_DB": str(database)} | env,
+        env=entry["env"] | environment(database) | env,
     )
 
 
 @pytest.mark.anyio
-async def test_the_demo_script(tmp_path: Path) -> None:
-    database = tmp_path / "flowforge.db"
+async def test_the_demo_script(path: Location) -> None:
     demo = Demo({})
     key = "purchase_approval"
     with anyio.fail_after(60):
         async with AsyncExitStack() as stack:
             for role in ROLES:
-                client = Client(parameters(role, database), elicitation_callback=demo.elicit)
+                client = Client(parameters(role, path), elicitation_callback=demo.elicit)
                 demo.clients[role] = await stack.enter_async_context(client)
                 assert len((await client.list_tools()).tools) == 20
 
@@ -261,7 +261,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             [step] = instance["current_nodes"]
             assert (step["approved_by"], step["waiting_for"]) == (["frank"], ["fiona"])
             fiona = Client(
-                parameters("it", database, FLOWFORGE_USER="fiona"),
+                parameters("it", path, FLOWFORGE_USER="fiona"),
                 elicitation_callback=demo.elicit,
             )
             demo.clients["it"] = await stack.enter_async_context(fiona)
@@ -269,7 +269,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
 
             # 14. The token path in a client that supports elicitation
             manager = Client(
-                parameters("manager", database, FLOWFORGE_CONFIRM="token"),
+                parameters("manager", path, FLOWFORGE_CONFIRM="token"),
                 elicitation_callback=demo.elicit,
             )
             demo.clients["manager"] = await stack.enter_async_context(manager)
@@ -283,9 +283,9 @@ async def test_the_demo_script(tmp_path: Path) -> None:
             await demo.ok("manager", "approve_request", **arguments)
             assert await demo.refused("manager", "approve_request", **arguments) == "INVALID_STATE"
             assert len(demo.questions) == asked
-            manager = Client(parameters("manager", database), elicitation_callback=demo.elicit)
+            manager = Client(parameters("manager", path), elicitation_callback=demo.elicit)
             demo.clients["manager"] = await stack.enter_async_context(manager)
-            ines = Client(parameters("it", database), elicitation_callback=demo.elicit)
+            ines = Client(parameters("it", path), elicitation_callback=demo.elicit)
             demo.clients["it"] = await stack.enter_async_context(ines)
 
             # 15. Ask who would approve, before starting
@@ -382,7 +382,7 @@ async def test_the_demo_script(tmp_path: Path) -> None:
 def test_the_audit_command_works_whether_or_not_a_server_is_running(tmp_path: Path) -> None:
     [command] = re.findall(r"```sh\n(sqlite3 .*?)```", DEMO, re.DOTALL)
     path = tmp_path / "flowforge.db"
-    env = os.environ | {"FLOWFORGE_DB": str(path)}
+    env = os.environ | environment(path)
     subprocess.run([sys.executable, "-m", "flowforge", "reset"], env=env, check=True)
 
     def rows() -> subprocess.CompletedProcess[str]:

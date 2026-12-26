@@ -1,12 +1,24 @@
 """What more than one test file starts from."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from databases import (
+    Location,
+    NewDatabase,
+    postgres_schemas,
+    pytest_addoption,
+    pytest_collection_modifyitems,
+    pytest_configure,
+    sqlite_file,
+)
 from definitions import purchase
 from office import Office
 
 from flowforge.store import Store
+
+__all__ = ["pytest_addoption", "pytest_collection_modifyitems", "pytest_configure"]
 
 
 @pytest.fixture
@@ -14,20 +26,36 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "flowforge.db"
+@pytest.fixture(scope="session")
+def new_database(pytestconfig: pytest.Config) -> Iterator[NewDatabase]:
+    """Every test with a database gets it from here, so that it can run on both."""
+    if pytestconfig.getoption("--postgres"):
+        with postgres_schemas() as new:
+            yield new
+    else:
+        yield sqlite_file
 
 
 @pytest.fixture
-def store(path: Path) -> Store:
+def own_path(new_database: NewDatabase, tmp_path: Path) -> Location:
+    """For the files whose tests share one database under `path`."""
+    return new_database(tmp_path)
+
+
+@pytest.fixture
+def path(own_path: Location) -> Location:
+    return own_path
+
+
+@pytest.fixture
+def store(path: Location) -> Store:
     store = Store(path)
     store.initialize()
     return store
 
 
 @pytest.fixture
-def empty_office(path: Path) -> Office:
+def empty_office(path: Location) -> Office:
     return Office(path)
 
 

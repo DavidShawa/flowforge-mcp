@@ -27,6 +27,9 @@ GROWING = (
 SCAN = re.compile(rf"SCAN ({GROWING})\b")
 
 
+pytestmark = pytest.mark.sqlite(reason="it reads the plans of SQLite")
+
+
 @pytest.fixture
 def busy(countersigned: Office) -> Office:
     """REQ-0001 by dana waits for fiona and frank, and three more for maya."""

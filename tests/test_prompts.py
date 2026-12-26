@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import held
 from definitions import PURCHASE
 from mcp import Client, MCPError, types
 from office import Office
@@ -167,7 +168,7 @@ async def test_a_missing_argument_and_a_busy_database_are_clean_refusals(
             await one[APPLICANT].get_prompt("explain_request")
         assert caught.value.error.code == types.INVALID_PARAMS
         assert "instance_id" in caught.value.error.message
-        with filled.store.write():
+        with held(path):
             busy = await refusal(one[APPLICANT], "explain_request")
         assert busy.code == types.INTERNAL_ERROR
         assert "Try the same call again shortly." in busy.message

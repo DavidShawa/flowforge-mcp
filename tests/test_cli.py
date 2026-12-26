@@ -1,5 +1,4 @@
 import os
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +6,7 @@ from typing import Any
 
 import anyio
 import pytest
+from databases import Location, environment, execute
 from mcp import Client, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
@@ -53,29 +53,30 @@ def test_serve_starts_and_creates_the_default_file(tmp_path: Path) -> None:
     assert (tmp_path / "flowforge.db").exists()
 
 
-def test_reset_empties_the_file_named_by_the_environment(tmp_path: Path) -> None:
-    path = tmp_path / "demo.db"
-    store = Store(path)
-    store.initialize()
+def test_reset_empties_the_database_named_by_the_environment(
+    store: Store, path: Location, tmp_path: Path
+) -> None:
     with store.write() as tx:
         insert_process(tx, ProcessDefinition.model_validate(load_example("purchase_approval")))
 
-    result = flowforge(tmp_path, "reset", FLOWFORGE_DB=str(path))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    result = flowforge(elsewhere, "reset", **environment(path))
 
     assert result.returncode == 0, result.stderr
     with store.read() as tx, pytest.raises(DomainError):
         load_process(tx, "purchase_approval")
-    assert not (tmp_path / "flowforge.db").exists()
+    assert list(elsewhere.iterdir()) == []
 
 
 # --- Real server processes over stdio ---
 
 
-def server(path: Path, user: str, **env: str) -> StdioServerParameters:
+def server(path: Location, user: str, **env: str) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "flowforge", "serve"],
-        env={"FLOWFORGE_USER": user, "FLOWFORGE_DB": str(path)} | env,
+        env={"FLOWFORGE_USER": user} | environment(path) | env,
     )
 
 
@@ -92,8 +93,7 @@ async def data(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
 
 
 @pytest.mark.anyio
-async def test_five_servers_share_one_new_file_and_run_a_purchase(tmp_path: Path) -> None:
-    path = tmp_path / "shared" / "flowforge.db"
+async def test_five_servers_share_one_new_database_and_run_a_purchase(path: Location) -> None:
     clients: dict[str, Client] = {}
     everyone_is_ready, finished = anyio.Event(), anyio.Event()
     questions: list[str] = []
@@ -165,30 +165,29 @@ async def test_five_servers_share_one_new_file_and_run_a_purchase(tmp_path: Path
 
 
 @pytest.mark.anyio
-async def test_a_crash_is_logged_to_stderr_and_the_server_goes_on(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
+async def test_a_crash_is_logged_to_stderr_and_the_server_goes_on(
+    path: Location, tmp_path: Path
+) -> None:
     log = tmp_path / "stderr.txt"
     with log.open("w") as stderr:
         transport = stdio_client(server(path, "alice", FLOWFORGE_CONFIRM="token"), errlog=stderr)
         with anyio.fail_after(30):
             async with Client(transport) as client:
-                conn = sqlite3.connect(path)
-                conn.execute("ALTER TABLE processes RENAME TO misplaced")
-                conn.close()
+                execute(path, "ALTER TABLE processes RENAME TO misplaced")
                 failed = await call(client, "get_process", process_key="purchase_approval")
                 await data(client, "list_pending_approvals")
 
     assert failed["error"]["code"] == "INTERNAL_ERROR"
-    assert "OperationalError" not in str(failed)
-    assert "Traceback" in log.read_text() and "OperationalError" in log.read_text()
+    assert "processes" not in failed["error"]["message"]
+    assert "Traceback" in log.read_text() and "sqlalchemy.exc" in log.read_text()
 
 
 @pytest.mark.anyio
-async def test_the_operator_can_force_tokens(tmp_path: Path) -> None:
+async def test_the_operator_can_force_tokens(path: Location) -> None:
     async def never(*_: Any) -> Any:
         raise AssertionError("nobody should be asked")
 
-    parameters = server(tmp_path / "flowforge.db", "alice", FLOWFORGE_CONFIRM="token")
+    parameters = server(path, "alice", FLOWFORGE_CONFIRM="token")
     with anyio.fail_after(30):
         async with Client(parameters, elicitation_callback=never) as client:
             await data(client, "create_process", definition=load_example("purchase_approval"))
