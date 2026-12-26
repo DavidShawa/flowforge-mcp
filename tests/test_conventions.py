@@ -5,6 +5,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from flowforge.policy import ADMIN_ONLY, POLICY
 from flowforge.store import Store
 
@@ -36,6 +38,7 @@ BOTH_LANGUAGES = {
 }
 
 
+@pytest.mark.sqlite(reason="PostgreSQL has no files from older code yet")
 def test_a_table_that_a_database_file_may_already_have_is_never_changed(
     store: Store, path: Path
 ) -> None:

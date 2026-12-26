@@ -5,12 +5,11 @@ import hashlib
 import json
 import re
 import socket
-import sqlite3
 import subprocess
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
@@ -20,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import httpx2
 import pytest
+from databases import Location, NewDatabase, connected, dump, environment, execute, held
 from definitions import PURCHASE
 from mcp import Client
 from mcp.client.auth import OAuthClientProvider
@@ -32,8 +32,9 @@ from mcp.shared.auth import (
     OAuthClientMetadata,
     OAuthToken,
 )
-from office import agree, dump, execute
+from office import agree
 from pydantic import AnyUrl
+from sqlalchemy import text
 from test_cli import call, data, flowforge
 from test_web_server import DANA, FORM, INITIALIZE, OPEN_TO_ALL, post, publish, serving
 
@@ -137,27 +138,29 @@ def answer_in(location: str) -> dict[str, str]:
     return {name: value for name, [value] in parse_qs(urlsplit(location).query).items()}
 
 
-def events(path: Path) -> list[tuple[str | None, str]]:
+def events(path: Location) -> list[tuple[str | None, str]]:
     """Newest first."""
     with Store(path).read() as tx:
         return [(event.user_id, event.event) for event in newest_sign_in_events(tx, 100)]
 
 
 @pytest.fixture(scope="module")
-def shared(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
+def shared(
+    tmp_path_factory: pytest.TempPathFactory, new_database: NewDatabase
+) -> Iterator[tuple[str, Location]]:
     """One server without FLOWFORGE_TOKENS for every test that needs nothing special."""
-    path = tmp_path_factory.mktemp("shared") / "flowforge.db"
+    path = new_database(tmp_path_factory.mktemp("shared"))
     with serving(path, tokens="") as (url, _):
         yield url, path
 
 
 @pytest.fixture
-def path(shared: tuple[str, Path]) -> Path:
+def path(shared: tuple[str, Location]) -> Location:
     return shared[1]
 
 
 @pytest.fixture
-def visitor(shared: tuple[str, Path]) -> Iterator[Visitor]:
+def visitor(shared: tuple[str, Location]) -> Iterator[Visitor]:
     yield Visitor(shared[0])
 
 
@@ -209,7 +212,7 @@ async def signed_in(url: str, user: str, keyring: Keyring, **options: Any) -> As
 
 
 @pytest.mark.anyio
-async def test_each_session_acts_as_the_person_who_signed_in(shared: tuple[str, Path]) -> None:
+async def test_each_session_acts_as_the_person_who_signed_in(shared: tuple[str, Location]) -> None:
     """The part of docs/demo.md with two people."""
     url, path = shared
     async with (
@@ -241,7 +244,7 @@ async def test_each_session_acts_as_the_person_who_signed_in(shared: tuple[str, 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 async def test_the_client_refreshes_its_token_and_goes_on_without_a_person(
-    shared: tuple[str, Path], mode: Any
+    shared: tuple[str, Location], mode: Any
 ) -> None:
     url, path = shared
     keyring = Keyring()
@@ -257,7 +260,7 @@ async def test_the_client_refreshes_its_token_and_goes_on_without_a_person(
         assert events(path) == before, "nobody had to sign in again"
 
 
-def expire(path: Path, user: str, kind: str) -> None:
+def expire(path: Location, user: str, kind: str) -> None:
     execute(
         path,
         "UPDATE sign_in_tokens SET expires_at = '2026-01-01 00:00:00' "
@@ -282,7 +285,7 @@ def test_a_refresh_keeps_the_mcp_session(visitor: Visitor) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_changed_role_counts_on_the_next_call(shared: tuple[str, Path]) -> None:
+async def test_a_changed_role_counts_on_the_next_call(shared: tuple[str, Location]) -> None:
     url, path = shared
     async with signed_in(url, "marcus", Keyring()) as marcus:
         arguments = {"definition": load_example("equipment_request")}
@@ -299,7 +302,7 @@ async def test_a_changed_role_counts_on_the_next_call(shared: tuple[str, Path]) 
 
 
 def test_an_unknown_user_gets_the_same_answer_as_a_wrong_password(
-    visitor: Visitor, path: Path
+    visitor: Visitor, path: Location
 ) -> None:
     def answer(user: str) -> tuple[int, str]:
         request = visitor.request()
@@ -354,9 +357,9 @@ async def reason(sign_in: SignIn, request: str, password: str) -> str:
 
 
 @pytest.mark.anyio
-async def test_a_person_can_try_again_after_the_wait(tmp_path: Path) -> None:
+async def test_a_person_can_try_again_after_the_wait(own_path: Location) -> None:
     now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
-    store = Store(tmp_path / "flowforge.db")
+    store = Store(own_path)
     sign_in, new_request = await waiting_for_dana(store, now=lambda: now)
     request = await new_request()
     answers = [await reason(sign_in, request, "wrong") for _ in range(6)]
@@ -369,9 +372,9 @@ async def test_a_person_can_try_again_after_the_wait(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_requests_that_nobody_answers_make_room_and_expire(tmp_path: Path) -> None:
+async def test_requests_that_nobody_answers_make_room_and_expire(own_path: Location) -> None:
     now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
-    store = Store(tmp_path / "flowforge.db")
+    store = Store(own_path)
     sign_in, new_request = await waiting_for_dana(store, now=lambda: now)
     first = await new_request()
     last = [await new_request() for _ in range(MAX_REQUESTS)][-1]
@@ -381,24 +384,22 @@ async def test_requests_that_nobody_answers_make_room_and_expire(tmp_path: Path)
 
 
 @pytest.mark.anyio
-async def test_a_busy_database_does_not_use_up_the_request(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    sign_in, new_request = await waiting_for_dana(Store(path, busy_timeout=0.05))
+async def test_a_busy_database_does_not_use_up_the_request(own_path: Location) -> None:
+    sign_in, new_request = await waiting_for_dana(Store(own_path, busy_timeout=0.05))
     request = await new_request()
-    with Store(path).write():
+    with held(own_path):
         assert await reason(sign_in, request, DEMO_PASSWORD) == "busy"
     assert "code=" in await sign_in.allow(request, "dana", DEMO_PASSWORD)
 
 
 @pytest.mark.anyio
-async def test_a_busy_database_does_not_use_up_the_code(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    sign_in, new_request = await waiting_for_dana(Store(path, busy_timeout=0.05))
+async def test_a_busy_database_does_not_use_up_the_code(own_path: Location) -> None:
+    sign_in, new_request = await waiting_for_dana(Store(own_path, busy_timeout=0.05))
     address = await sign_in.allow(await new_request(), "dana", DEMO_PASSWORD)
     client = OAuthClientInformationFull(client_id="one", redirect_uris=[AnyUrl(CALLBACK)])
     code = await sign_in.load_authorization_code(client, answer_in(address)["code"])
     assert code is not None
-    with Store(path).write(), pytest.raises(StoreBusy):
+    with held(own_path), pytest.raises(StoreBusy):
         await sign_in.exchange_authorization_code(client, code)
     again = await sign_in.load_authorization_code(client, code.code)
     assert again is not None, "the client was told to try again"
@@ -419,8 +420,8 @@ async def test_a_flood_of_invented_names_does_not_tell_who_exists(tmp_path: Path
 
 
 @pytest.mark.anyio
-async def test_a_flood_of_tries_is_turned_away_and_not_queued(tmp_path: Path) -> None:
-    sign_in, new_request = await waiting_for_dana(Store(tmp_path / "flowforge.db"))
+async def test_a_flood_of_tries_is_turned_away_and_not_queued(own_path: Location) -> None:
+    sign_in, new_request = await waiting_for_dana(Store(own_path))
     answers: list[str] = []
 
     async def attempt(number: int) -> None:
@@ -435,24 +436,26 @@ async def test_a_flood_of_tries_is_turned_away_and_not_queued(tmp_path: Path) ->
     assert "code=" in await sign_in.allow(await new_request(), "dana", DEMO_PASSWORD)
 
 
-def set_password(path: Path, user: str, password: str) -> subprocess.CompletedProcess[str]:
-    return flowforge(path.parent, "set-password", user, typed=f"{password}\n")
+def set_password(path: Location, user: str, password: str) -> subprocess.CompletedProcess[str]:
+    here = Path(__file__).parent
+    return flowforge(here, "set-password", user, typed=f"{password}\n", **environment(path))
 
 
-def test_a_new_password_ends_the_sign_ins_and_replaces_the_demo_password(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    with serving(path, tokens="") as (url, _):
+def test_a_new_password_ends_the_sign_ins_and_replaces_the_demo_password(
+    own_path: Location,
+) -> None:
+    with serving(own_path, tokens="") as (url, _):
         visitor = Visitor(url)
         dana, maya, unused_code = visitor.sign_in(), visitor.sign_in("maya"), visitor.code()
-        changed = set_password(path, "dana", OWN_PASSWORD)
+        changed = set_password(own_path, "dana", OWN_PASSWORD)
         assert changed.returncode == 0, changed.stderr
         assert not visitor.works(dana) and visitor.works(maya)
         assert visitor.refresh(dana).json()["error"] == "invalid_grant"
         assert visitor.exchange(unused_code).json()["error"] == "invalid_grant"
-        assert events(path)[:2] == [("dana", "password_changed")] * 2
+        assert events(own_path)[:2] == [("dana", "password_changed")] * 2
         assert visitor.submit().status_code == 403
         assert visitor.works(visitor.sign_in(password=OWN_PASSWORD))
-    assert OWN_PASSWORD not in "".join(dump(path)) + changed.stdout + changed.stderr
+    assert OWN_PASSWORD not in "".join(dump(own_path)) + changed.stdout + changed.stderr
 
 
 @pytest.mark.parametrize(
@@ -465,9 +468,9 @@ def test_a_new_password_ends_the_sign_ins_and_replaces_the_demo_password(tmp_pat
     ],
 )
 def test_an_unfit_password_is_refused(
-    tmp_path: Path, user: str, password: str, complaint: str
+    own_path: Location, user: str, password: str, complaint: str
 ) -> None:
-    result = set_password(tmp_path / "flowforge.db", user, password)
+    result = set_password(own_path, user, password)
     assert result.returncode != 0
     assert complaint in result.stderr and "Traceback" not in result.stderr
     assert OWN_PASSWORD not in result.stderr
@@ -484,11 +487,10 @@ def test_an_unfit_password_is_refused(
     ],
 )
 def test_the_demo_password_counts_only_on_this_machine_or_when_the_operator_says_so(
-    tmp_path: Path, options: tuple[str, ...], accepted: bool
+    own_path: Location, options: tuple[str, ...], accepted: bool
 ) -> None:
-    path = tmp_path / "flowforge.db"
-    set_password(path, "maya", OWN_PASSWORD)
-    with serving(path, *options, tokens="") as (url, _):
+    set_password(own_path, "maya", OWN_PASSWORD)
+    with serving(own_path, *options, tokens="") as (url, _):
         visitor = Visitor(url)
         page = visitor.submit()
         assert page.status_code == (303 if accepted else 403)
@@ -532,7 +534,7 @@ def test_nothing_on_the_page_keeps_the_browser_from_returning_to_the_client(
         assert "form-action" not in answer.headers["content-security-policy"]
 
 
-def test_html_in_the_name_of_a_client_is_text(shared: tuple[str, Path]) -> None:
+def test_html_in_the_name_of_a_client_is_text(shared: tuple[str, Location]) -> None:
     visitor = Visitor(shared[0], name='<script>alert("1")</script>\u202e\n<b>Good')
     page = visitor.http.get(visitor.ask().headers["location"]).text
     assert "<script" not in page and "<b>" not in page and "\u202e" not in page
@@ -553,7 +555,7 @@ def test_deny_gives_no_code(visitor: Visitor) -> None:
 
 
 def test_a_double_click_leads_to_the_same_place_and_nobody_else_can_answer_again(
-    visitor: Visitor, path: Path
+    visitor: Visitor, path: Location
 ) -> None:
     request = visitor.request()
     before = events(path).count(("dana", "signed_in"))
@@ -645,7 +647,7 @@ def test_a_client_without_a_redirect_address_is_refused(visitor: Visitor) -> Non
         "http://[::1]:5000/callback?kind=mcp",
     ],
 )
-def test_a_safe_redirect_address_is_used(shared: tuple[str, Path], address: str) -> None:
+def test_a_safe_redirect_address_is_used(shared: tuple[str, Location], address: str) -> None:
     visitor = Visitor(shared[0], callback=address)
     location = visitor.submit().headers["location"]
     assert location.startswith(address) and answer_in(location)["state"] == "the state"
@@ -660,9 +662,8 @@ def test_a_program_on_this_machine_may_use_another_port_and_nothing_else(visitor
     assert remote.ask(redirect_uri="https://client.example:444/callback").status_code == 400
 
 
-def test_registrations_and_invented_names_cannot_fill_the_file(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    store = Store(path)
+def test_registrations_and_invented_names_cannot_fill_the_file(own_path: Location) -> None:
+    store = Store(own_path)
     store.initialize()
     start = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
     count = MAX_UNUSED_CLIENTS + 5
@@ -673,10 +674,10 @@ def test_registrations_and_invented_names_cannot_fill_the_file(tmp_path: Path) -
             insert_client(tx, ClientRecord(f"{number}", None, [CALLBACK], at))
             if number == 0:
                 execute_in = "INSERT INTO sign_ins VALUES ('s', 'dana', '0', 'r', :at, NULL)"
-                tx.connection().exec_driver_sql(execute_in, {"at": "2026-12-21 12:00:00"})
+                tx.execute(text(execute_in), {"at": "2026-12-21 12:00:00"})
             for user in (None, UserId("dana")):
                 insert_sign_in_event(tx, SignInEvent(at, user, None, "failed"))
-    with closing(sqlite3.connect(path)) as conn:
+    with connected(own_path) as conn:
         clients = {row[0] for row in conn.execute("SELECT id FROM oauth_clients")}
         [[failures]] = conn.execute("SELECT count(*) FROM sign_in_events")
     assert "0" in clients, "it has led to a sign-in"
@@ -687,7 +688,7 @@ def test_registrations_and_invented_names_cannot_fill_the_file(tmp_path: Path) -
 # --- Codes and tokens ---
 
 
-def test_a_code_used_twice_ends_the_sign_in(visitor: Visitor, path: Path) -> None:
+def test_a_code_used_twice_ends_the_sign_in(visitor: Visitor, path: Location) -> None:
     code = visitor.code()
     tokens = visitor.exchange(code).json()
     assert visitor.works(tokens)
@@ -705,7 +706,7 @@ def test_a_code_needs_the_verifier_and_the_client_it_was_made_for(visitor: Visit
 
 
 def test_an_expired_access_token_is_refused_until_it_is_refreshed(
-    visitor: Visitor, path: Path
+    visitor: Visitor, path: Location
 ) -> None:
     tokens = visitor.sign_in("fiona")
     assert visitor.works(tokens) and tokens["expires_in"] == 3600
@@ -718,7 +719,7 @@ def test_an_expired_access_token_is_refused_until_it_is_refreshed(
     assert visitor.works(renewed), "an expired refresh token is no reason to end the sign-in"
 
 
-def test_a_refresh_token_used_twice_ends_the_sign_in(visitor: Visitor, path: Path) -> None:
+def test_a_refresh_token_used_twice_ends_the_sign_in(visitor: Visitor, path: Location) -> None:
     tokens = visitor.sign_in()
     renewed = visitor.refresh(tokens).json()
     assert visitor.works(renewed)
@@ -728,27 +729,27 @@ def test_a_refresh_token_used_twice_ends_the_sign_in(visitor: Visitor, path: Pat
     assert events(path)[0] == ("dana", "reused")
 
 
-def at_once(path: Path, use: Callable[[], httpx2.Response]) -> list[int]:
+def at_once(path: Location, use: Callable[[], httpx2.Response]) -> list[int]:
     """Holds the lock until every request has gone as far as it can without writing."""
     with ThreadPoolExecutor(5) as pool:
-        with Store(path).write():
+        with held(path):
             answers = [pool.submit(use) for _ in range(5)]
             time.sleep(0.5)
         return sorted(answer.result().status_code for answer in answers)
 
 
-def test_only_one_of_many_simultaneous_refreshes_succeeds(visitor: Visitor, path: Path) -> None:
+def test_only_one_of_many_simultaneous_refreshes_succeeds(visitor: Visitor, path: Location) -> None:
     tokens = visitor.sign_in()
     assert at_once(path, lambda: visitor.refresh(tokens)) == [200] + [400] * 4
 
 
-def test_simultaneous_uses_of_one_code_leave_no_sign_in(visitor: Visitor, path: Path) -> None:
+def test_simultaneous_uses_of_one_code_leave_no_sign_in(visitor: Visitor, path: Location) -> None:
     code = visitor.code()
     assert at_once(path, lambda: visitor.exchange(code)).count(200) <= 1
     assert events(path)[0] == ("dana", "reused")
 
 
-def test_an_expired_token_still_signs_out(visitor: Visitor, path: Path) -> None:
+def test_an_expired_token_still_signs_out(visitor: Visitor, path: Location) -> None:
     tokens = visitor.sign_in()
     execute(path, "UPDATE sign_in_tokens SET expires_at = '2026-01-01' WHERE kind = 'access'")
     assert not visitor.works(tokens)
@@ -760,7 +761,7 @@ def test_an_expired_token_still_signs_out(visitor: Visitor, path: Path) -> None:
 
 @pytest.mark.parametrize("which", ["access_token", "refresh_token"])
 def test_signing_out_ends_every_token_of_the_sign_in(
-    visitor: Visitor, path: Path, which: str
+    visitor: Visitor, path: Location, which: str
 ) -> None:
     here, elsewhere = visitor.sign_in(), visitor.sign_in()
     stranger = Visitor(visitor.url)
@@ -787,11 +788,10 @@ def test_a_request_for_another_resource_is_refused(visitor: Visitor) -> None:
         assert "/sign-in?" in visitor.ask(resource=resource).headers["location"]
 
 
-def test_tokens_survive_a_restart_but_only_for_the_same_resource(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
+def test_tokens_survive_a_restart_but_only_for_the_same_resource(own_path: Location) -> None:
     here = ("--public-url", "https://flow.test", "--demo-passwords")
     elsewhere = ("--public-url", "https://other.test", "--demo-passwords")
-    with serving(path, *here, tokens="") as (url, _):
+    with serving(own_path, *here, tokens="") as (url, _):
         visitor = Visitor(url)
         tokens, spare_code = visitor.sign_in(), visitor.code()
         assert visitor.works(tokens)
@@ -801,15 +801,15 @@ def test_tokens_survive_a_restart_but_only_for_the_same_resource(tmp_path: Path)
         again.client_id = visitor.client_id
         return again
 
-    with serving(path, *elsewhere, tokens="") as (url, _):
+    with serving(own_path, *elsewhere, tokens="") as (url, _):
         assert not after_restart(url).works(tokens)
         assert after_restart(url).refresh(tokens).json()["error"] == "invalid_grant"
-    with serving(path, *here, tokens="") as (url, _):
+    with serving(own_path, *here, tokens="") as (url, _):
         assert after_restart(url).works(tokens)
         renewed = after_restart(url).refresh(tokens).json()
         assert after_restart(url).works(renewed)
 
-    stored = "".join(dump(path))
+    stored = "".join(dump(own_path))
     secrets = [*tokens.values(), *renewed.values(), spare_code, DEMO_PASSWORD, VERIFIER]
     assert [secret for secret in secrets if len(str(secret)) > 10 and str(secret) in stored] == []
 
@@ -818,18 +818,18 @@ def test_tokens_survive_a_restart_but_only_for_the_same_resource(tmp_path: Path)
 
 
 def test_fixed_tokens_are_off_unless_they_are_set_and_then_work_beside_sign_in(
-    visitor: Visitor, tmp_path: Path
+    visitor: Visitor, own_path: Location
 ) -> None:
     assert post(visitor.url, INITIALIZE, **DANA)[0] == 401
-    with serving(tmp_path / "flowforge.db") as (url, _):
+    with serving(own_path) as (url, _):
         assert post(url, INITIALIZE, **DANA)[0] == 200
         other = Visitor(url)
         assert other.works(other.sign_in())
 
 
-def test_a_client_finds_the_way_to_sign_in_under_the_public_address(tmp_path: Path) -> None:
+def test_a_client_finds_the_way_to_sign_in_under_the_public_address(own_path: Location) -> None:
     options = ("--public-url", "https://Flow.test:443/", "--demo-passwords")
-    with serving(tmp_path / "flowforge.db", *options, tokens="") as (url, _):
+    with serving(own_path, *options, tokens="") as (url, _):
         _, challenge = post(url, INITIALIZE, Host="flow.test", Origin="https://flow.test")
         where = "https://flow.test/.well-known/oauth-protected-resource/mcp"
         assert f'resource_metadata="{where}"' in challenge
@@ -851,9 +851,9 @@ def test_a_client_finds_the_way_to_sign_in_under_the_public_address(tmp_path: Pa
             assert post(url, INITIALIZE, **token, Host="flow.test", Origin=origin)[0] == status
 
 
-def test_a_name_without_its_www_is_refused_and_not_redirected(tmp_path: Path) -> None:
+def test_a_name_without_its_www_is_refused_and_not_redirected(own_path: Location) -> None:
     options = ("--public-url", "https://www.flow.test")
-    with serving(tmp_path / "flowforge.db", *options, tokens="") as (url, _):
+    with serving(own_path, *options, tokens="") as (url, _):
         http = httpx2.Client(base_url=url, headers={"Host": "flow.test"})
         assert [http.get(place).status_code for place in ("/sign-in", "/health")] == [400, 400]
 
@@ -870,7 +870,7 @@ def network_address() -> str:
     return address
 
 
-def output(path: Path, *options: str, tokens: str = "") -> str:
+def output(path: Location, *options: str, tokens: str = "") -> str:
     """What a server says when it has started, without the lines that `serving` reads."""
     with serving(path, *options, tokens=tokens) as (_, process):
         assert process.stdout is not None
@@ -880,7 +880,7 @@ def output(path: Path, *options: str, tokens: str = "") -> str:
 
 @pytest.mark.parametrize("every_address", [False, True])
 def test_without_tls_nobody_signs_in_over_the_network(
-    tmp_path: Path, network_address: str, every_address: bool
+    own_path: Location, tmp_path: Path, network_address: str, every_address: bool
 ) -> None:
     """Judged by the output, because a machine may not let programs connect to this address."""
     host = OPEN_TO_ALL if every_address else ("--host", network_address)
@@ -888,17 +888,15 @@ def test_without_tls_nobody_signs_in_over_the_network(
     assert refused.returncode != 0 and "Traceback" not in refused.stderr
     assert "--public-url https://" in refused.stderr and "FLOWFORGE_TOKENS" in refused.stderr
 
-    path = tmp_path / "flowforge.db"
-    assert "Sign-in is off" in output(path, *host, tokens="dana=a-token")
-    behind_a_proxy = output(path, *host, "--public-url", "https://flow.test")
+    assert "Sign-in is off" in output(own_path, *host, tokens="dana=a-token")
+    behind_a_proxy = output(own_path, *host, "--public-url", "https://flow.test")
     assert "Sign-in: clients have to use https://flow.test/mcp" in behind_a_proxy
 
 
-def test_the_output_says_whether_the_demo_password_is_accepted(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    assert "demo password is accepted" in output(path)
-    assert "demo password is refused" in output(path, *IN_A_CONTAINER)
-    accepted = output(path, *IN_A_CONTAINER, "--demo-passwords")
+def test_the_output_says_whether_the_demo_password_is_accepted(own_path: Location) -> None:
+    assert "demo password is accepted" in output(own_path)
+    assert "demo password is refused" in output(own_path, *IN_A_CONTAINER)
+    accepted = output(own_path, *IN_A_CONTAINER, "--demo-passwords")
     assert "demo password is accepted" in accepted and DEMO_PASSWORD not in accepted
 
 
@@ -921,42 +919,44 @@ def test_a_public_address_that_would_not_work_is_refused(tmp_path: Path, address
     assert "is not an https address without a path" in " ".join(result.stderr.split())
 
 
-def test_the_commands_list_the_sign_ins_and_reset_clears_them(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
-    set_password(path, "maya", OWN_PASSWORD)
-    with serving(path, tokens="") as (url, _):
+def test_the_commands_list_the_sign_ins_and_reset_clears_them(own_path: Location) -> None:
+    def command(*words: str) -> subprocess.CompletedProcess[str]:
+        return flowforge(Path(__file__).parent, *words, **environment(own_path))
+
+    set_password(own_path, "maya", OWN_PASSWORD)
+    with serving(own_path, tokens="") as (url, _):
         visitor = Visitor(url, name="Lab\x1b[31m notebook")
         tokens = visitor.sign_in()
         visitor.submit("nobody-by-this-name", "wrong")
         visitor.http.post(
             "/revoke", data={"token": tokens["access_token"], "client_id": visitor.client_id}
         )
-        listed = flowforge(tmp_path, "sign-ins").stdout.splitlines()
+        listed = command("sign-ins").stdout.splitlines()
         assert [re.split(r"  +", line)[1:] for line in listed] == [
             ["dana", "Lab [31m notebook", "signed out"],
             ["(no such user)", "Lab [31m notebook", "sign-in failed"],
             ["dana", "Lab [31m notebook", "signed in"],
         ]
-        assert len(flowforge(tmp_path, "sign-ins", "--limit", "1").stdout.splitlines()) == 1
+        assert len(command("sign-ins", "--limit", "1").stdout.splitlines()) == 1
 
         tokens = visitor.sign_in()
-        assert flowforge(tmp_path, "reset").returncode == 0
-        assert flowforge(tmp_path, "sign-ins").stdout == ""
+        assert command("reset").returncode == 0
+        assert command("sign-ins").stdout == ""
         again = Visitor(url)
         assert not again.works(tokens)
         assert again.submit("maya").status_code == 303
 
 
-def test_an_older_database_file_opens_and_keeps_its_requests(tmp_path: Path) -> None:
-    path = tmp_path / "flowforge.db"
+@pytest.mark.sqlite(reason="PostgreSQL has no files from older code")
+def test_an_older_database_file_opens_and_keeps_its_requests(own_path: Location) -> None:
     schema = json.loads((Path(__file__).parent / "stored_schema.json").read_text("utf-8"))
     new = {"passwords", "oauth_clients", "sign_ins", "sign_in_tokens", "sign_in_events"}
     older = [statement for name, statement in schema.items() if name not in new]
     assert len(older) == len(schema) - 5
     older.sort(key=lambda statement: not statement.startswith("CREATE TABLE"))  # then the index
-    execute(path, *older, "INSERT INTO processes VALUES ('kept', 'Kept', NULL)")
-    with serving(path, tokens="") as (url, _):
+    execute(own_path, *older, "INSERT INTO processes VALUES ('kept', 'Kept', NULL)")
+    with serving(own_path, tokens="") as (url, _):
         visitor = Visitor(url)
         assert visitor.works(visitor.sign_in())
-    with closing(sqlite3.connect(path)) as conn:
+    with connected(own_path) as conn:
         assert conn.execute("SELECT key FROM processes").fetchall() == [("kept",)]

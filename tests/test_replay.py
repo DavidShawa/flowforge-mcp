@@ -9,8 +9,9 @@ from random import Random
 from typing import Any
 
 import pytest
+from databases import dump, environment, execute
 from definitions import purchase
-from office import Office, dump, execute
+from office import Office
 from pydantic import TypeAdapter
 from test_cli import flowforge
 
@@ -357,7 +358,7 @@ def test_a_repeated_start_and_a_look_up_are_no_commands(office: Office) -> None:
 def test_verify_counts_and_names_what_does_not_match_and_writes_nothing(
     three: Office, tmp_path: Path
 ) -> None:
-    env = {"FLOWFORGE_DB": str(three.path)}
+    env = environment(three.path)
     before = dump(three.path)
     good = flowforge(tmp_path, "verify", **env)
     assert good.returncode == 0, good.stderr
@@ -375,6 +376,7 @@ def test_verify_counts_and_names_what_does_not_match_and_writes_nothing(
     assert "Replayed 2 of 3 requests" in some.stdout
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 @pytest.mark.parametrize(
     "missing",
     [["outbox"], ["outbox", "instance_routes"], ["outbox", "instance_routes", "task_handovers"]],

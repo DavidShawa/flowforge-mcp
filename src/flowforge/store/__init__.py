@@ -24,13 +24,14 @@ from flowforge.store.audit import (
     successes_after,
     successes_on_instances,
 )
+from flowforge.store.backends import POSTGRES_DRIVER, StoreBusy, lock_sign_ins
 from flowforge.store.confirmations import (
     ConfirmationToken,
     find_confirmation,
     insert_confirmation,
     mark_confirmation_used,
 )
-from flowforge.store.database import Store, StoreBusy, Tx, database_name, load_directory
+from flowforge.store.database import Store, Tx, database_name, load_directory
 from flowforge.store.feed import Watcher
 from flowforge.store.history import (
     History,
@@ -59,6 +60,9 @@ from flowforge.store.instances import (
     load_notifications,
     load_reminders,
     load_reminders_of,
+    lock_and_find_key,
+    lock_instance,
+    lock_instance_of_task,
     newest_instances,
     next_instance_id,
     no_instance,
@@ -83,6 +87,7 @@ from flowforge.store.processes import (
     insert_process,
     load_process,
     load_version,
+    lock_process,
     newest_versions,
     process_names,
     publish_draft,
@@ -135,6 +140,7 @@ __all__ = [
     "Involvement",
     "LogPlace",
     "Outcome",
+    "POSTGRES_DRIVER",
     "ProcessRecord",
     "Reminder",
     "SignInEvent",
@@ -195,6 +201,11 @@ __all__ = [
     "load_reminders",
     "load_reminders_of",
     "load_version",
+    "lock_and_find_key",
+    "lock_instance",
+    "lock_instance_of_task",
+    "lock_process",
+    "lock_sign_ins",
     "mark_confirmation_used",
     "mark_delivered",
     "mark_failed",

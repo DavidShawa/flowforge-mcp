@@ -31,14 +31,14 @@ flowchart LR
 	Q -->|是，或工具不需要确认| U[usecases/<br/>一个写事务]
 	Q -->|否| E[返回错误信封]
 	U --> K[core<br/>纯函数]
-	U --> D[(SQLite)]
+	U --> D[(SQLite 或 PostgreSQL)]
 	U --> A[审计一行<br/>加各阶段的用时]
 	A --> O[返回信封]
 ```
 
 有两种跑法：
 
-- **stdio**：一个用户一个进程。示例配置起五个进程，共用一个 SQLite 文件。进程之间不通信，数据库是唯一的共享点。
+- **stdio**：一个用户一个进程。示例配置起五个进程，共用一个 SQLite 文件，也可以共用一个 PostgreSQL 库。进程之间不通信，数据库是唯一的共享点。
 - **HTTP**：`flowforge serve-http` 只起一个进程，所有用户都连它。每个人在浏览器里登录，每次请求按 Bearer token 认人，见 6.1、6.1.1 和 7.2 节。
 
 两种跑法可以同时用同一个文件。图里从“解析身份”往后的部分完全一样。
@@ -77,7 +77,8 @@ src/flowforge/
 	policy.py            角色表
 	store/               数据库。别的模块只从 flowforge.store 导入
 		schema.py        全部的表
-		database.py      Store：事务、建表、写入种子数据，以及 load_directory()
+		backends.py      SQLite 和 PostgreSQL 的全部差别：连接、事务、锁、建表、写法不同的 SQL
+		database.py      Store：事务、写入种子数据，以及 load_directory()
 		processes.py     流程和版本，published_definition()
 		instances.py     单据的读写，还有通知、催办、幂等键
 		outbox.py        发件箱：要告诉外部系统的通知，认领、记结果、重发
@@ -492,7 +493,7 @@ token 通常来自登录，见 6.1.1。脚本和无人值守的 agent 不能开�
 - 登录页不能被别的网站嵌进框架里，也没有脚本。它和 SDK 的登录端点由 `http.py` 统一检查 Host 头。
 - CSP 里故意没有 `form-action`。浏览器把它也用在提交之后的每一次跳转上，而回跳地址之后还会跳到哪里，只有客户端知道。页面没有脚本，写进去的内容都转义了，所以少了它不影响安全。
 - 连按两次登录按钮，两次得到同一个回跳地址。否则浏览器只看第二次的回答，而那个请求已经用掉了。
-- 授权码或续期凭证第二次出现，就结束那次登录。续期在一个 `BEGIN IMMEDIATE` 事务里先看再标记，所以同时来的两次只有一次成功。授权码的标记在内存里，看和标记之间没有 `await`。
+- 授权码或续期凭证第二次出现，就结束那次登录。续期靠一条带条件的 `UPDATE` 标记，没用过才改得到，所以同时来的两次只有一次成功，两种库都一样。授权码的标记在内存里，看和标记之间没有 `await`。
 - 用过的续期凭证留到那次登录结束，过期了也留，否则认不出第二次使用。过期的 access token 和已结束的登录的 token，在发新 token 时顺便删掉。
 - 每次核对密码都算一次 scrypt，不管有没有这个用户、有没有设过密码，所以从耗时看不出来。它在线程里算，同时最多四个，再有 32 个在排队时，新来的直接得到“正忙”，免得有人灌请求让大家都等。次数在核对之前就加上，所以同时发很多次也绕不过去。
 - 固定 token 和登录可以同时开，由同一个 `load_access_token` 认。
@@ -786,7 +787,7 @@ README 写明了这两点。
 - **一个订阅最多 200 个 URI**：重复的只算一次，超过就整个拒绝，错误是 `INVALID_PARAMS`，说明上限和收到的个数。数的是请求里写的，不是读得到的，否则从上限能试出哪些存在。200 是两页列表：一页最多 50 笔单，每笔有单据和时间线两个 URI。每个 URI 在订阅时要查一次库，重置后还要各发一次通知，所以要有上限。
 - **每次通知前**：`OutgoingMiddleware` 再查一遍，用的是 `guards.py` 里和读资源相同的检查。读不到了就不发。还读得到时，HTTP 下再验证 token：过期或已退出时，订阅以错误结束，提示换新 token 重新订阅。不结束的话，客户端会以为没有变化。顺序不能反：那个错误本身就说明有东西变了，所以读不到的人不管 token 怎样都什么也收不到。
 - **转交不会让人看不到单据**：可见规则是“有过任务的人一直看得到”。所以转交的人还会收到这笔单的通知，只是待办里没有它了。真正会失去权限的是被取消管理员角色和退出登录。
-- **怎么发现改动**：`Store.watch()` 看 `PRAGMA data_version`，和实时页面用同一个 `Watcher`，每 0.25 秒一次。变了才读 `audit_log` 里上次之后的行，由 `usecases/changes.py` 换成单据、待办和流程版本。业务改动和审计行同时提交，所以不会早于提交，回滚的预演也不会有通知。本进程和别的进程做的改动走同一条路。
+- **怎么发现改动**：`Store.watch()` 问数据库有没有新的提交，见 7.1 节，和实时页面用同一个 `Watcher`，每 0.25 秒一次。变了才读 `audit_log` 里上次之后的行，由 `usecases/changes.py` 换成单据、待办和流程版本。业务改动和审计行同时提交，所以不会早于提交，回滚的预演也不会有通知。本进程和别的进程做的改动走同一条路。
 - **一个进程只有一个在看**：打开的订阅轮流看，用一把锁。拿着锁的订阅结束了，下一个接着上次的位置看，不会漏，最多重复。没有人订阅就没有人看，server 停止时也没有要另外收尾的任务。一个 URI 都没答应的订阅不算在内。
 - **新来的只听到之后的改动**：第一个订阅从审计里最新的一行开始。已经有别人在订阅时，先把到这一刻为止的改动通知他们，新来的再加入。
 - **数据库重置之后**：位置记的是那一行的编号和时间，和实时页面一样，因为重置后编号从头开始。那一行不在了，或者时间不同，就说明重置过。这时说不出改了什么，所以每个订阅的每个 URI 都当作变了，各通知一次。发之前照样检查：重置后已经不存在或读不到的，什么也不发。
@@ -832,7 +833,17 @@ README 写明了这两点。
 
 **旧文件怎么升级。** `task_handovers`、`reminders`、`reminder_recipients`、`idempotency_keys`、`audit_log_stats`、`instance_routes`、`outbox` 和登录用的五张是后加的表。启动时缺哪张建哪张，所以旧文件可以直接用。`flowforge verify` 只读，不能建表，就用临时的空表代替缺的 `task_handovers` 和 `instance_routes`。它不读 `outbox`，所以缺了也不用代替。已有的表没有加列。索引也一样，启动时缺哪个建哪个，用 `CREATE INDEX IF NOT EXISTS`，所以不需要记录版本的表。检索用的 `instance_texts` 也在启动时补齐。升级以后还在跑旧代码的进程只改表单，不改检索文字。触发器 `drop_outdated_text` 会删掉过时的那一行，下次启动时补上。项目没有迁移工具，所以已有的表不能改，新的列放进新表，`tests/stored_schema.json` 守住这一点。真要改已有的表，旧文件只能用 `flowforge reset` 重建，里面的流程和单据会全部丢失。
 
-**并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个 `BEGIN IMMEDIATE` 事务，在事务里读状态、调内核、写回。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。换 PostgreSQL 时把这一步换成对实例行加锁，单靠这一条还不够，见 `docs/bench/postgres.md`。
+**并发。** stdio 下五个进程写同一个文件，HTTP 下是一个进程里的多个请求。它们共享同一笔单是产品本身的要求，经理要批的就是员工发起的那一笔，所以这份共享去不掉。串行化交给数据库：每次写工具调用是一个事务，先拿锁，再读状态、调内核、写回。在 SQLite 上它是 `BEGIN IMMEDIATE`，锁的是整个文件。两个财务同时批同一个或签任务时，后到的那个读到任务已不是 `pending`，返回 `INVALID_STATE`。SQLite 开 WAL，设忙等超时。等写锁的调用在 SQLite 里不排队，只是隔一会儿再试，所以同一个进程里的写事务先在 `Store` 里按先来后到排队，再去拿锁。进程之间仍由 SQLite 决定。
+
+**PostgreSQL。** 设了 `FLOWFORGE_DATABASE_URL` 就用它，驱动 psycopg 在可选依赖 `postgres` 里。两种库的差别都在 `store/backends.py`，`store` 的其余文件只写两边都懂的 SQL。
+
+- **锁哪一行**：改一笔单，先锁它在 `instances` 里的那一行（`FOR NO KEY UPDATE`），再读。发布和改草稿锁流程那一行。带幂等键的发起还没有行可锁，就按用户和键拿一把事务级的 advisory lock。改不同单据的调用互不等待，读的人谁也不等。登录相关的写入共用一把 advisory lock，因为它们很少，又互相依赖。
+- **顺序**：幂等键、流程、单据。`store` 里拿锁的函数都以 `lock` 开头，新的写用例必须先调它，再读要改的东西。SQLite 上这些函数什么也不做。
+- **等不到**：`lock_timeout` 和 SQLite 的忙等超时一样长。超时、死锁和串行化失败都变成 `StoreBusy`，agent 看到的是 `BUSY`。
+- **隔离级别**：写事务是 `READ COMMITTED`，所以拿到锁以后读到的是前一个人提交的结果。读事务是只读的 `REPEATABLE READ`，从头到尾看到同一个状态。
+- **单号**：来自序列 `request_numbers`。事务回滚后那个号就空着，SQLite 上不会空。
+- **存法**：文字列用 `C` 排序规则，顺序和 SQLite 一样。表单仍是 `JSON`，不是 `JSONB`，所以字段顺序和数字写法不变。PostgreSQL 不收 NUL 字符，存的时候换成 U+FFFF，读出来再换回去。
+- **没解决的**：见 `docs/bench/postgres.md`。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，密码和登录也一起清掉，演示前用。
 
@@ -851,7 +862,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 页面只读数据库，和 MCP server 没有直接联系。`flowforge watch` 单独起它，端口 8321。`flowforge serve-http` 也带着它，端口 8322。
 
-- **怎么知道有变化**：`store/feed.py` 的 `Watcher` 每 0.25 秒读一次 `PRAGMA data_version`。别的连接提交过，这个数就会变。一个进程里打开的页面再多，也只有一个在看，大家轮流。没有页面打开就没有人看。MCP 订阅用的是同一个类，见 6.9 节。MCP server 不用为页面做任何事。
+- **怎么知道有变化**：`store/feed.py` 的 `Watcher` 每 0.25 秒问一次 `Store.watch()`。SQLite 上读的是 `PRAGMA data_version`，别的连接提交过，这个数就会变。PostgreSQL 上比较 `pg_current_snapshot()`，同一台服务器上别的库有提交时它也会变，那就多读一次。一个进程里打开的页面再多，也只有一个在看，大家轮流。没有页面打开就没有人看。MCP 订阅用的是同一个类，见 6.9 节。MCP server 不用为页面做任何事。
 - **推送什么**：`/events` 的第一帧是 `snapshot`，也就是整块内容：最多 100 张单据，最新的 200 条动态，再加上最新的 200 条不是查询的动态（最多往回找一万行），所以查询再多也挤不掉真正的操作。之后是 `delta`，只有变了的单据、流程里变了的版本和新的动态。
 - **读几次库**：一次改动只读一次库，读出的一帧发给所有连接，见 `web/stream.py`。每秒最多四帧，中间的提交合并成一帧。跟不上的连接下次也只收到一帧合并好的。谁都可以带任意一个 `Last-Event-ID` 来连，所以内存里最多只留最近用过的 8 帧，落后太多的连接共用同一份 `snapshot`。
 - **断线之后**：帧的 `id` 是它包含的最新一行审计的编号。浏览器重连时带上 `Last-Event-ID`，就从那里接着发。错过 200 行以上，或者没有这个编号，就重发 `snapshot`。`delta` 的 `after` 是起点那一行的时间，和页面手里的对不上，说明数据库重置过，页面就重新开始。
@@ -930,13 +941,15 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | 层 | 怎么测 | 需要什么 |
 | --- | --- | --- |
 | `core` | 直接构造值，断言返回值 | 无数据库，无 SDK |
-| `usecases` 加 `store` | 临时 SQLite 文件 | 无 SDK |
+| `usecases` 加 `store` | 临时 SQLite 文件，或者 PostgreSQL 里临时的 schema | 无 SDK |
 | `calls`、`tools`、`server` | SDK 的进程内 `Client(server)` | 带或不带 `elicitation_callback`，`mode` 取 `auto` 和 `legacy` |
 | `http` 和 `web` | 起一个真的进程，用 SDK 的 HTTP 客户端和普通 HTTP 请求去连 | 空闲端口 |
 | `delivery` | 测试自己在 127.0.0.1 上起一个接收端，时钟由测试拨动。停止和日志用真的进程测 | 空闲端口 |
 | `signin` | 同上。用 SDK 自带的 OAuth 客户端走完整流程，测试代替人去提交登录页，其余规则用手写的请求一条一条试 | 空闲端口。时间靠改库里的过期时间，或者给 `SignIn` 一个假的时钟 |
 
-几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
+**两种库。** 要用数据库的测试都从 fixture `new_database` 拿到它。平时是临时的 SQLite 文件。`pytest --postgres` 时是 `FLOWFORGE_TEST_POSTGRES_URL` 那个库里的一个新 schema，每个测试一个，用完删掉。只在一种库上有意义的测试带标记 `sqlite` 或 `postgres`，并写明原因。`tests/test_concurrency.py` 先占住锁，等所有调用都在等了再放开，所以不靠运气碰出竞争。
+
+几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/databases.py` 是两种库在测试里的差别，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
 
 确认机制测两组：
 
@@ -987,6 +1000,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - 登录没有用 Claude Code 试过。手动试过的是：SDK 的 OAuth 客户端配真的 Chrome，两个人各一个会话，员工发起、经理批准；以及 MCP Inspector 2.20 的命令行方式。
 - Claude Code 对同一个地址的两个条目，会不会共用一次登录。它的文档只说“按端点保存登录”。演示文档因此让两个人各开一个会话，并写明共用时要先退出。
 - Claude Code 在非交互方式下不能登录，文档写明了。所以无人值守的验收仍然要用固定 token，或者先登录好再跑。
+- PostgreSQL 没有在压力下测过，只证明了同时来的调用不丢、不重。CI 里的 `postgres:16-alpine` 这一段写好了，还没有跑过。
 - 协议草案把客户端登记标成了过时，推荐客户端用一个网址当自己的编号。SDK 2.4.0 的 server 端只有登记，没有后一种。
 - `--public-url` 没有在真的 TLS 反向代理后面试过。自动测试只换 Host 头，看地址写得对不对。
 - 退出登录后，已经打开的订阅不会立刻断开，要到下一次该发通知、而且那个用户还读得到时才以错误结束，那条通知不会发出去（实测）。新的请求会得到 401。

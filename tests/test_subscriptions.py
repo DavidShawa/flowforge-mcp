@@ -14,11 +14,12 @@ from typing import Any
 import anyio
 import pytest
 from anyio import to_thread
+from databases import Location, NewDatabase, execute
 from definitions import PURCHASE, purchase
 from mcp import Client, MCPError, types
 from mcp.client.subscriptions import ListenNotSupportedError, Subscription, SubscriptionLost
 from mcp.server.subscriptions import ResourceUpdated
-from office import Office, execute, signed_in
+from office import Office, signed_in
 from test_cli import data, server
 from test_query_plans import statements
 from test_resources import (
@@ -266,8 +267,10 @@ async def test_who_may_no_longer_read_a_request_is_not_told_that_it_changes(
 
 
 @pytest.fixture(scope="module")
-def signing_in(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
-    path = tmp_path_factory.mktemp("signing-in") / "flowforge.db"
+def signing_in(
+    tmp_path_factory: pytest.TempPathFactory, new_database: NewDatabase
+) -> Iterator[tuple[str, Location]]:
+    path = new_database(tmp_path_factory.mktemp("signing-in"))
     with serving(path) as (url, _):
         Office(path).publish(purchase())
         yield url, path
@@ -275,7 +278,7 @@ def signing_in(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, 
 
 @pytest.mark.parametrize(("end", "user"), [("sign out", "dana"), ("expire", "maya")])
 async def test_a_subscription_ends_with_the_sign_in_that_opened_it(
-    signing_in: tuple[str, Path], end: str, user: str
+    signing_in: tuple[str, Location], end: str, user: str
 ) -> None:
     url, path = signing_in
 
@@ -302,7 +305,7 @@ async def test_a_subscription_ends_with_the_sign_in_that_opened_it(
 @pytest.mark.parametrize("is_signed_in", [True, False])
 @pytest.mark.parametrize("may_read", [True, False])
 async def test_a_change_of_something_hidden_is_not_told_whatever_became_of_the_token(
-    signing_in: tuple[str, Path], may_read: bool, is_signed_in: bool
+    signing_in: tuple[str, Location], may_read: bool, is_signed_in: bool
 ) -> None:
     """Not by a notice, and not by the error that ends a subscription either."""
     url, path = signing_in
@@ -386,6 +389,7 @@ def watched(filled: Office, monkeypatch: pytest.MonkeyPatch) -> WatchedStore:
     return WatchedStore(filled.path)
 
 
+@pytest.mark.sqlite(reason="there, a commit in any other database of the server counts too")
 async def test_an_idle_server_asks_no_table(watched: WatchedStore) -> None:
     async with clients(watched, "in process", "auto", (APPROVER,)) as one:
         maya = one[APPROVER]

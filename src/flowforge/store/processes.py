@@ -8,6 +8,7 @@ from sqlalchemy import ColumnElement, Row, func, insert, select, update
 
 from flowforge.core.definition import ProcessDefinition, ValidatedDefinition, VersionStatus
 from flowforge.core.errors import DomainError, ErrorCode
+from flowforge.store.backends import insert_if_new, lock_rows
 from flowforge.store.database import Tx
 from flowforge.store.schema import is_draft, process_versions, processes
 
@@ -56,6 +57,12 @@ def process_names(tx: Tx, *, unpublished: bool) -> dict[str, str]:
     if not unpublished:
         query = query.where(processes.c.current_version_id.is_not(None))
     return {row.key: row.name for row in tx.execute(query)}
+
+
+def lock_process(tx: Tx, key: str) -> None:
+    """Before the first look at a process whose versions are about to change. Without such a process
+    there is nothing to lock."""
+    lock_rows(tx, select(processes.c.key).where(processes.c.key == key), processes)
 
 
 def load_process(tx: Tx, key: str) -> ProcessRecord:
@@ -143,13 +150,12 @@ def _insert_version(tx: Tx, definition: ProcessDefinition, version_no: int) -> V
 def insert_process(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     """New process with version 1 as a draft. Raises INVALID_STATE when the key exists."""
     key = definition.key
-    if tx.scalar(select(processes.c.key).where(processes.c.key == key)):
+    if not insert_if_new(tx, processes, key=key, name=definition.name):
         raise DomainError(
             ErrorCode.INVALID_STATE,
             f"Process '{key}' already exists. Change its draft with update_process_draft. "
             "If it has no draft, call create_draft_from_published first.",
         )
-    tx.execute(insert(processes).values(key=key, name=definition.name))
     return _insert_version(tx, definition, 1)
 
 

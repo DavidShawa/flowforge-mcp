@@ -1,68 +1,21 @@
 PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit scale 1
 
-schema
-  missing      foreign keys that form a cycle: ['fk_department_manager', 'fk_process_current_version', 'fk_task_cancelled_by']
-  not partial  partial indexes: ['audit_log_by_task', 'audit_log_not_ok', 'instances_open', 'tasks_pending']
-  refused      trigger for outdated texts: syntax error at or near "NOT"
-
-functions of store/, as they are
-  refused      load_directory: function json_group_array(json) does not exist
-  same         process_names: SQLite 0.0 ms, PostgreSQL 0.5 ms
-  same         newest_instances: SQLite 0.3 ms, PostgreSQL 3.0 ms
-  same         next_instance_id: SQLite 0.1 ms, PostgreSQL 0.5 ms
-  refused      load_instances: operator does not exist: character varying = json
-  refused      load_notifications: operator does not exist: character varying = json
-  refused      load_reminders_of: operator does not exist: character varying = json
-  same         is_visible: SQLite 0.1 ms, PostgreSQL 0.7 ms
-  same         tasks_awaiting: SQLite 2.3 ms, PostgreSQL 10.3 ms
-  refused      find_instances, admin, text: function instr(character varying, character varying) does not exist
-  refused      find_instances, applicant, text: function instr(character varying, character varying) does not exist
-  same         find_instances, waiting_for_me: SQLite 24.7 ms, PostgreSQL 56.1 ms
-  same         find_instances, acted_on_by_me: SQLite 58.5 ms, PostgreSQL 77.7 ms
-  same         find_instances, running: SQLite 0.6 ms, PostgreSQL 1.0 ms
-  same         search_audit, one request: SQLite 0.2 ms, PostgreSQL 1.0 ms
-  same         search_audit, denied: SQLite 0.3 ms, PostgreSQL 3.8 ms
-  same         recent_decisions: SQLite 25.5 ms, PostgreSQL 214.7 ms
-  same         recent_decisions, none: SQLite 13.3 ms, PostgreSQL 14.2 ms
-  refused      save_instance: operator does not exist: character varying = json
-
-the same, with the names of the SQL functions translated
-  same         load_directory: SQLite 0.1 ms, PostgreSQL 1.2 ms
-  same         process_names: SQLite 0.0 ms, PostgreSQL 0.5 ms
-  same         newest_instances: SQLite 0.3 ms, PostgreSQL 2.8 ms
-  same         next_instance_id: SQLite 0.1 ms, PostgreSQL 0.5 ms
-  same         load_instances: SQLite 0.9 ms, PostgreSQL 3.9 ms
-  same         load_notifications: SQLite 0.2 ms, PostgreSQL 0.7 ms
-  same         load_reminders_of: SQLite 0.1 ms, PostgreSQL 1.4 ms
-  same         is_visible: SQLite 0.1 ms, PostgreSQL 0.7 ms
-  same         tasks_awaiting: SQLite 2.4 ms, PostgreSQL 10.4 ms
-  same         find_instances, admin, text: SQLite 8.9 ms, PostgreSQL 14.3 ms
-  same         find_instances, applicant, text: SQLite 0.3 ms, PostgreSQL 10.7 ms
-  same         find_instances, waiting_for_me: SQLite 25.0 ms, PostgreSQL 61.6 ms
-  same         find_instances, acted_on_by_me: SQLite 57.3 ms, PostgreSQL 87.2 ms
-  same         find_instances, running: SQLite 0.6 ms, PostgreSQL 1.0 ms
-  same         search_audit, one request: SQLite 0.2 ms, PostgreSQL 1.0 ms
-  same         search_audit, denied: SQLite 0.3 ms, PostgreSQL 2.8 ms
-  same         recent_decisions: SQLite 25.8 ms, PostgreSQL 213.9 ms
-  same         recent_decisions, none: SQLite 13.5 ms, PostgreSQL 13.8 ms
-  same         save_instance: SQLite 0.6 ms, PostgreSQL 6.8 ms
-
-details
-  runs         collation: en_US.utf8
-  runs         it_b, ita, B and a in order: a B ita it_b
-  runs         the same in the order of SQLite: B a it_b ita
-  runs         type of audit_log.id: integer, nextval('audit_log_id_seq'::regclass)
-  runs         type of a JSON value in Python: list
-  runs         json_agg of no rows: NoneType
-  refused      DISTINCT on a JSON column: could not identify an equality operator for type json
-  refused      BEGIN IMMEDIATE: syntax error at or near "IMMEDIATE"
-  refused      PRAGMA data_version: syntax error at or near "PRAGMA"
-  refused      a text with a NUL character: PostgreSQL text fields cannot contain NUL (0x00) bytes
-  refused      next audit row after copied rows: duplicate key value violates unique constraint "audit_log_pkey"
-
-two transactions
-  both win     two approvals of one task: both saw ['pending', 'pending'], stored: frank
-  kept apart   the same with FOR UPDATE: could not obtain lock on row in relation "instances"
-  the same id  next_instance_id in two transactions: ['REQ-100001', 'REQ-100001']
-  a gap        a reader of the log after the second of two commits first: ids 1000001 and 1000002. The newest is 1000002, rows with 1000001: 0
-  refused      five first starts at once: 40 of 50 starts failed: ['duplicate key value violates unique constraint "pg_type_typname_nsp_index"']
+same       load_directory: SQLite 0.2 ms, PostgreSQL 1.5 ms
+same       process_names: SQLite 0.0 ms, PostgreSQL 0.5 ms
+same       newest_instances: SQLite 0.1 ms, PostgreSQL 3.1 ms
+same       next_instance_id: SQLite 0.0 ms, PostgreSQL 0.5 ms
+same       load_instances: SQLite 0.9 ms, PostgreSQL 4.0 ms
+same       load_notifications: SQLite 0.1 ms, PostgreSQL 0.7 ms
+same       load_reminders_of: SQLite 0.1 ms, PostgreSQL 1.4 ms
+same       is_visible: SQLite 0.1 ms, PostgreSQL 0.7 ms
+same       tasks_awaiting: SQLite 3.2 ms, PostgreSQL 9.6 ms
+same       find_instances, admin, text: SQLite 8.9 ms, PostgreSQL 12.3 ms
+same       find_instances, applicant, text: SQLite 0.3 ms, PostgreSQL 11.2 ms
+same       find_instances, waiting_for_me: SQLite 25.5 ms, PostgreSQL 56.4 ms
+same       find_instances, acted_on_by_me: SQLite 59.2 ms, PostgreSQL 69.6 ms
+same       find_instances, running: SQLite 0.6 ms, PostgreSQL 1.1 ms
+same       search_audit, one request: SQLite 0.2 ms, PostgreSQL 1.1 ms
+same       search_audit, denied: SQLite 0.3 ms, PostgreSQL 3.1 ms
+same       recent_decisions: SQLite 26.4 ms, PostgreSQL 183.6 ms
+same       recent_decisions, none: SQLite 13.7 ms, PostgreSQL 16.1 ms
+same       save_instance: SQLite 0.7 ms, PostgreSQL 7.7 ms

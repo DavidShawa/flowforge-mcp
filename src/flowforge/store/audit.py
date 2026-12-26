@@ -10,8 +10,9 @@ from sqlalchemy import ColumnElement, and_, func, insert, or_, select
 
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
+from flowforge.store.backends import any_case, unindexed
 from flowforge.store.database import Tx
-from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task, unindexed
+from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task
 
 Outcome = Literal["ok", "denied", "failed", "confirmation_required", "declined"]
 TargetType = Literal["process", "instance", "task"]
@@ -126,11 +127,10 @@ def search_audit(
         target = audit_log.c.target_id
         # A refused call on a task has the task as its target, as the caller typed it. So the case
         # does not matter. U is the letter after T.
-        any_case = func.lower(target)
         of_its_tasks = and_(
             on_a_task,
-            any_case >= func.lower(f"{instance_id}-T"),
-            any_case < func.lower(f"{instance_id}-U"),
+            any_case(target) >= func.lower(f"{instance_id}-T"),
+            any_case(target) < func.lower(f"{instance_id}-U"),
         )
         of_itself = and_(audit_log.c.target_type == "instance", target == instance_id)
         where.append(or_(of_itself, of_its_tasks))

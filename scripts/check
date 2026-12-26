@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Runs every check at once: the tests in five groups, mypy and ruff. Exits 1 if any of them fails.
+# With FLOWFORGE_TEST_POSTGRES_URL=postgresql+psycopg://USER:PASSWORD@HOST/DATABASE, a sixth group
+# runs the tests that need a database again, on that one. Every test makes its own schema there and
+# drops it. The role has to be a superuser.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -7,6 +10,8 @@ group_1=() group_2=() group_3=() group_4=() group_5=()
 for file in tests/test_*.py; do
     case "$(basename "$file")" in
         test_sign_in.py) group_5+=("$file") ;;
+        # With test_store.py and not beside it: both open many of the 100 connections of a new server.
+        test_concurrency.py) group_2+=("$file") ;;
         test_c*) group_1+=("$file") ;;
         test_s* | test_u*) group_2+=("$file") ;;
         test_b* | test_d* | test_e* | test_f* | test_r*) group_3+=("$file") ;;
@@ -27,6 +32,13 @@ start "tests 2" uv run pytest -q "${group_2[@]}"
 start "tests 3" uv run pytest -q "${group_3[@]}"
 start "tests 4" uv run pytest -q "${group_4[@]}"
 start "tests 5" uv run pytest -q "${group_5[@]}"
+if [[ -n ${FLOWFORGE_TEST_POSTGRES_URL:-} ]]; then  # in three parts, because it takes the longest
+    start "tests 6a, on PostgreSQL" uv run pytest -q --postgres "${group_2[@]}"
+    start "tests 6b, on PostgreSQL" uv run pytest -q --postgres "${group_1[@]}" "${group_5[@]}"
+    start "tests 6c, on PostgreSQL" uv run pytest -q --postgres "${group_3[@]}" "${group_4[@]}"
+else
+    echo "skipped tests 6, on PostgreSQL: FLOWFORGE_TEST_POSTGRES_URL is not set"
+fi
 start "mypy" uv run mypy
 start "ruff check" uv run ruff check
 start "ruff format" uv run ruff format --check

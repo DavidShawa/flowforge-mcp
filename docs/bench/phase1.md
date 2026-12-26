@@ -64,7 +64,7 @@ From the profiles in `limits` of [after-1.6.json](after-1.6.json), and from a sa
 - **Long runs.** Each run took 20 seconds. Nobody watched the memory or the write-ahead log over hours.
 - **Many servers on one file.** The queue for writers works inside one process. Two processes were tried, with one of them under full load, and the other one waited 134 ms at most. Five busy ones were not tried.
 - **Real agents under load.** The clients are scripts. They call tools, but no language model reads the answers.
-- **PostgreSQL.** The server does not run on it. [postgres.md](postgres.md) lists what a port has to change.
+- **PostgreSQL.** The server did not run on it then. It does now, see [postgres.md](postgres.md), but nobody has measured it under load.
 
 ## How to repeat it
 

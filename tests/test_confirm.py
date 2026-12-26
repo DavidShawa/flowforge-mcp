@@ -1,16 +1,15 @@
 import json
 import logging
-import sqlite3
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import accept_ok_rows, dump, execute, has_writer, refuse_ok_rows
 from mcp import Client, types
-from office import dump, execute
 
 from flowforge import usecases
 from flowforge.__main__ import find_principal
@@ -255,8 +254,9 @@ async def test_a_crash_before_the_question_stays_inside_the_envelope(
             store, "maya", "approve_request", {"task_id": "REQ-0001-T2"}, Person(), mode=mode
         )
     assert code(envelope) == "INTERNAL_ERROR"
-    assert "no such table" not in json.dumps(envelope)
-    assert "no such table" in caplog.text
+    no_table = "no such table|does not exist"
+    assert not re.search(no_table, json.dumps(envelope))
+    assert re.search(no_table, caplog.text)
     assert outcomes(store) == [("failed", "INTERNAL_ERROR")]
 
 
@@ -308,17 +308,14 @@ async def test_a_token_that_expires_while_the_write_waits_is_refused(
     arguments = {"task_id": task}
     arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
     locked_reads = 0
+    # On SQLite the preview holds a lock too, so the first look under a lock is the preview's.
+    looks_in_time = 1 if isinstance(path, Path) else 0
 
     def clock() -> datetime:
-        """In time until the write has its lock. The first look at the time under a lock is the
-        preview's, which holds one too."""
+        """In time until the write has its lock."""
         nonlocal locked_reads
-        with closing(sqlite3.connect(path, timeout=0, isolation_level=None)) as other:
-            try:
-                other.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
-                locked_reads += 1
-        return NOON + timedelta(minutes=11 if locked_reads > 1 else 9)
+        locked_reads += has_writer(path)
+        return NOON + timedelta(minutes=11 if locked_reads > looks_in_time else 9)
 
     server = build_server(App(store, find_principal(store, UserId("maya")), clock))
     async with Client(server) as client:
@@ -326,7 +323,7 @@ async def test_a_token_that_expires_while_the_write_waits_is_refused(
 
     assert envelope is not None and code(envelope) == "CONFIRMATION_INVALID"
     assert "without confirmation_token" in envelope["error"]["message"]
-    assert locked_reads > 1
+    assert locked_reads > looks_in_time
     assert status(store, task) == "pending"
 
 
@@ -395,15 +392,11 @@ async def test_a_token_survives_a_failed_attempt(store: Store, path: Path) -> No
     arguments = {"task_id": request(store)}
     arguments["confirmation_token"] = await token_for(store, "maya", "approve_request", arguments)
 
-    execute(
-        path,
-        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
-        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
-    )
+    refuse_ok_rows(path)
     assert code(await call(store, "maya", "approve_request", arguments)) == "INTERNAL_ERROR"
     assert status(store, arguments["task_id"]) == "pending"
 
-    execute(path, "DROP TRIGGER no_ok_rows")
+    accept_ok_rows(path)
     assert (await call(store, "maya", "approve_request", arguments))["ok"]
 
 

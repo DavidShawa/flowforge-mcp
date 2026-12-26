@@ -4,8 +4,9 @@ import re
 from typing import Any
 
 import pytest
+from databases import execute
 from definitions import PURCHASE
-from office import Office, execute
+from office import Office
 from sqlalchemy import text
 
 from flowforge.examples import load_example

@@ -190,7 +190,7 @@ BPMN 命名的 JSON，用 Pydantic 定义结构。不承诺与 Camunda 等引擎
 - 语言：Python 3.11+，用 uv 管理依赖
 - MCP：官方 MCP Python SDK 2.x（`MCPServer`，即 1.x 的 FastMCP），支持 stdio 和 Streamable HTTP
 - Web 层：FastAPI，用于实时页面和 REST
-- 数据：SQLite + SQLAlchemy，一个文件，一台机器。现在的代码不能直接用 PostgreSQL。在 PostgreSQL 16 上试过，要改的地方列在 `docs/bench/postgres.md`，还没有动手
+- 数据：SQLAlchemy。默认是一个 SQLite 文件，一台机器。设了 `FLOWFORGE_DATABASE_URL` 就用 PostgreSQL 16，驱动在可选依赖 `postgres` 里。两种库跑同一套测试，差别列在 `docs/bench/postgres.md`
 - 校验与结构化输出：Pydantic 定义全部工具入参与出参，统一返回 `ok / data / error{code, message}`
 - 测试：pytest
 - 部署：Docker + docker-compose。手动测过一次：镜像能构建，容器正常启动，一张单能在里面走完，重启后数据还在。CI 用 `scripts/check-image` 构建镜像、启动容器并检查 `/health`

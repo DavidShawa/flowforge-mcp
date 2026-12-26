@@ -9,9 +9,10 @@ from typing import Any
 
 import anyio
 import pytest
+from databases import execute, held
 from definitions import PURCHASE, purchase
 from mcp import Client, MCPError, types
-from office import Office, execute, over_http, signed_in
+from office import Office, over_http, signed_in
 
 from flowforge.__main__ import find_principal
 from flowforge.calls import App
@@ -373,7 +374,7 @@ async def test_nothing_is_shown_without_its_audit_row(filled: Office, path: Path
     rows = len(audit(filled.store))
     impatient = Store(path, busy_timeout=0.05)
     async with clients(impatient, "in process", "auto", ("dana",)) as one:
-        with filled.store.write():
+        with held(path):
             for uri in (REQUEST, INBOX):  # one that dana may read, and one that is refused
                 busy = await refusal(one["dana"], uri)
                 assert busy.code == types.INTERNAL_ERROR

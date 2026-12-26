@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from office import dump
+from databases import dump
 
 from bench import crowd, dataset, load, race, seed
 from bench.callers import answer
@@ -14,8 +14,8 @@ from bench.dataset import GIGABYTE, Dataset, Refused
 from flowforge.store import load_directory
 
 ROOT = Path(__file__).parent.parent
-STATS = 'INSERT INTO "audit_log_stats"'
-OUTBOX = 'INSERT INTO "outbox"'
+STATS = "audit_log_stats: "
+OUTBOX = "outbox: "
 
 
 def without_durations(made: Dataset) -> list[str]:

@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import environment, execute
 from definitions import PURCHASE, purchase
-from office import Office, execute
+from office import Office
 
 from flowforge import web
 from flowforge.core.definition import ProcessDefinition
@@ -549,7 +550,7 @@ def test_the_steps_that_wait_are_those_that_get_instance_shows_in_the_same_order
 def page(empty_office: Office) -> Iterator[str]:
     process = subprocess.Popen(
         [sys.executable, "-m", "flowforge", "watch", "--port", "0"],
-        env=os.environ | {"FLOWFORGE_DB": str(empty_office.path)},
+        env=os.environ | environment(empty_office.path),
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -589,7 +590,7 @@ def test_watch_says_when_its_port_is_taken(tmp_path: Path) -> None:
         port = str(taken.getsockname()[1])
         result = subprocess.run(
             [sys.executable, "-m", "flowforge", "watch", "--port", port],
-            env=os.environ | {"FLOWFORGE_DB": str(tmp_path / "flowforge.db")},
+            env=os.environ | environment(tmp_path / "flowforge.db"),
             capture_output=True,
             text=True,
             timeout=20,
@@ -611,6 +612,7 @@ def test_every_tool_has_words_in_both_languages() -> None:
     assert [tool for tool in POLICY if words.count(f"    {tool}: [") != 2] == []
 
 
+@pytest.mark.sqlite(reason="PostgreSQL refuses to store it")
 def test_a_draft_that_an_earlier_version_saved_with_infinity_is_shown_and_can_be_replaced(
     empty_office: Office,
 ) -> None:

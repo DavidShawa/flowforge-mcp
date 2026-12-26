@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -7,8 +8,8 @@ from typing import Any
 
 import anyio
 import pytest
+from databases import execute, held, refuse_ok_rows
 from mcp import Client
-from office import execute
 
 from flowforge import usecases
 from flowforge.__main__ import find_principal
@@ -249,11 +250,7 @@ async def test_a_malformed_definition_comes_back_in_the_envelope(store: Store) -
 async def test_the_change_is_rolled_back_when_its_audit_row_cannot_be_written(
     store: Store, path: Path
 ) -> None:
-    execute(
-        path,
-        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
-        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
-    )
+    refuse_ok_rows(path)
     failed = await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
     assert failed["error"]["code"] == "INTERNAL_ERROR"
     missing = await call(store, "alice", "validate_process", process_key="purchase_approval")
@@ -272,7 +269,8 @@ async def test_an_unexpected_exception_is_logged_and_audited_but_not_shown(
         "message": "The server failed unexpectedly and changed nothing. Its log has the details.",
         "details": None,
     }
-    assert "no such table" in caplog.text and "Traceback" in caplog.text
+    assert "Traceback" in caplog.text
+    assert re.search("no such table|does not exist", caplog.text)
     [entry] = audit(store)
     assert (entry.outcome, entry.error_code) == ("failed", "INTERNAL_ERROR")
     assert (entry.target_type, entry.target_id) == ("process", "purchase_approval")
@@ -292,7 +290,7 @@ async def test_a_busy_database_is_reported_in_the_envelope(
 ) -> None:
     await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
     impatient = Store(path, busy_timeout=0.05)
-    with caplog.at_level(logging.ERROR), store.write():
+    with caplog.at_level(logging.ERROR), held(path):
         busy = await call(impatient, "alice", tool, **ARGUMENTS[tool])
 
     assert busy["error"] == BUSY
@@ -325,7 +323,7 @@ async def test_a_refusal_is_not_given_while_its_audit_row_has_to_wait(
     await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
     before = len(audit(store))
     impatient = Store(path, busy_timeout=0.05)
-    with caplog.at_level(logging.ERROR), store.write():
+    with caplog.at_level(logging.ERROR), held(path):
         busy = await call(impatient, user, tool, **arguments)
     assert busy["error"] == BUSY
     [record] = caplog.records
@@ -368,11 +366,7 @@ async def test_a_long_look_up_makes_nobody_wait(
 
 async def test_a_look_up_without_its_audit_row_gives_no_data(store: Store, path: Path) -> None:
     await call(store, "alice", "create_process", **ARGUMENTS["create_process"])
-    execute(
-        path,
-        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
-        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
-    )
+    refuse_ok_rows(path)
     failed = await call(store, "alice", "get_process", process_key="purchase_approval")
     assert failed["error"]["code"] == "INTERNAL_ERROR"
     assert (audit(store)[-1].tool, audit(store)[-1].outcome) == ("get_process", "failed")
@@ -402,7 +396,7 @@ async def test_a_busy_call_is_audited_when_the_lock_is_free_again(
     @contextmanager
     def busy_once() -> Iterator[Tx]:
         monkeypatch.undo()
-        with store.write(), attempts() as tx:
+        with held(path), attempts() as tx:
             yield tx
 
     monkeypatch.setattr(impatient, "write", busy_once)

@@ -9,11 +9,13 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from getpass import getpass
+from importlib.util import find_spec
 from pathlib import Path
 from random import sample
 from urllib.parse import urlsplit
 
-from sqlalchemy.exc import DatabaseError
+from sqlalchemy import URL, make_url
+from sqlalchemy.exc import ArgumentError, DatabaseError, OperationalError
 
 from flowforge.calls import App
 from flowforge.core.directory import Principal, UserId
@@ -22,6 +24,7 @@ from flowforge.identity import read_tokens
 from flowforge.server import build_server
 from flowforge.signin import UnfitPassword, set_password
 from flowforge.store import (
+    POSTGRES_DRIVER,
     SignInEvent,
     SignInEventName,
     Store,
@@ -53,6 +56,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         prog="flowforge",
         description="Demo MCP server: an agent builds approval workflows, then runs them.",
         epilog="FLOWFORGE_DB names the SQLite file. The default is flowforge.db in this directory. "
+        "FLOWFORGE_DATABASE_URL names a PostgreSQL database to use instead, as "
+        "postgresql+psycopg://USER:PASSWORD@HOST/DATABASE. "
         "FLOWFORGE_CONFIRM=token makes the MCP servers confirm with tokens, whatever the client "
         "supports. FLOWFORGE_TOKENS gives serve-http fixed bearer tokens for scripts, besides "
         "sign-in, as alice=TOKEN,dana=TOKEN. FLOWFORGE_WEBHOOK_URL and FLOWFORGE_WEBHOOK_SECRET "
@@ -148,12 +153,44 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     arguments = parser.parse_args(argv)
 
-    path = Path(os.environ.get("FLOWFORGE_DB") or "flowforge.db")
-    store = Store(path)
+    location = read_location()
+    store = Store(location)
+    try:
+        run(arguments, location, store)
+    except OperationalError as error:
+        if isinstance(location, Path):
+            raise
+        sys.exit(f"flowforge: {store.name} cannot be used: {error.orig}")
+
+
+def read_location() -> Path | URL:
+    """Complaints never repeat the URL, because it has a password in it."""
+    written = os.environ.get("FLOWFORGE_DATABASE_URL")
+    if not written:
+        return Path(os.environ.get("FLOWFORGE_DB") or "flowforge.db")
+    try:
+        url = make_url(written)
+    except (ArgumentError, ValueError):
+        url = None
+    if url is None or url.drivername not in ("postgresql", POSTGRES_DRIVER) or not url.database:
+        sys.exit(
+            "flowforge: FLOWFORGE_DATABASE_URL is not the URL of a PostgreSQL database, such as "
+            f"{POSTGRES_DRIVER}://USER:PASSWORD@HOST/DATABASE. For an SQLite file, set "
+            "FLOWFORGE_DB instead."
+        )
+    if not find_spec("psycopg"):
+        sys.exit(
+            "flowforge: FLOWFORGE_DATABASE_URL needs the driver of PostgreSQL. Install flowforge "
+            "with the extra 'postgres', such as with: uv sync --extra postgres"
+        )
+    return url.set(drivername=POSTGRES_DRIVER)
+
+
+def run(arguments: argparse.Namespace, location: Path | URL, store: Store) -> None:
     match arguments.command:
         case "reset":
             store.reset()
-            print(f"Reset {path}.")
+            print(f"Reset {store.name}.")
         case "set-password":
             store.initialize()
             change_password(store, arguments.user)
@@ -171,12 +208,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             store.initialize()
             resend(store, None if arguments.all_failed else set(arguments.ids))
         case "verify":
-            verify(path, arguments.sample)
+            verify(location, arguments.sample)
         case "watch":
             from flowforge import web  # the MCP servers start faster without it
 
             store.initialize()
-            print(f"Watching {path}.")
+            print(f"Watching {store.name}.")
             try:
                 web.serve(store, arguments.port)
             except OSError as error:
@@ -184,7 +221,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         case "serve":
             serve(store)
         case "serve-http":
-            print(f"Serving {path}.")
+            print(f"Serving {store.name}.")
             serve_http(
                 store,
                 arguments.host,
@@ -364,13 +401,14 @@ def at_least_one(text: str) -> int:
     return int(text)
 
 
-def verify(path: Path, size: int | None) -> None:
-    if not path.is_file():
-        sys.exit(f"flowforge: there is no file {path}. FLOWFORGE_DB names the file to verify.")
+def verify(location: Path | URL, size: int | None) -> None:
+    if isinstance(location, Path) and not location.is_file():
+        sys.exit(f"flowforge: there is no file {location}. FLOWFORGE_DB names the file to verify.")
+    store = Store(location, read_only=True)
     verdicts: list[Verdict] = []
     try:
         # One transaction, so that a server can go on working and every request is of one moment.
-        with Store(path, read_only=True).read() as tx:
+        with store.read() as tx:
             ids = all_instances(tx)
             total = len(ids)
             if size is not None and size < total:
@@ -381,10 +419,10 @@ def verify(path: Path, size: int | None) -> None:
             seconds = time.perf_counter() - began
     except DatabaseError as error:
         sys.exit(
-            f"flowforge: {path} cannot be verified: {error.orig}. If an older version made this "
-            "file, start a server on it once, which adds the tables that it lacks."
+            f"flowforge: {store.name} cannot be verified: {error.orig}. If an older version made "
+            "it, start a server on it once, which adds the tables that it lacks."
         )
-    print(f"Replayed {len(ids):,} of {total:,} requests in {path}.")
+    print(f"Replayed {len(ids):,} of {total:,} requests in {store.name}.")
     print("\n".join(verification_lines(verdicts)))
     if verdicts:
         print(f"{len(verdicts) / seconds:,.0f} requests per second, in {seconds:.1f} s.")

@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from databases import Location, connected, dump, dump_file, execute, held, refuse_ok_rows
 from definitions import PURCHASE, purchase
 from mcp import Client, MCPError, types
-from office import Office, agree, dump, execute, over_http, signed_in
+from office import Office, agree, over_http, signed_in
 from opentelemetry import trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
@@ -53,9 +54,13 @@ class Row:
         return str(found)
 
 
-def rows(path: Path) -> list[Row]:
+def _decoded(stages: Any) -> Any:
+    return json.loads(stages) if isinstance(stages, str) else stages  # as the driver gives it
+
+
+def rows(path: Location) -> list[Row]:
     """Oldest first, and never an audit row without its stats or the other way round."""
-    with closing(sqlite3.connect(path)) as conn:
+    with connected(path) as conn:
         ids = [
             conn.execute(f"SELECT {column} FROM {table} ORDER BY 1").fetchall()
             for column, table in (("id", "audit_log"), ("audit_id", "audit_log_stats"))
@@ -65,7 +70,7 @@ def rows(path: Path) -> list[Row]:
             "SELECT tool, outcome, error_code, stages, protocol_version, transport, client_name, "
             "result_bytes FROM audit_log JOIN audit_log_stats ON audit_id = id ORDER BY id"
         ).fetchall()
-    return [Row(*row[:3], json.loads(row[3]), *row[4:]) for row in found]
+    return [Row(*row[:3], _decoded(row[3]), *row[4:]) for row in found]
 
 
 @contextmanager
@@ -291,9 +296,9 @@ async def test_resources_and_prompts(waiting: Store, path: Path, transport: str,
 class BusyOnce(Store):
     """Another process holds the file when this one wants to `write` or `preview` first."""
 
-    def __init__(self, path: Path, first: str) -> None:
+    def __init__(self, path: Location, first: str) -> None:
         super().__init__(path, busy_timeout=0.05)
-        self._other, self._first = Store(path), first
+        self._path, self._first = path, first
         self.waited_ms = 0.0
 
     @contextmanager
@@ -301,7 +306,7 @@ class BusyOnce(Store):
         begin = getattr(super(), kind)
         if self._first == kind:
             self._first = ""
-            with self._other.write():
+            with held(self._path):
                 began = time.perf_counter()
                 try:
                     with begin() as tx:
@@ -357,11 +362,7 @@ async def test_a_busy_database(
 
 
 async def test_a_change_that_was_rolled_back_did_not_write(waiting: Store, path: Path) -> None:
-    execute(
-        path,
-        "CREATE TRIGGER no_ok_rows BEFORE INSERT ON audit_log WHEN NEW.outcome = 'ok' "
-        "BEGIN SELECT RAISE(ABORT, 'disk trouble'); END",
-    )
+    refuse_ok_rows(path)
     async with client_of(waiting, "dana") as dana:
         with one_more(path) as seen:
             await dana.call_tool("remind_approvers", {"instance_id": "REQ-0001"})
@@ -409,24 +410,25 @@ async def test_nothing_that_was_said_in_a_call_is_stored_here(waiting: Store, pa
     assert len(rows(path)) == 9
     assert rows(path)[-1].outcome == "ok"
     assert {row.client_name for row in rows(path)} == {"n" * MAX_NAME}
-    stored = [line for line in dump(path) if line.startswith('INSERT INTO "audit_log_stats"')]
+    stored = [line for line in dump(path) if line.startswith("audit_log_stats:")]
     assert len(stored) == 9
     said = [secret, *tokens, *TOKENS, "Oscilloscope", "REQ-", PURCHASE]
     assert [word for word in said if any(word in line for line in stored)] == []
     assert any(secret in line for line in dump(path)), "the calls did store it elsewhere"
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 def test_a_file_from_before_the_stages_gets_their_table_and_keeps_working(
     office: Office, path: Path
 ) -> None:
     office.buy()
-    complete = {line for line in dump(path) if line.startswith("CREATE")}
+    complete = {line for line in dump_file(path) if line.startswith("CREATE")}
     execute(path, "DROP TABLE audit_log_stats")
-    before = [line for line in dump(path) if "audit_log" in line]
+    before = [line for line in dump_file(path) if "audit_log" in line]
 
     upgraded = Office(path)
-    assert {line for line in dump(path) if line.startswith("CREATE")} == complete
-    assert set(before) <= set(dump(path))
+    assert {line for line in dump_file(path) if line.startswith("CREATE")} == complete
+    assert set(before) <= set(dump_file(path))
 
     upgraded.approve("maya")
     log = upgraded.ok("alice", "get_audit_log")["rows"]

@@ -17,9 +17,9 @@ from typing import Any
 
 import definitions
 import pytest
-from office import dump, execute
+from databases import Location, NewDatabase, connected, dump, dump_file, execute
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError, StatementError
 
 from flowforge.core.definition import ProcessDefinition, Scalar, ValidatedDefinition
 from flowforge.core.directory import Role, UserId
@@ -46,7 +46,7 @@ from flowforge.store import (
     StoreBusy,
     Tx,
     UsedKey,
-    database,
+    backends,
     find_confirmation,
     find_instances,
     find_key,
@@ -165,9 +165,11 @@ def test_initialize_again_keeps_existing_rows_and_restores_missing_ones(
     with store.write() as tx:
         insert_audit(tx, audit("kept"))
     before = dump(path)
-    with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("DELETE FROM users WHERE id = 'olivia'")
-        conn.execute("UPDATE users SET name = 'Renamed' WHERE id = 'dana'")
+    execute(
+        path,
+        "DELETE FROM users WHERE id = 'olivia'",
+        "UPDATE users SET name = 'Renamed' WHERE id = 'dana'",
+    )
 
     store.initialize()
 
@@ -197,10 +199,10 @@ def test_a_change_to_the_company_is_seen_at_once_and_a_reset_undoes_it(
 INITIALIZE_ROUNDS = 10
 
 
-def initialize_repeatedly(directory: Path, barrier: Barrier) -> None:
+def initialize_all(locations: list[Location], barrier: Barrier) -> None:
     try:
-        for number in range(INITIALIZE_ROUNDS):
-            store = Store(directory / f"race-{number}" / "flowforge.db")
+        for location in locations:
+            store = Store(location)
             barrier.wait(timeout=30)
             store.initialize()
     except BaseException:
@@ -208,12 +210,10 @@ def initialize_repeatedly(directory: Path, barrier: Barrier) -> None:
         raise
 
 
-def initialize_from_five_processes(directory: Path) -> None:
+def initialize_from_five_processes(locations: list[Location]) -> None:
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(5)
-    workers = [
-        context.Process(target=initialize_repeatedly, args=(directory, barrier)) for _ in range(5)
-    ]
+    workers = [context.Process(target=initialize_all, args=(locations, barrier)) for _ in range(5)]
     for worker in workers:
         worker.start()
     for worker in workers:
@@ -221,14 +221,20 @@ def initialize_from_five_processes(directory: Path) -> None:
     assert [worker.exitcode for worker in workers] == [0] * 5
 
 
-def test_five_processes_initialize_one_missing_file_at_once(tmp_path: Path, path: Path) -> None:
-    initialize_from_five_processes(tmp_path)
+def test_five_processes_initialize_one_missing_database_at_once(
+    new_database: NewDatabase, tmp_path: Path, path: Location
+) -> None:
+    locations = [new_database(tmp_path / f"race-{n}") for n in range(INITIALIZE_ROUNDS)]
+    initialize_from_five_processes(locations)
     Store(path).initialize()
     once = dump(path)
-    for number in range(INITIALIZE_ROUNDS):
-        assert dump(tmp_path / f"race-{number}" / "flowforge.db") == once
+    for location in locations:
+        assert dump(location) == once
+        if isinstance(location, Path):
+            assert dump_file(location) == dump_file(path)
 
 
+@pytest.mark.sqlite(reason="it waits for readers on PostgreSQL, see test_concurrency.py")
 def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, path: Path) -> None:
     fresh = dump(path)
     inode = path.stat().st_ino
@@ -265,16 +271,17 @@ def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, 
     assert audited_tools(store) == ["new"]
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 def test_a_file_from_before_transfers_reminders_and_keys_gets_their_tables(
     store: Store, path: Path
 ) -> None:
-    complete = sorted(dump(path))
+    complete = sorted(dump_file(path))
     with closing(sqlite3.connect(path)) as conn, conn:
         for table in ("reminder_recipients", "reminders", "task_handovers", "idempotency_keys"):
             conn.execute(f"DROP TABLE {table}")
-    assert sorted(dump(path)) != complete
+    assert sorted(dump_file(path)) != complete
     store.initialize()
-    assert sorted(dump(path)) == complete
+    assert sorted(dump_file(path)) == complete
 
 
 def from_before_indexes_and_texts(directory: Path, source: Path) -> Path:
@@ -302,13 +309,14 @@ def fill(store: Store) -> None:
         insert_audit(tx, AuditEntry(NOW, DANA, "approve", "task", "REQ-0001-T1", "denied"))
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 def test_a_file_from_before_the_indexes_and_texts_gets_them_and_keeps_its_rows(
     store: Store, path: Path, tmp_path: Path
 ) -> None:
     fill(store)
-    complete = sorted(dump(path))
+    complete = sorted(dump_file(path))
     old = from_before_indexes_and_texts(tmp_path / "old", path)
-    missing = set(complete) - set(dump(old))
+    missing = set(complete) - set(dump_file(old))
     assert {line.split("(")[0].strip() for line in missing if "INDEX" not in line} == {
         "CREATE TABLE instance_texts",
         'INSERT INTO "instance_texts" VALUES',
@@ -318,19 +326,21 @@ def test_a_file_from_before_the_indexes_and_texts_gets_them_and_keeps_its_rows(
     assert any(line.startswith("CREATE INDEX") for line in missing)
     for _ in range(2):
         Store(old).initialize()
-        assert sorted(dump(old)) == complete
+        assert sorted(dump_file(old)) == complete
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 def test_five_processes_add_the_indexes_and_texts_to_one_old_file_at_once(
     store: Store, path: Path, tmp_path: Path
 ) -> None:
     fill(store)
-    for number in range(INITIALIZE_ROUNDS):
+    old = [
         from_before_indexes_and_texts(tmp_path / f"race-{number}", path)
-    initialize_from_five_processes(tmp_path)
-    for number in range(INITIALIZE_ROUNDS):
-        upgraded = tmp_path / f"race-{number}" / "flowforge.db"
-        assert sorted(dump(upgraded)) == sorted(dump(path))
+        for number in range(INITIALIZE_ROUNDS)
+    ]
+    initialize_from_five_processes(list(old))
+    for upgraded in old:
+        assert sorted(dump_file(upgraded)) == sorted(dump_file(path))
 
 
 def test_a_request_that_older_code_wrote_after_the_upgrade_gets_its_text_at_the_next_start(
@@ -343,6 +353,7 @@ def test_a_request_that_older_code_wrote_after_the_upgrade_gets_its_text_at_the_
     assert dump(path) == complete
 
 
+@pytest.mark.sqlite(reason="no older version wrote to PostgreSQL")
 def test_a_text_that_older_code_left_outdated_is_right_after_the_next_start(
     store: Store, path: Path
 ) -> None:
@@ -369,6 +380,7 @@ def test_reset_works_on_a_missing_file(path: Path) -> None:
 # --- Transactions ---
 
 
+@pytest.mark.sqlite(reason="PostgreSQL has many writers. test_concurrency.py has its locks")
 @pytest.mark.parametrize("kind", ["write", "preview"])
 def test_write_and_preview_hold_the_write_lock_before_any_statement(
     store: Store, path: Path, kind: str
@@ -380,6 +392,7 @@ def test_write_and_preview_hold_the_write_lock_before_any_statement(
         other.execute("BEGIN IMMEDIATE")
 
 
+@pytest.mark.sqlite(reason="PostgreSQL has many writers. test_concurrency.py has its locks")
 def test_a_second_writer_waits_for_the_first_and_sees_its_commit(store: Store, path: Path) -> None:
     trying, entered = threading.Event(), threading.Event()
     seen: list[str] = []
@@ -404,6 +417,7 @@ def test_a_second_writer_waits_for_the_first_and_sees_its_commit(store: Store, p
     assert audited_tools(store) == ["first", "second"]
 
 
+@pytest.mark.sqlite(reason="PostgreSQL has many writers. test_concurrency.py has its locks")
 def test_a_lock_that_is_not_free_in_time_is_reported_as_busy(store: Store, path: Path) -> None:
     impatient = Store(path, busy_timeout=0.05)
     with store.write():
@@ -420,6 +434,7 @@ def test_a_lock_that_is_not_free_in_time_is_reported_as_busy(store: Store, path:
     assert audited_tools(store) == ["next"]
 
 
+@pytest.mark.sqlite(reason="there is no file")
 def test_a_new_file_that_stays_locked_is_reported_as_busy(path: Path) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as other:
         other.execute("BEGIN EXCLUSIVE")
@@ -427,6 +442,7 @@ def test_a_new_file_that_stays_locked_is_reported_as_busy(path: Path) -> None:
             Store(path, busy_timeout=0.05).initialize()
 
 
+@pytest.mark.sqlite(reason="PostgreSQL queues its writers itself")
 def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(store: Store) -> None:
     def write(name: str) -> None:
         with store.write() as tx:
@@ -437,12 +453,13 @@ def test_writers_of_one_store_get_their_turn_in_the_order_in_which_they_came(sto
     with store.preview():
         for place, thread in enumerate(threads, 1):
             thread.start()
-            wait_until(lambda place=place: len(store._turns._waiting) == place)  # type: ignore[misc]
+            wait_until(lambda place=place: len(store._backend._turns._waiting) == place)  # type: ignore[misc]
     for thread in threads:
         thread.join(10)
     assert audited_tools(store) == names
 
 
+@pytest.mark.sqlite(reason="PostgreSQL queues its writers itself")
 def test_a_writer_that_gives_up_does_not_keep_the_others_waiting(path: Path) -> None:
     store = Store(path, busy_timeout=0.05)
     store.initialize()
@@ -476,6 +493,7 @@ def ctrl_c() -> Iterator[None]:
     signal.signal(signal.SIGINT, before)
 
 
+@pytest.mark.sqlite(reason="PostgreSQL queues its writers itself")
 @pytest.mark.usefixtures("ctrl_c")
 def test_a_writer_that_is_interrupted_while_it_waits_leaves_the_queue(store: Store) -> None:
     writing, done = threading.Event(), threading.Event()
@@ -484,7 +502,7 @@ def test_a_writer_that_is_interrupted_while_it_waits_leaves_the_queue(store: Sto
         with store.write() as tx:
             insert_audit(tx, audit("first"))
             writing.set()
-            wait_until(lambda: len(store._turns._waiting) == 1)
+            wait_until(lambda: len(store._backend._turns._waiting) == 1)
             signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
             done.wait(10)
 
@@ -499,6 +517,7 @@ def test_a_writer_that_is_interrupted_while_it_waits_leaves_the_queue(store: Sto
     assert audited_tools(store) == ["first", "next"]
 
 
+@pytest.mark.sqlite(reason="PostgreSQL queues its writers itself")
 def test_a_writer_that_is_interrupted_just_as_it_is_called_passes_its_turn_on(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -511,22 +530,23 @@ def test_a_writer_that_is_interrupted_just_as_it_is_called_passes_its_turn_on(
         with store.write() as tx:
             insert_audit(tx, audit("first"))
             with monkeypatch.context() as patched:
-                patched.setattr(database, "threading", SimpleNamespace(Event=Interrupted))
+                patched.setattr(backends, "threading", SimpleNamespace(Event=Interrupted))
                 interrupted = pool.submit(store.write().__enter__)
-                wait_until(lambda: len(store._turns._waiting) == 1)
+                wait_until(lambda: len(store._backend._turns._waiting) == 1)
             following = pool.submit(write_soon, store, "next")
-            wait_until(lambda: len(store._turns._waiting) == 2)
+            wait_until(lambda: len(store._backend._turns._waiting) == 2)
         with pytest.raises(KeyboardInterrupt):
             interrupted.result(10)
         following.result(10)
     assert audited_tools(store) == ["first", "next"]
 
 
+@pytest.mark.sqlite(reason="PostgreSQL queues its writers itself")
 def test_a_timeout_that_no_thread_can_wait_for_does_not_block_the_queue(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with store.write(), monkeypatch.context() as patched, ThreadPoolExecutor(1) as pool:
-        patched.setattr(store, "_busy_timeout", threading.TIMEOUT_MAX * 2)
+        patched.setattr(store._backend, "_busy_timeout", threading.TIMEOUT_MAX * 2)
         with pytest.raises(OverflowError):
             pool.submit(store.write().__enter__).result(10)
     write_soon(store, "next")
@@ -547,9 +567,12 @@ def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Stor
 
 
 def test_another_database_error_is_not_busy(store: Store) -> None:
-    with pytest.raises(OperationalError, match="no such table"), store.write() as tx:
+    with pytest.raises(DBAPIError, match="missing"), store.write() as tx:
         tx.execute(text("SELECT * FROM missing"))
-    # Python raises this one itself, so it has no SQLite error code.
+
+
+@pytest.mark.sqlite(reason="the driver of PostgreSQL gives every error a code")
+def test_an_error_without_a_code_is_not_busy(store: Store) -> None:
     with pytest.raises(OperationalError, match="decode"), store.read() as tx:
         tx.execute(text("SELECT CAST(x'ff' AS TEXT)")).all()
 
@@ -681,12 +704,10 @@ def test_the_database_itself_refuses_a_second_draft_or_a_repeated_version(
         publish(tx, purchase())
         insert_draft(tx, purchase())
     row = "INSERT INTO process_versions (process_key, version_no, status, definition) VALUES "
-    with closing(sqlite3.connect(path)) as conn:
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(row + "('purchase_approval', 3, 'draft', '{}')")
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(row + "('purchase_approval', 1, 'published', '{}')")
-        conn.execute(row + "('purchase_approval', 3, 'published', '{}')")
+    for refused in ("3, 'draft'", "1, 'published'"):
+        with pytest.raises(Exception, match="(?i)unique"):
+            execute(path, f"{row} ('purchase_approval', {refused}, '{{}}')")
+    execute(path, f"{row} ('purchase_approval', 3, 'published', '{{}}')")
 
 
 # --- Instances ---
@@ -776,6 +797,7 @@ def test_comments_come_back_as_they_were_written(store: Store) -> None:
         assert load_instance(tx, state.id).state == state
 
 
+@pytest.mark.sqlite(reason="RAISE in a trigger")
 def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> None:
     first, second = pending("T1", MAYA, FIONA), pending("T2", FRANK, token="K2")
     state = running("REQ-0001", first, second)
@@ -798,6 +820,7 @@ def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> N
         save_instance(tx, replace(state, tasks=(approved, replace(second, status="cancelled"))))
 
 
+@pytest.mark.sqlite(reason="RAISE in a trigger")
 def test_a_save_writes_the_start_of_the_path_only_when_it_changed(store: Store, path: Path) -> None:
     state = replace(running("REQ-0001", pending("T1", MAYA)), round=2, path_from_round=2)
     with store.write() as tx:
@@ -829,15 +852,19 @@ def test_a_state_that_lost_a_task_is_refused(store: Store) -> None:
 
 
 def test_instance_ids_count_up_past_four_digits(store: Store) -> None:
+    """Also after requests that came into the database in another way, such as by a copy."""
     with store.write() as tx:
         version_id = publish(tx, purchase())
         assert next_instance_id(tx) == "REQ-0001"
-        for taken, following in [
-            ("REQ-0001", "REQ-0002"),
-            ("REQ-9999", "REQ-10000"),
-            ("REQ-10000", "REQ-10001"),
-        ]:
+    for taken, following in [
+        ("REQ-0001", "REQ-0002"),
+        ("REQ-9999", "REQ-10000"),
+        ("REQ-10000", "REQ-10001"),
+    ]:
+        with store.write() as tx:
             insert_instance(tx, version_id, running(taken))
+        store.initialize()
+        with store.write() as tx:
             assert next_instance_id(tx) == following
 
 
@@ -921,8 +948,10 @@ def test_notifications_store_one_row_per_recipient(store: Store, path: Path) -> 
         insert_notifications(tx, InstanceId("REQ-0001"), events)
         insert_notifications(tx, InstanceId("REQ-0001"), [])
     # The store has no function that reads notifications yet.
-    with closing(sqlite3.connect(path)) as conn:
-        rows = conn.execute("SELECT instance_id, node_id, recipient_id FROM notifications")
+    with connected(path) as conn:
+        rows = conn.execute(
+            "SELECT instance_id, node_id, recipient_id FROM notifications ORDER BY id"
+        )
         assert rows.fetchall() == [
             ("REQ-0001", "b", "alice"),
             ("REQ-0001", "b", "maya"),

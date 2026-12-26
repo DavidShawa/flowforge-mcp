@@ -2,7 +2,8 @@
 
 import hashlib
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -47,6 +48,7 @@ from flowforge.store import (
     is_open,
     load_directory,
     load_passwords,
+    lock_sign_ins,
     mark_token_used,
 )
 
@@ -122,6 +124,12 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         self._tries = Tries(now)
         self._hashing = CapacityLimiter(4)  # each one takes 16 MB and a processor
 
+    @contextmanager
+    def _writing(self) -> Iterator[Tx]:
+        with self._store.write() as tx:
+            lock_sign_ins(tx)
+            yield tx
+
     # --- Clients ---
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
@@ -138,7 +146,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         )
 
         def save() -> None:
-            with self._store.write() as tx:
+            with self._writing() as tx:
                 insert_client(tx, client)
 
         await run_sync(save)
@@ -223,7 +231,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         return user_id, stored
 
     def _record_failure(self, user_id: UserId | None, client_name: str | None) -> None:
-        with self._store.write() as tx:
+        with self._writing() as tx:
             insert_sign_in_event(tx, SignInEvent(self._now(), user_id, client_name, "failed"))
 
     async def _start(self, request: SignInRequest, user_id: UserId, stored: str | None) -> str:
@@ -232,7 +240,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         sign_in_id = secrets.token_hex(16)
 
         def save() -> None:
-            with self._store.write() as tx:
+            with self._writing() as tx:
                 if load_passwords(tx).get(user_id) != stored:
                     raise Refused("wrong")  # it was changed while the old one was being checked
                 if find_client(tx, client.client_id) is None:
@@ -275,7 +283,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         self, client: OAuthClientInformationFull, authorization_code: Code
     ) -> OAuthToken:
         def exchange() -> OAuthToken | None:
-            with self._store.write() as tx:
+            with self._writing() as tx:
                 return self._issue(tx, authorization_code.sign_in_id)
 
         # Nothing is awaited between the look and the mark, so only one of two requests gets by.
@@ -315,19 +323,17 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         token_hash = _hash(refresh_token.token)
 
         def exchange() -> OAuthToken | None:
-            # One writer at a time, so two requests cannot both find the token unused.
-            with self._store.write() as tx:
+            with self._writing() as tx:
                 found = find_token(tx, token_hash, "refresh")
                 if found is None:
                     return None
                 token, sign_in = found
                 now = self._now()
-                if token.used_at is not None:
+                if token.used_at is None and token.expires_at <= now:
+                    return None
+                if not mark_token_used(tx, token_hash, now):
                     end_sign_ins(tx, "reused", now, sign_in_id=sign_in.id)
                     return None  # and not an exception, which would undo the line above
-                if token.expires_at <= now:
-                    return None
-                mark_token_used(tx, token_hash, now)
                 return self._issue(tx, sign_in.id)
 
         tokens = await run_sync(exchange)
@@ -366,7 +372,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
             kind: Literal["access", "refresh"] = (
                 "access" if isinstance(token, AccessToken) else "refresh"
             )
-            with self._store.write() as tx:
+            with self._writing() as tx:
                 if found := find_token(tx, _hash(token.token), kind):
                     end_sign_ins(tx, "signed_out", self._now(), sign_in_id=found[1].id)
 
@@ -386,7 +392,7 @@ class SignIn(OAuthAuthorizationServerProvider[Code, RefreshToken, AccessToken]):
         return OAuthToken(access_token=access, refresh_token=refresh, expires_in=lifetime)
 
     def _end(self, sign_in_id: str) -> None:
-        with self._store.write() as tx:
+        with self._writing() as tx:
             end_sign_ins(tx, "reused", self._now(), sign_in_id=sign_in_id)
 
     def _is_this_server(self, resource: str) -> bool:

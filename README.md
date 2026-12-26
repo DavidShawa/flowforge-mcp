@@ -44,7 +44,7 @@ flowchart LR
         core["core/<br/>validation and engine, pure functions"]
     end
 
-    db[("SQLite file")]
+    db[("SQLite file<br/>or PostgreSQL")]
     outside["The outside system<br/>that the operator names"]
 
     agent -->|stdio| server
@@ -288,6 +288,20 @@ Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in fro
 
 Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. `scripts/check-image` builds the image, starts it and asks for `/health`, and CI runs it on every pull request.
 
+## PostgreSQL
+
+Without any setting, the data is in an SQLite file. To use PostgreSQL 16, install its driver and name a database:
+
+```sh
+uv sync --extra postgres
+export FLOWFORGE_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST/DATABASE
+uv run flowforge serve-http
+```
+
+Every command then uses that database and ignores `FLOWFORGE_DB`. The server creates its tables at the first start. `flowforge reset` deletes every process and request there too.
+
+On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image does not have the driver, and there is no tool that moves the data of an SQLite file. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
+
 ## REST
 
 The endpoints are read-only and need no token. `serve-http` has them on port 8322, and `watch` has them on port 8321. On an address that others can reach, `serve-http` has only `/health` unless you add `--with-page`.
@@ -456,6 +470,12 @@ uv run ruff format --check
 
 `scripts/check` runs all four at once, with the tests in five groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
 
+A sixth group runs the tests that need a database on PostgreSQL. `scripts/check` says that it skips this group unless `FLOWFORGE_TEST_POSTGRES_URL` names a database, with a user who is a superuser. Each test makes a schema of its own there and drops it at the end. CI runs this group too.
+
+```sh
+FLOWFORGE_TEST_POSTGRES_URL=postgresql+psycopg://postgres:PASSWORD@127.0.0.1/DATABASE scripts/check
+```
+
 ## Load tests
 
 `bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number. [docs/bench/phase1.md](docs/bench/phase1.md) compares them with the code of today.
@@ -486,8 +506,8 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **Wrong passwords make everybody wait.** After five wrong tries in a row, a user has to wait 30 seconds before each further try, whoever made them.
 - **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
 - **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
-- **One SQLite file on one machine.** Look-ups run side by side, and writes happen one at a time. Every tool call and every read of a resource writes an audit row, so each has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
-- **It does not run on PostgreSQL.** [docs/bench/postgres.md](docs/bench/postgres.md) lists what a port has to change.
+- **An SQLite file has one writer at a time.** Look-ups run side by side, and writes happen one at a time. Every tool call and every read of a resource writes an audit row, so each has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
+- **Nobody has measured PostgreSQL under load.** The tests show that calls at the same moment do not lose or repeat a change. They do not show how many calls it stands. [docs/bench/postgres.md](docs/bench/postgres.md) lists what is open.
 - **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside unless you name a receiver.** Notifications and reminders are records in the database. No email or chat message is sent. One outside system can be told of notifications, see [Telling an outside system](#telling-an-outside-system). There is one for the whole server, not one for each process.

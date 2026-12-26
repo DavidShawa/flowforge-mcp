@@ -12,21 +12,29 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     Select,
+    String,
     Table,
     bindparam,
     delete,
     func,
     insert,
-    literal_column,
     select,
     update,
 )
-from sqlalchemy.dialects import sqlite
 
 from flowforge.core.definition import Scalar, ValidatedDefinition
 from flowforge.core.directory import UserId
 from flowforge.core.errors import DomainError, ErrorCode
 from flowforge.core.state import Handover, InstanceId, InstanceState, Notified, Task, TaskId, Token
+from flowforge.store.backends import (
+    as_one_text,
+    as_rows,
+    lock_key,
+    lock_rows,
+    next_request_number,
+    rows_from,
+    upsert,
+)
 from flowforge.store.database import Tx
 from flowforge.store.outbox import insert_delivery
 from flowforge.store.processes import (
@@ -52,7 +60,7 @@ from flowforge.store.texts import save_text
 
 # The ids that `_ids()` passes, as rows for `in_()`. SQLite takes only so many parameters, so a long
 # list has to be one of them.
-_given = select(func.json_each(bindparam("ids")).table_valued("value").c.value)
+_given = select(as_rows(bindparam("ids", type_=String)).table_valued("value").c.value)
 
 
 def _ids(ids: Iterable[InstanceId]) -> dict[str, str]:
@@ -115,9 +123,18 @@ def all_instances(tx: Tx) -> list[InstanceId]:
 
 def next_instance_id(tx: Tx) -> InstanceId:
     """`REQ-0001`, `REQ-0002`, ..."""
-    newest = tx.scalar(select(instances.c.id).order_by(*newest_first(instances.c.id)).limit(1))
-    number = int(newest.removeprefix("REQ-")) + 1 if newest else 1
-    return InstanceId(f"REQ-{number:04d}")
+    return InstanceId(f"REQ-{tx.scalars(select(next_request_number())).one():04d}")
+
+
+def lock_instance(tx: Tx, instance_id: str) -> None:
+    """Before the first look at a request that is about to change, so that nobody else changes it
+    in between. Without such a request there is nothing to lock."""
+    lock_rows(tx, select(instances.c.id).where(instances.c.id == instance_id), instances)
+
+
+def lock_instance_of_task(tx: Tx, task_id: TaskId) -> None:
+    of_it = select(instances.c.id).join(tasks).where(tasks.c.id == task_id)
+    lock_rows(tx, of_it, instances)
 
 
 def _instance_values(state: InstanceState) -> dict[str, Any]:
@@ -164,17 +181,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None:
 def _save_route(tx: Tx, state: InstanceState) -> None:
     """The round only ever goes up, so a request that has no row yet needs none."""
     if state.path_from_round > 1:
-        row = sqlite.insert(instance_routes).values(
-            instance_id=state.id, path_from_round=state.path_from_round
-        )
-        new = row.excluded.path_from_round
-        tx.execute(
-            row.on_conflict_do_update(
-                index_elements=[instance_routes.c.instance_id],
-                set_={"path_from_round": new},
-                where=instance_routes.c.path_from_round != new,
-            )
-        )
+        upsert(tx, instance_routes, instance_id=state.id, path_from_round=state.path_from_round)
 
 
 def _save_tokens(tx: Tx, state: InstanceState, stored: Sequence[Token]) -> None:
@@ -267,30 +274,19 @@ def load_instance(tx: Tx, instance_id: InstanceId) -> InstanceRecord:
     return record
 
 
-def _as_one_text(query: Select[Any]) -> Select[str]:
-    """The rows as one JSON text, in no order. For columns of texts and whole numbers.
-
-    Python lets go of its global lock for every row that it fetches. While other threads work, it
-    then waits to get the lock back, thousands of times for a long list. This fetches one row.
-    """
-    rows = query.subquery().c
-    named = [part for column in rows for part in (literal_column(f"'{column.name}'"), column)]
-    return select(func.json_group_array(func.json_object(*named)))
-
-
 # Built once, because building one takes longer than running them for one request.
-_tokens = _as_one_text(select(tokens).where(tokens.c.instance_id.in_(_given)))
-_tasks = _as_one_text(select(tasks).where(tasks.c.instance_id.in_(_given)))
-_notifications = _as_one_text(select(notifications).where(notifications.c.instance_id.in_(_given)))
+_tokens, _tasks, _notifications = (
+    select(as_one_text(table.c)).where(table.c.instance_id.in_(_given))
+    for table in (tokens, tasks, notifications)
+)
 _candidates, _handovers = (
-    _as_one_text(select(table).join(tasks).where(tasks.c.instance_id.in_(_given)))
+    select(as_one_text(table.c)).join_from(table, tasks).where(tasks.c.instance_id.in_(_given))
     for table in (task_candidates, task_handovers)
 )
 
 
 def _rows(tx: Tx, query: Select[str], ids: Sequence[InstanceId]) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = json.loads(tx.execute(query, _ids(ids)).scalar_one())
-    return found
+    return rows_from(tx.execute(query, _ids(ids)).scalar_one())
 
 
 def _load_tokens(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, list[Token]]:
@@ -443,6 +439,13 @@ def load_reminders_of(tx: Tx, ids: Sequence[InstanceId]) -> Mapping[InstanceId, 
         task_ids, recipients = zip(*held[id_], strict=True)
         found[instance_id].append(Reminder(at, frozenset(task_ids), frozenset(recipients)))
     return found
+
+
+def lock_and_find_key(tx: Tx, user_id: UserId, key: str) -> UsedKey | None:
+    """Of two calls with the same new key, the second one waits and then finds what the first one
+    has created."""
+    lock_key(tx, user_id, key)
+    return find_key(tx, user_id, key)
 
 
 def find_key(tx: Tx, user_id: UserId, key: str) -> UsedKey | None:

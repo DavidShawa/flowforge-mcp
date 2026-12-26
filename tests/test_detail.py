@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
+from databases import execute
 from definitions import PURCHASE
-from office import Office, execute
+from office import Office
 
 from flowforge.audit_detail import EVENTS, AuditDetail, Change, read_detail, write_detail
 from flowforge.core.directory import UserId

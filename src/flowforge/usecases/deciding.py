@@ -36,6 +36,8 @@ from flowforge.store import (
     load_directory,
     load_instances,
     load_reminders_of,
+    lock_instance,
+    lock_instance_of_task,
     recent_decisions,
     save_instance,
     tasks_awaiting,
@@ -314,6 +316,7 @@ class _Acted:
 
 
 def _act_on_task(tx: Tx, principal: Principal, command: Approve | Reject | Transfer) -> _Acted:
+    lock_instance_of_task(tx, command.task_id)
     record = instance_with_task(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
     return _Acted(
@@ -335,6 +338,7 @@ def remind_approvers(
     tx: Tx, principal: Principal, instance_id: str, now: Callable[[], datetime]
 ) -> Done[ReminderSentView]:
     """One reminder for everyone who holds a pending task of this request."""
+    lock_instance(tx, instance_id)
     record = visible_instance(tx, principal, instance_id)
     state = record.state
     _check_reminder(state, principal)
@@ -385,6 +389,7 @@ def resubmit_request(
     tx: Tx, principal: Principal, instance_id: str, form: Mapping[str, Any]
 ) -> Done[InstanceView]:
     """The form is checked against the version that the request runs on."""
+    lock_instance(tx, instance_id)
     record = visible_instance(tx, principal, instance_id)
     # First, so that nobody is told to correct a form that could not be sent anyway.
     engine.check_resubmission(record.state, principal.user_id)
