@@ -420,6 +420,13 @@ def lock_sign_ins(tx: Session) -> None:
         tx.execute(select(func.pg_advisory_xact_lock(SIGN_INS, 0)))
 
 
+def leaves_gaps(tx: Session) -> bool:
+    """Whether row numbers can be missing. PostgreSQL gives one at the insert and never again, so a
+    transaction that rolls back uses it up, and one that commits late fills it in late. SQLite
+    counts on from the last row, and has one writer."""
+    return _is_postgres(tx)
+
+
 def insert_if_new(tx: Session, table: Table, **values: Any) -> bool:
     """Whether it was new. Waits for another transaction that is adding a row with the same key."""
     key = list(table.primary_key)

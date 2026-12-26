@@ -3,9 +3,10 @@
 import statistics
 import threading
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from math import ceil
 from typing import Any
 
@@ -15,11 +16,12 @@ from flowforge.store import (
     CallTiming,
     LogPlace,
     Store,
+    audit_size,
     database_name,
-    newest_audit_id,
     newest_instances,
     newest_timings,
     place_of,
+    timings_of,
 )
 from flowforge.web.fitting import those_that_fit
 
@@ -43,7 +45,8 @@ class ToolLatency(BaseModel):
 class Telemetry(BaseModel):
     database: str
     requests: int
-    audit_rows: int
+    audit_rows: int  # at most so many when it is not exact, as on PostgreSQL
+    audit_rows_are_exact: bool
     until: datetime  # the end of the window, which has whole seconds only
     # Oldest first. None for a second that was not read, because more than MAX_NEW_CALLS came after.
     calls_of_each_second: list[int | None]
@@ -91,6 +94,9 @@ class LoadMeter:
         self._last: LogPlace | None = None  # the newest call that was read
         self._seconds: dict[int, _Second] = {}  # by the time of their start
         self._read_from = 0  # the first second of which every call was read
+        # Ids below the newest that had no row yet, and the second in which that was seen. On
+        # PostgreSQL a call can commit after one with a higher id. Or never, if it was rolled back.
+        self._skipped: dict[int, int] = {}
 
     def read(self) -> Telemetry:
         with self._turn:
@@ -106,18 +112,25 @@ class LoadMeter:
         with self._store.read() as tx:
             last = self._last
             was_reset = last is not None and place_of(tx, last.id) != last
-            new = newest_timings(tx, None if was_reset else last, since, MAX_NEW_CALLS)
-            database, audit_rows = database_name(tx), newest_audit_id(tx)
+            new, read_after = newest_timings(tx, None if was_reset else last, since, MAX_NEW_CALLS)
+            late = timings_of(tx, self._skipped) if self._skipped and not was_reset else []
+            database, (audit_rows, are_exact) = database_name(tx), audit_size(tx)
             _, requests = newest_instances(tx, 1)
 
         if was_reset:
             self._last, self._read_from = None, 0
             self._seconds.clear()
+            self._skipped.clear()
         if len(new) == MAX_NEW_CALLS:
             self._read_from = int(new[-1].at.timestamp()) + 1
         if new:
             self._last = LogPlace(new[0].id, new[0].at)
-        for call in new:
+        for call in late:
+            del self._skipped[call.id]
+        for id_ in _missing(new, read_after):
+            self._skipped[id_] = end
+        self._skipped = {id_: seen for id_, seen in self._skipped.items() if seen >= start}
+        for call in (*new, *late):
             self._seconds.setdefault(int(call.at.timestamp()), _Second()).add(call)
         first = max(start, self._read_from)
         self._seconds = {at: second for at, second in self._seconds.items() if at >= first}
@@ -133,6 +146,7 @@ class LoadMeter:
             database=database,
             requests=requests,
             audit_rows=audit_rows,
+            audit_rows_are_exact=are_exact,
             until=until,
             calls_of_each_second=counts,
             calls=sum(second.calls for second in window),
@@ -141,6 +155,14 @@ class LoadMeter:
             busy=errors["BUSY"],
             tools=list(those_that_fit(_latencies(window))),
         )
+
+
+def _missing(calls: Sequence[CallTiming], read_after: int) -> Iterator[int]:
+    """The ids between these calls, newest first, and those from `read_after` on. Bounded, because
+    the numbers jump when rows are copied into the database."""
+    read = {call.id for call in calls}
+    ids = range(calls[0].id, read_after, -1) if calls else ()
+    return islice((id_ for id_ in ids if id_ not in read), MAX_NEW_CALLS)
 
 
 def _latencies(window: Sequence[_Second]) -> list[ToolLatency]:

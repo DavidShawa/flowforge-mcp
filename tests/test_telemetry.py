@@ -21,12 +21,13 @@ from flowforge.calls import App
 from flowforge.core.directory import UserId
 from flowforge.policy import POLICY
 from flowforge.server import build_server
-from flowforge.store import AuditEntry, CallStats, Store, insert_audit, insert_call_stats
+from flowforge.store import AuditEntry, CallStats, Store, Tx, insert_audit, insert_call_stats
 from flowforge.web import runs, telemetry
 from flowforge.web.fitting import MAX_ANSWER_BYTES
 from flowforge.web.telemetry import LoadMeter, Telemetry
 
 STATIC = Path(web.__file__).parent / "static"
+only_postgres = pytest.mark.postgres(reason="SQLite has one writer, so ids commit in their order")
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 
 
@@ -43,15 +44,20 @@ class Desk:
     ) -> None:
         with self.store.write() as tx:
             for one in ms:
-                at = NOON + timedelta(seconds=seconds_after_noon)
-                outcome = "failed" if more.get("error_code") else "ok"
-                entry = AuditEntry(at, UserId("dana"), tool, None, None, outcome, **more)
-                stages = [
-                    {"name": "confirmation", "conclusion": "client_agreed", "ms": 60_000.0},
-                    {"name": "execution", "conclusion": "read", "ms": one},
-                ]
-                id_ = insert_audit(tx, entry)
-                insert_call_stats(tx, id_, CallStats(stages, None, "http", None, 1))
+                self.insert(tx, seconds_after_noon, one, tool, **more)
+
+    def insert(
+        self, tx: Tx, seconds_after_noon: float, ms: float, tool: str = "get_instance", **more: Any
+    ) -> None:
+        at = NOON + timedelta(seconds=seconds_after_noon)
+        outcome = "failed" if more.get("error_code") else "ok"
+        entry = AuditEntry(at, UserId("dana"), tool, None, None, outcome, **more)
+        stages = [
+            {"name": "confirmation", "conclusion": "client_agreed", "ms": 60_000.0},
+            {"name": "execution", "conclusion": "read", "ms": ms},
+        ]
+        id_ = insert_audit(tx, entry)
+        insert_call_stats(tx, id_, CallStats(stages, None, "http", None, 1))
 
     def read(self, seconds_after_noon: float) -> Telemetry:
         self.time = NOON + timedelta(seconds=seconds_after_noon)
@@ -136,6 +142,48 @@ def test_a_row_that_was_written_late_still_counts_for_its_second(desk: Desk) -> 
     desk.call(1, 1, error_code="BUSY")
     seen = desk.read(10)
     assert (seen.calls, seen.busy, seen.calls_of_each_second[-9]) == (3, 1, 1)
+
+
+@only_postgres
+@pytest.mark.parametrize("looked_before", [False, True])
+def test_a_call_that_commits_after_a_later_one_still_counts(
+    desk: Desk, looked_before: bool
+) -> None:
+    desk.call(0, 1)
+    if looked_before:
+        desk.read(1)
+    with desk.store.write() as slow:
+        desk.insert(slow, 1, 7, "approve_request")
+        desk.call(1.1, 1)
+        assert desk.read(2).calls_of_each_second[-2:] == [1, 1]
+        desk.call(2, 1)
+        assert desk.read(3).calls_of_each_second[-3:] == [1, 1, 1]
+    seen = desk.read(4)
+    assert seen.calls_of_each_second[-4:] == [1, 2, 1, 0]
+    assert [(tool.tool, tool.median_ms) for tool in seen.tools] == [
+        ("approve_request", 7), ("get_instance", 1),
+    ]  # fmt: skip
+    assert desk.read(5).calls == 4, "it counts once"
+
+
+@only_postgres
+def test_a_call_that_was_rolled_back_makes_the_number_of_rows_a_limit(desk: Desk) -> None:
+    desk.call(0, 1)
+    with desk.store.preview() as tx:
+        desk.insert(tx, 0, 1)
+    desk.call(0, 1)
+    seen = desk.read(1)
+    assert (seen.calls, seen.audit_rows, seen.audit_rows_are_exact) == (2, 3, False)
+
+
+@pytest.mark.sqlite(reason="PostgreSQL uses up the numbers, see the test above")
+def test_a_call_that_was_rolled_back_leaves_the_number_of_rows_exact(desk: Desk) -> None:
+    desk.call(0, 1)
+    with desk.store.preview() as tx:
+        desk.insert(tx, 0, 1)
+    desk.call(0, 1)
+    seen = desk.read(1)
+    assert (seen.calls, seen.audit_rows, seen.audit_rows_are_exact) == (2, 2, True)
 
 
 def test_older_rows_without_stages_count_as_calls_without_a_latency(

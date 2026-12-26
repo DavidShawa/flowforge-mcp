@@ -84,7 +84,7 @@ function drawNow() {
       { class: "form plate" },
       printed(t.storedDatabase, load.database),
       printed(t.storedRequests, number(load.requests)),
-      printed(t.storedRows, number(load.audit_rows)),
+      printed(t.storedRows, load.audit_rows_are_exact ? number(load.audit_rows) : t.atMost(number(load.audit_rows))),
     ),
     h("div", { class: "minute" }, throughput(), refusals()),
     latencies(),

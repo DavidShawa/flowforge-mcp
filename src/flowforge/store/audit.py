@@ -3,20 +3,20 @@
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
-from itertools import takewhile
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, and_, func, insert, or_, select
 
 from flowforge.core.directory import UserId
 from flowforge.core.state import InstanceId
-from flowforge.store.backends import any_case, unindexed
+from flowforge.store.backends import any_case, leaves_gaps, unindexed
 from flowforge.store.database import Tx
 from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task
 
 Outcome = Literal["ok", "denied", "failed", "confirmation_required", "declined"]
 TargetType = Literal["process", "instance", "task"]
 Transport = Literal["stdio", "http"]
+READ_AT_ONCE = 200  # rows of the log, by whoever may stop early
 
 
 @dataclass(frozen=True)
@@ -190,34 +190,59 @@ def newest_calls(tx: Tx, limit: int) -> list[tuple[int, AuditEntry, CallStats | 
     ]
 
 
-def newest_timings(tx: Tx, after: LogPlace | None, since: datetime, limit: int) -> list[CallTiming]:
-    """The calls after that row, newest first. None means the start of the log.
+_timings = select(
+    audit_log.c.id,
+    audit_log.c.at,
+    audit_log.c.tool,
+    audit_log.c.error_code,
+    audit_log_stats.c.stages,
+).join_from(audit_log, audit_log_stats, audit_log_stats.c.audit_id == audit_log.c.id, isouter=True)
+
+
+def newest_timings(
+    tx: Tx, after: LogPlace | None, since: datetime, limit: int
+) -> tuple[list[CallTiming], int]:
+    """The calls after that row, newest first. None means the start of the log. With the id after
+    which this has read everything that is committed.
 
     It reads from the end of the log and stops at the first call from before `since`, because the
     log has no index on the time.
     """
+    read_after = after.id if after else 0
     rows = tx.execute(
-        select(
-            audit_log.c.id,
-            audit_log.c.at,
-            audit_log.c.tool,
-            audit_log.c.error_code,
-            audit_log_stats.c.stages,
-        )
-        .join_from(
-            audit_log, audit_log_stats, audit_log_stats.c.audit_id == audit_log.c.id, isouter=True
-        )
-        .where(audit_log.c.id > (after.id if after else 0))
+        _timings.where(audit_log.c.id > read_after)
         .order_by(audit_log.c.id.desc())
         .limit(limit)
+        .execution_options(yield_per=READ_AT_ONCE)  # or PostgreSQL would send all of them at once
     )
-    timings = (CallTiming(*row) for row in rows)
-    return list(takewhile(lambda timing: timing.at >= since, timings))
+    calls: list[CallTiming] = []
+    for row in rows:
+        call = CallTiming(*row)
+        if call.at < since:
+            read_after = call.id
+            break
+        calls.append(call)
+    rows.close()
+    return calls, calls[-1].id - 1 if len(calls) == limit else read_after
+
+
+def timings_of(tx: Tx, ids: Collection[int]) -> list[CallTiming]:
+    """Those of these calls that are in the log, in no order."""
+    return [CallTiming(*row) for row in tx.execute(_timings.where(audit_log.c.id.in_(ids)))]
 
 
 def newest_audit_id(tx: Tx) -> int:
-    """Also how many rows there are: SQLite numbers them without a gap, and none is ever deleted."""
+    """0 when the log is empty."""
     return tx.scalar(select(func.max(audit_log.c.id))) or 0
+
+
+def audit_size(tx: Tx) -> tuple[int, bool]:
+    """How many rows there are, and whether that is exact.
+
+    It is the highest id, because no row is ever deleted and counting would read the whole log.
+    Where numbers can be missing, there are at most so many rows.
+    """
+    return newest_audit_id(tx), not leaves_gaps(tx)
 
 
 def newest_place(tx: Tx) -> LogPlace | None:

@@ -9,6 +9,7 @@ from flowforge.store.audit import (
     TargetType,
     Transport,
     audit_after,
+    audit_size,
     insert_audit,
     insert_call_stats,
     list_audit,
@@ -23,6 +24,7 @@ from flowforge.store.audit import (
     search_audit,
     successes_after,
     successes_on_instances,
+    timings_of,
 )
 from flowforge.store.backends import POSTGRES_DRIVER, StoreBusy, lock_sign_ins
 from flowforge.store.confirmations import (
@@ -161,6 +163,7 @@ __all__ = [
     "VersionRecord",
     "Watcher",
     "audit_after",
+    "audit_size",
     "all_instances",
     "candidates_of",
     "claim_delivery",
@@ -236,6 +239,7 @@ __all__ = [
     "successes_after",
     "successes_on_instances",
     "tasks_awaiting",
+    "timings_of",
     "undelivered",
     "verify_instance",
     "verify_instances",
