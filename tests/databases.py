@@ -18,6 +18,7 @@ from flowforge.store.schema import metadata
 Location = Path | URL
 NewDatabase = Callable[[Path], Location]
 TEST_URL = "FLOWFORGE_TEST_POSTGRES_URL"
+CONNECTIONS = 200  # for the three groups that scripts/check runs side by side, with room to spare
 
 
 @contextmanager
@@ -148,6 +149,14 @@ AS_IN_SQLITE = [
 @contextmanager
 def postgres_schemas() -> Iterator[NewDatabase]:
     server = make_url(os.environ[TEST_URL]).set(drivername="postgresql+psycopg")
+    with connected(server) as conn:
+        [allowed] = conn.execute("SELECT current_setting('max_connections')::integer").fetchone()
+    if allowed < CONNECTIONS:
+        pytest.exit(
+            f"The server of {TEST_URL} allows {allowed} connections, and the tests need "
+            f"{CONNECTIONS}. Start it with: postgres -c max_connections=300",
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
     made: list[URL] = []
 
     def new(_directory: Path) -> Location:

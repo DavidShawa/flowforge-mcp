@@ -5,6 +5,7 @@ Nothing is computed here. Every number is one that a report has.
 
 import json
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -84,8 +85,16 @@ def read_load_tests() -> list[LoadTest]:
 
 
 def _measured(path: Path) -> Measured | None:
-    if not path.is_file():
+    try:
+        written = path.stat()
+    except FileNotFoundError:
         return None
+    return _parsed(path, written.st_mtime_ns, written.st_size)
+
+
+@lru_cache(maxsize=len(REPORTS))
+def _parsed(path: Path, _mtime_ns: int, _size: int) -> Measured:
+    """Once for each version of a report, because anyone can ask at any time."""
     report = json.loads(path.read_text("utf-8"))
     load = report["mixed"]["http"]
     every_call = load["all"]

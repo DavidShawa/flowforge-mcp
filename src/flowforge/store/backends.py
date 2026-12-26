@@ -2,8 +2,8 @@
 
 SQLite has one writer at a time. PostgreSQL has many, so a transaction there locks what it is about
 to change, before its first look at it. Every transaction locks in this order, so that no two can
-wait for each other: an idempotency key, a process, a request. The sign-ins have a lock of their own
-and touch none of these.
+wait for each other: an idempotency key, a process, a request, the use of the outbox. The sign-ins
+have a lock of their own and touch none of these.
 """
 
 import json
@@ -48,6 +48,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql.functions import FunctionElement
 
 POSTGRES_DRIVER = "postgresql+psycopg"
+SURVIVES_RESET = "survives_reset"
 
 
 class StoreBusy(Exception):
@@ -68,7 +69,7 @@ class Backend(Protocol):
     def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
         """Those that are missing, and their indexes. Safe to run from five processes at once.
 
-        `anew` drops all of them first.
+        `anew` drops them first, but for those with SURVIVES_RESET in their `info`.
         """
 
     def stand_in_for(self, conn: Connection, tables: tuple[Table, ...]) -> None:
@@ -165,7 +166,7 @@ class SqliteBackend:
 
     def create_tables(self, conn: Connection, metadata: MetaData, *, anew: bool) -> None:
         if anew:
-            metadata.drop_all(conn)
+            _drop_all(conn, metadata)
         # Not create_all(), which adds no index to a table that exists. The order of the indexes is
         # the same in every file, because SQLite can choose between two equal ones by it.
         for table in metadata.sorted_tables:
@@ -212,9 +213,19 @@ def _begin(conn: Connection) -> None:
 # --- PostgreSQL ---
 
 LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE = "55P03", "40P01", "40001"
-# PostgreSQL refuses a NUL in a text. This character is in no text that people exchange.
-NUL, STAND_IN = "\0", "\uffff"
-JSON_ESCAPE = re.compile(r"\\(u[0-9a-f]{4}|.)")
+# Only as the server says it in English. In another language it stays an unexpected error.
+NO_CONNECTION_LEFT = re.compile(
+    "FATAL: +(sorry, too many clients|too many connections|remaining connection slots)"
+)
+# PostgreSQL refuses a NUL in a text, so these two stand for it. The first one is in no text that
+# people exchange. A text that has it all the same gets it twice.
+NUL, MARK, NUL_AFTER_MARK = "\0", "\uffff", "\ufffe"
+STAND_INS = {NUL: MARK + NUL_AFTER_MARK, MARK: MARK + MARK}
+STOOD_FOR = {stand_in: character for character, stand_in in STAND_INS.items()}
+STAND_IN = re.compile("|".join(STOOD_FOR))
+# The same in the escapes of JSON. What comes last keeps an escaped backslash together.
+JSON_REPLACED = re.compile(r"\\u0000|\\uffff|\\.")
+JSON_STAND_IN = re.compile(r"\\uffff\\ufffe|\\uffff\\uffff|\\.")
 REQUEST_NUMBERS = "request_numbers"  # the sequence
 NEWEST_REQUEST = (
     "SELECT CAST(substr(id, 5) AS BIGINT) FROM instances ORDER BY length(id) DESC, id DESC LIMIT 1"
@@ -242,19 +253,28 @@ ADOPT_ROWS = (
     "WHERE transaction_id >= pg_snapshot_xmax(pg_current_snapshot()) "
     "AND transaction_id IS DISTINCT FROM pg_current_xact_id_if_assigned()"  # those of a copy
 )
+# What `pg_current_snapshot()` looks like: the oldest open transaction, the next one, the open ones.
+SNAPSHOT = re.compile(r"[1-9][0-9]*:[1-9][0-9]*:([1-9][0-9]*(,[1-9][0-9]*)*)?")
+MOST_ROWS_SINCE = 2_000  # that someone who names a state of the log can make a read look at
 # The first of the two keys of each advisory lock says what it is for.
-CREATING, KEYS, SIGN_INS = 1, 2, 3
+CREATING, KEYS, SIGN_INS, OUTBOX_USE = 1, 2, 3, 4
+
+
+# The parts of a query that `name` shows. A driver can take a password, or the way to one, from any
+# other part, and hide_password only hides the one in front of the host.
+NOT_SECRET = {"host", "port", "user", "dbname"}
 
 
 class PostgresBackend:
     def __init__(self, url: URL, busy_timeout: float, *, read_only: bool) -> None:
-        self.name = url.render_as_string(hide_password=True)
+        shown = {key: value for key, value in url.query.items() if key in NOT_SECRET}
+        self.name = url.set(query=shown).render_as_string(hide_password=True)
         self._lock_timeout_ms = max(1, round(busy_timeout * 1000))  # 0 would wait forever
         engine = create_engine(
             url,
             pool_size=0,  # as for SQLite
-            json_serializer=_json_with_stand_in,
-            json_deserializer=_json_with_nul,
+            json_serializer=_json_with_stand_ins,
+            json_deserializer=_json_without_stand_ins,
         )
         event.listen(engine, "connect", self._set_up)
         event.listen(engine, "handle_error", partial(_raise_when, _is_contended))
@@ -289,7 +309,7 @@ class PostgresBackend:
         there = set(conn.scalars(text(EXISTING)))
         if anew:
             self._lock_tables(conn, sorted(metadata.tables.keys() & there))
-            metadata.drop_all(conn)
+            _drop_all(conn, metadata)
             there = set()
         if not metadata.tables.keys() <= there:
             metadata.create_all(conn)
@@ -351,35 +371,53 @@ def _adapters() -> tuple[type, type]:
 
     class Dumper(StrDumperUnknown):
         def dump(self, obj: str) -> Any:
-            return super().dump(obj.replace(NUL, STAND_IN))
+            return super().dump(_with_stand_ins(obj))
 
     class Loader(TextLoader):
         def load(self, data: Any) -> Any:
             found = super().load(data)
-            return found.replace(STAND_IN, NUL) if isinstance(found, str) else found
+            return _without_stand_ins(found) if isinstance(found, str) else found
 
     return Dumper, Loader
 
 
+def _with_stand_ins(text: str) -> str:
+    return text.replace(MARK, STAND_INS[MARK]).replace(NUL, STAND_INS[NUL])
+
+
+def _without_stand_ins(stored: str) -> str:
+    if MARK not in stored:
+        return stored
+    return STAND_IN.sub(lambda found: STOOD_FOR[found[0]], stored)
+
+
 def _is_contended(error: BaseException | None) -> bool:
-    return getattr(error, "sqlstate", None) in (LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE)
+    code = getattr(error, "sqlstate", None)
+    if code is None:  # as for every error before there is a connection
+        return NO_CONNECTION_LEFT.search(str(error)) is not None
+    return code in (LOCK_NOT_AVAILABLE, DEADLOCK, SERIALIZATION_FAILURE)
 
 
-def _json_with_stand_in(value: object) -> str:
+def _json_with_stand_ins(value: object) -> str:
     """PostgreSQL stores a \\u0000, but then refuses to read any part of that value."""
-    return _swapped("u0000", "uffff", json.dumps(value))
-
-
-def _json_with_nul(stored: str | bytes) -> Any:
-    return json.loads(
-        _swapped("uffff", "u0000", stored if isinstance(stored, str) else stored.decode())
-    )
-
-
-def _swapped(old: str, new: str, written: str) -> str:
-    if f"\\{old}" not in written:
+    written = json.dumps(value)
+    if r"\u0000" not in written and r"\uffff" not in written:
         return written
-    return JSON_ESCAPE.sub(lambda found: f"\\{new}" if found[1] == old else found[0], written)
+    return JSON_REPLACED.sub(lambda found: _ESCAPED.get(found[0], found[0]), written)
+
+
+def _json_without_stand_ins(stored: str | bytes) -> Any:
+    written = stored if isinstance(stored, str) else stored.decode()
+    if r"\uffff" in written:
+        written = JSON_STAND_IN.sub(lambda found: _UNESCAPED.get(found[0], found[0]), written)
+    return json.loads(written)
+
+
+_ESCAPED = {
+    json.dumps(character)[1:-1]: json.dumps(stand_in)[1:-1]
+    for character, stand_in in STAND_INS.items()
+}
+_UNESCAPED = {stand_in: character for character, stand_in in _ESCAPED.items()}
 
 
 # --- Both ---
@@ -389,6 +427,11 @@ def backend_for(location: Path | URL, busy_timeout: float, *, read_only: bool) -
     if isinstance(location, URL):
         return PostgresBackend(location, busy_timeout, read_only=read_only)
     return SqliteBackend(location, busy_timeout, read_only=read_only)
+
+
+def _drop_all(conn: Connection, metadata: MetaData) -> None:
+    tables = [table for table in metadata.sorted_tables if SURVIVES_RESET not in table.info]
+    metadata.drop_all(conn, tables=tables)
 
 
 def _raise_when(is_busy: Callable[[BaseException | None], bool], context: ExceptionContext) -> None:
@@ -411,14 +454,19 @@ def _is_postgres(tx: Session) -> bool:
     return tx.get_bind().dialect.name == "postgresql"
 
 
-def lock_rows(tx: Session, rows: Select[Any], table: Table) -> None:
+def lock_rows(tx: Session, rows: Select[Any], table: Table) -> bool:
     """Until the transaction ends, nobody else can lock or change these rows of the table.
 
+    False when there were none. Then nothing is locked, and the next statement can find one that was
+    committed meanwhile, so the caller must not look again. Always true on SQLite, where the
+    transaction already is the only one that writes, and whatever it reads next is final.
+
     Rows that refer to them can still be added, so a publication does not hold up those who start a
-    request. On SQLite, the transaction already is the only one that writes.
+    request.
     """
-    if _is_postgres(tx):
-        tx.execute(rows.with_for_update(of=table, key_share=True))
+    if not _is_postgres(tx):
+        return True
+    return tx.execute(rows.with_for_update(of=table, key_share=True)).first() is not None
 
 
 def only_free(tx: Session, rows: Select[Any], table: Table) -> Select[Any]:
@@ -442,6 +490,17 @@ def lock_sign_ins(tx: Session) -> None:
         tx.execute(select(func.pg_advisory_xact_lock(SIGN_INS, 0)))
 
 
+def lock_outbox_use(tx: Session, *, shared: bool) -> bool:
+    """Those who write a notification and no message share this lock, and whoever begins to use the
+    outbox waits for them. So nobody can miss that it has begun. False on SQLite, where nobody else
+    can have begun since the transaction did."""
+    if not _is_postgres(tx):
+        return False
+    lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+    tx.execute(select(lock(OUTBOX_USE, 0)))
+    return True
+
+
 def leaves_gaps(tx: Session) -> bool:
     """Whether row numbers can be missing. PostgreSQL gives one at the insert and never again, so a
     transaction that rolls back uses it up, and one that commits late fills it in late. SQLite
@@ -457,17 +516,33 @@ def committed_now(tx: Session) -> str:
     return str(tx.scalar(text("SELECT CAST(pg_current_snapshot() AS text)")))
 
 
-def was_committed(tx: Session, state: str) -> bool:
-    """Whether `committed_now` can have returned this before, on this server. Takes any text."""
+def was_committed_lately(tx: Session, state: str) -> bool:
+    """Whether `committed_now` can have returned this before, on this server, and `committed_after`
+    is quick with it. Takes any text."""
     if not _is_postgres(tx):
         return state == ""
-    if not tx.scalar(text("SELECT pg_input_is_valid(:state, 'pg_snapshot')"), {"state": state}):
+    if not SNAPSHOT.fullmatch(state) or not tx.scalar(
+        text("SELECT pg_input_is_valid(:state, 'pg_snapshot')"), {"state": state}
+    ):
         return False
     is_past = text(
         "SELECT pg_snapshot_xmax(CAST(:state AS pg_snapshot)) "
         "<= pg_snapshot_xmax(pg_current_snapshot())"
     )
-    return bool(tx.scalar(is_past, {"state": state}))
+    if not tx.scalar(is_past, {"state": state}):
+        return False
+    # Anyone can name a state with an old transaction in it, and then each row since that one has to
+    # be looked at. This looks at no more than the limit.
+    one_too_many = text(
+        "SELECT 1 FROM audit_log WHERE transaction_id >= CAST(:oldest_open AS xid8) "
+        "ORDER BY transaction_id OFFSET :most LIMIT 1"
+    )
+    looked_at = {"oldest_open": _oldest_open(state), "most": MOST_ROWS_SINCE}
+    return tx.scalar(one_too_many, looked_at) is None
+
+
+def _oldest_open(state: str) -> str:
+    return state.partition(":")[0]
 
 
 def committed_after(newest_id: int, state: str) -> ColumnElement[bool] | TextClause:
@@ -483,7 +558,13 @@ def committed_after(newest_id: int, state: str) -> ColumnElement[bool] | TextCla
     return text(
         "audit_log.transaction_id >= CAST(:oldest_open AS xid8) AND NOT "
         "pg_visible_in_snapshot(audit_log.transaction_id, CAST(:state AS pg_snapshot))"
-    ).bindparams(oldest_open=state.partition(":")[0], state=state)
+    ).bindparams(oldest_open=_oldest_open(state), state=state)
+
+
+def in_order_of_writing(tx: Session) -> ColumnElement[int]:
+    """To read the first rows of `committed_after`. By their ids, PostgreSQL would look for them
+    from the start of the log."""
+    return literal_column("audit_log.transaction_id" if _is_postgres(tx) else "audit_log.id")
 
 
 def insert_if_new(tx: Session, table: Table, **values: Any) -> bool:

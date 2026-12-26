@@ -167,6 +167,23 @@ def test_a_call_that_commits_after_a_later_one_still_counts(
 
 
 @only_postgres
+def test_a_minute_in_which_the_ids_jump_can_still_be_read(desk: Desk, path: Location) -> None:
+    """As after a copy, or when very many calls are rolled back."""
+    seconds = 65_535 // telemetry.MAX_NEW_CALLS + 2
+    for second in range(seconds):
+        desk.call(second, 1)
+        execute(
+            path, "SELECT setval('audit_log_id_seq', nextval('audit_log_id_seq') + 6000)"
+        )  # fmt: skip
+        desk.read(second + 1)
+    with desk.store.write() as slow:
+        desk.insert(slow, seconds, 1)
+        desk.call(seconds, 1)
+        assert desk.read(seconds + 1).calls == seconds + 1
+    assert desk.read(seconds + 2).calls == seconds + 2, "a late call still counts"
+
+
+@only_postgres
 def test_a_call_that_was_rolled_back_makes_the_number_of_rows_a_limit(desk: Desk) -> None:
     desk.call(0, 1)
     with desk.store.preview() as tx:
@@ -256,6 +273,22 @@ def test_every_number_of_a_load_test_is_in_its_report(site: TestClient) -> None:
         for name in ("runs", "calls", "median_ms", "p99_ms"):
             assert shown[name] == load["all"][name]
         assert shown["busy"] == load["all"]["by_code"].get("BUSY", 0)
+
+
+def test_a_report_is_read_again_only_when_it_has_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = tmp_path / runs.REPORTS["before"]
+    copy.write_text((runs.PLACES[0] / copy.name).read_text("utf-8"), "utf-8")
+    monkeypatch.setattr(runs, "PLACES", (tmp_path,))
+    first, again = (runs.read_load_tests()[0].measured for _ in range(2))
+    assert first is not None and first is again
+
+    report = json.loads(copy.read_text("utf-8"))
+    report["mixed"]["http"]["clients"] = 12345
+    copy.write_text(json.dumps(report), "utf-8")
+    changed = runs.read_load_tests()[0].measured
+    assert changed is not None and changed.clients == 12345
 
 
 def test_a_report_that_is_missing_is_not_measured(

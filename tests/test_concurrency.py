@@ -46,7 +46,7 @@ from flowforge.usecases import (
 
 NOON = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
 FORM = {"item": "Oscilloscope", "amount": 8000}
-THREADS = 40  # as many as a server has for its calls. PostgreSQL allows 100 connections at first
+THREADS = 40  # as many as a server has for its calls
 
 
 def waiting_writers(office: Office) -> int:

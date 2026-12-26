@@ -7,12 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, suppress
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
 from anyio import to_thread
 from databases import connected, execute
 from office import Office
+from test_query_plans import statements
 from test_resources import ADMIN, clients
 from test_stream import (
     SCRIPT,
@@ -27,7 +29,8 @@ from test_subscriptions import following, next_uri
 
 from flowforge.core.directory import UserId
 from flowforge.resources import REQUEST
-from flowforge.store import AuditEntry, Tx, audit_after, insert_audit, newest_place
+from flowforge.store import AuditEntry, Tx, audit_after, insert_audit, named_place, newest_place
+from flowforge.store.backends import MOST_ROWS_SINCE
 from flowforge.web.board import read_board, read_delta
 
 __all__ = ["quick", "site"]  # fixtures
@@ -195,6 +198,109 @@ def test_transactions_that_tell_nothing_send_nothing(quick: None, busy: Office, 
     finally:
         for stream in streams:
             stream.close()
+
+
+# --- A place that nobody was given ---
+
+LONG = 60_000
+
+
+@pytest.fixture
+def long_log(busy: Office) -> Office:
+    """Most of its rows are from one old transaction."""
+    execute(
+        busy.path,
+        "INSERT INTO audit_log (at, actor_id, tool, outcome) SELECT now(), 'dana', "
+        f"'remind_approvers', 'failed' FROM generate_series(1, {LONG})",
+    )
+    # A place goes back to the oldest transaction that is open anywhere on the server.
+    deadline = time.monotonic() + 60
+    with connected(busy.path) as conn:
+        while not conn.execute(
+            "SELECT max(transaction_id) < pg_snapshot_xmin(pg_current_snapshot()) FROM audit_log"
+        ).fetchone()[0]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    for _ in range(3):
+        busy.pending("maya")
+    return busy
+
+
+def rows_looked_at(office: Office, call: Callable[[], object]) -> int:
+    """How many rows of the log PostgreSQL visits for the statements that the call runs."""
+    with statements() as seen:
+        call()
+    looked_at = 0
+
+    def visit(plan: dict[str, Any]) -> None:
+        nonlocal looked_at
+        if plan.get("Relation Name") == "audit_log":
+            passed_over = plan.get("Rows Removed by Filter", 0)
+            looked_at += (plan["Actual Rows"] + passed_over) * plan["Actual Loops"]
+        for part in plan.get("Plans", ()):
+            visit(part)
+
+    with office.store.read() as tx:
+        for sql, parameters in seen:
+            if sql.startswith("SELECT"):
+                explain = f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"
+                [[found]] = tx.connection().exec_driver_sql(explain, parameters)
+                visit(found[0]["Plan"])
+    return looked_at
+
+
+def test_a_made_up_place_does_not_make_the_server_read_the_whole_log(
+    long_log: Office, site: Site
+) -> None:
+    with long_log.store.read() as tx:
+        place = newest_place(tx)
+    assert place is not None
+    next_one = place.state.split(":")[1]
+
+    def ask(last_event_id: str) -> str:
+        with site.open(last_event_id) as stream:
+            return str(next_frame(stream).event)
+
+    def ask_for_the_board() -> None:
+        assert ask("") == "snapshot"
+
+    usual = rows_looked_at(long_log, ask_for_the_board)
+    assert usual < LONG
+    for open_ones in ("", "4", "4,5"):
+        name = f"{place.newest.id}-3:{next_one}:{open_ones}"
+
+        def ask_from_there(name: str = name) -> None:
+            assert ask(name) == "snapshot"
+
+        assert rows_looked_at(long_log, ask_from_there) < usual + 2 * MOST_ROWS_SINCE
+
+
+@pytest.mark.parametrize("is_analyzed", [False, True])
+def test_reading_on_from_a_place_looks_only_at_the_rows_since(
+    long_log: Office, is_analyzed: bool
+) -> None:
+    if is_analyzed:
+        execute(long_log.path, "ANALYZE audit_log")
+    with long_log.store.read() as tx:
+        place = newest_place(tx)
+    assert place is not None
+    long_log.pending("maya")
+
+    def read_on() -> None:
+        with long_log.store.read() as tx:
+            again = named_place(tx, place.name)
+            assert again == place
+            assert len(audit_after(tx, again, 201) or ()) == 1
+
+    assert rows_looked_at(long_log, read_on) < 100
+
+
+@pytest.mark.parametrize(
+    "state", ["3:2:", "0:5:", "010:020:", "08:09:", " 3:5:", "3:5", "3:5:,", "3:5:4;", "9" * 30]
+)
+def test_what_is_no_state_of_the_log_gets_the_board(busy: Office, site: Site, state: str) -> None:
+    with site.open(f"1-{state}") as stream:
+        assert next_frame(stream).event == "snapshot"
 
 
 # --- What the page and the table make of it ---

@@ -228,18 +228,20 @@ Each notification is one POST. It has ids only, never a value from a form:
 
 **Every committed notification is delivered at least once, with a key to deduplicate.** The message is stored in the same transaction as the notification, so a rehearsal or a dry run sends nothing. A worker that dies between sending a message and recording it leaves the message to be sent again a minute later. The receiver has to drop a key that it has seen. The order is not guaranteed. "Delivered" ends when a message has failed five times, see below.
 
-Any status from 200 to 299 within five seconds counts as delivered. After a failure, the next try comes after 10 seconds, 1 minute, 10 minutes and 1 hour. After the fifth failure the message stays as failed until you send it again:
+Any status from 200 to 299 counts as delivered. The receiver has five seconds for everything, from the look-up of its name to the last header of its answer, and at most 64 KiB of the answer are read. A process that is stopped waits two seconds for the message that it is sending. After a failure, the next try comes after 10 seconds, 1 minute, 10 minutes and 1 hour. After the fifth failure the message stays as failed until you send it again:
 
 | Command | What it does |
 | --- | --- |
 | `flowforge deliveries` | Counts and lists the messages that failed or still wait, with the last error |
 | `flowforge resend ID` | Sends a failed message again, with five new tries. Takes several ids |
 | `flowforge resend --all-failed` | The same for every failed message |
+| `flowforge discard-deliveries` | Deletes every message that failed or still waits. The requests and their notifications stay |
 
 - Several workers can run at once. Each message is claimed by one of them.
-- Messages are stored also while no address is set. The first worker with an address sends all that have waited until then.
 - Reminders are not sent.
-- `flowforge reset` also deletes the messages that still wait.
+- `flowforge reset` also deletes the messages that still wait. It does not forget that a worker has run.
+
+**What happens without a worker.** Nothing is stored for an outside system until a `worker` or a `serve-http` with an address has started on the database once. Notifications from before that moment are never sent. From then on, every committed notification is stored by every server, also by one without these two variables and also while no worker runs, because a server cannot see how another process is configured. So after a long pause the next worker sends the whole backlog. If the receiver should not get it, run `flowforge discard-deliveries` before you start the worker. Nothing turns the storing off again: if you give up the outside system for good, the messages pile up until you discard them. Delivered messages are kept too.
 
 `uv run python -m bench.outbox` shows the guarantee with real processes. It takes 600 requests to a notification, kills two workers ten times with SIGKILL, and rehearses 100 more approvals without confirming them. In four runs on 2026-12-26, all 600 notifications arrived each time. 9 or 10 of them arrived twice, each with the key and the body of the first time, and nothing arrived for a rehearsal. In two runs on PostgreSQL 16.16 on the same day, all 600 arrived, 10 of them twice and none more often. For PostgreSQL, add `--url postgresql+psycopg://...` with a database that nobody needs, because the script resets it.
 
@@ -487,7 +489,7 @@ uv run ruff format --check
 
 `scripts/check` runs all four at once, with the tests in five groups. The tests use temporary databases and free ports, and never your `flowforge.db`.
 
-A sixth group runs the tests that need a database on PostgreSQL. `scripts/check` says that it skips this group unless `FLOWFORGE_TEST_POSTGRES_URL` names a database, with a user who is a superuser. Each test makes a schema of its own there and drops it at the end. CI runs this group too.
+A sixth group runs the tests that need a database on PostgreSQL. `scripts/check` says that it skips this group unless `FLOWFORGE_TEST_POSTGRES_URL` names a database, with a user who is a superuser, on a server that allows 200 connections. A new one allows 100, so start it with `-c max_connections=300`. Each test makes a schema of its own there and drops it at the end. CI runs this group too.
 
 ```sh
 FLOWFORGE_TEST_POSTGRES_URL=postgresql+psycopg://postgres:PASSWORD@127.0.0.1/DATABASE scripts/check

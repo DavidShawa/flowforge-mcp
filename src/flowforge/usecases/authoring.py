@@ -22,7 +22,6 @@ from flowforge.store import (
     insert_draft,
     insert_process,
     load_directory,
-    lock_process,
     publish_draft,
     replace_draft,
 )
@@ -30,6 +29,7 @@ from flowforge.usecases.done import Done
 from flowforge.usecases.guards import (
     check_draft,
     nothing_published,
+    process_to_change,
     sees_drafts,
     visible_process,
 )
@@ -118,9 +118,8 @@ def update_process_draft(
         raise DomainError(
             ErrorCode.INVALID_INPUT, message, {"issues": [{"path": ["key"], "message": message}]}
         )
-    lock_process(tx, process_key)
-    visible_process(tx, principal, process_key)
-    return _saved_draft(tx, replace_draft(tx, parsed))
+    process = process_to_change(tx, principal, process_key)
+    return _saved_draft(tx, replace_draft(tx, process, parsed))
 
 
 def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[ValidationReport]:
@@ -133,10 +132,9 @@ def validate_process(tx: Tx, principal: Principal, process_key: str) -> Done[Val
 
 def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[PublishView]:
     """VALIDATION_FAILED carries `details.issues`."""
-    lock_process(tx, process_key)
-    process = visible_process(tx, principal, process_key)
+    process = process_to_change(tx, principal, process_key)
     check_draft(draft_of(process), load_directory(tx))
-    published = publish_draft(tx, process_key)
+    published = publish_draft(tx, process)
     after = Counter(describe(published.definition))
     before = Counter(describe(process.current.definition)) if process.current else after
     view = PublishView(
@@ -160,11 +158,10 @@ def publish_process(tx: Tx, principal: Principal, process_key: str) -> Done[Publ
 
 
 def create_draft_from_published(tx: Tx, principal: Principal, process_key: str) -> Done[DraftView]:
-    lock_process(tx, process_key)
-    current = visible_process(tx, principal, process_key).current
-    if current is None:
+    process = process_to_change(tx, principal, process_key)
+    if process.current is None:
         raise nothing_published(process_key)
-    return _saved_draft(tx, insert_draft(tx, current.definition))
+    return _saved_draft(tx, insert_draft(tx, process, process.current.definition))
 
 
 def get_process(tx: Tx, principal: Principal, process_key: str) -> Done[ProcessView]:

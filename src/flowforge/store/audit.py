@@ -4,6 +4,7 @@ import re
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
+from operator import itemgetter
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, TextClause, and_, func, insert, or_, select, true
@@ -14,9 +15,10 @@ from flowforge.store.backends import (
     any_case,
     committed_after,
     committed_now,
+    in_order_of_writing,
     leaves_gaps,
     unindexed,
-    was_committed,
+    was_committed_lately,
 )
 from flowforge.store.database import Tx
 from flowforge.store.schema import audit_log, audit_log_stats, is_not_ok, on_a_task
@@ -277,12 +279,13 @@ def newest_place(tx: Tx, known: ReadUpTo | None = None) -> ReadUpTo | None:
 
 
 def named_place(tx: Tx, name: str) -> ReadUpTo | None:
-    """Takes any text. None when it is not the name of a place in this log."""
+    """Takes any text. None when it is not the name of a place in this log, or of one that is so far
+    back that reading on from it would take long."""
     parts = re.fullmatch("([0-9]{1,18})(?:-(.+))?", name, re.ASCII)
     if parts is None:
         return None
     newest, state = place_of(tx, int(parts[1])), parts[2] or ""
-    return ReadUpTo(newest, state) if newest and was_committed(tx, state) else None
+    return ReadUpTo(newest, state) if newest and was_committed_lately(tx, state) else None
 
 
 def place_of(tx: Tx, id_: int) -> LogPlace | None:
@@ -292,7 +295,8 @@ def place_of(tx: Tx, id_: int) -> LogPlace | None:
 
 
 def audit_after(tx: Tx, last: ReadUpTo, limit: int) -> list[tuple[int, AuditEntry]] | None:
-    """Ids and entries of at most `limit` calls that were committed since, by their ids.
+    """Ids and entries of at most `limit` calls that were committed since, by their ids. When there
+    are more, it says nothing about which of them these are.
 
     Returns None when the database was reset.
     """
@@ -301,10 +305,10 @@ def audit_after(tx: Tx, last: ReadUpTo, limit: int) -> list[tuple[int, AuditEntr
     rows = tx.execute(
         select(audit_log.c.id, *_audit_columns)
         .where(committed_after(last.newest.id, last.state))
-        .order_by(audit_log.c.id)
+        .order_by(in_order_of_writing(tx))
         .limit(limit)
     )
-    return [(row.id, AuditEntry(*row[1:])) for row in rows]
+    return sorted(((row.id, AuditEntry(*row[1:])) for row in rows), key=itemgetter(0))
 
 
 def successes_after(

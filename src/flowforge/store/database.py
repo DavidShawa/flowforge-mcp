@@ -58,8 +58,8 @@ class Store:
             _add_missing_rows(conn)
 
     def complete(self, tx: Tx) -> None:
-        """What initialize() does, in a transaction that has added rows in another way: the search
-        texts that are missing, and the numbers after the highest one."""
+        """What initialize() does, in the transaction of the caller. After rows were added in
+        another way, it adds the search texts that are missing, and goes on after their numbers."""
         self._backend.create_tables(tx.connection(), metadata, anew=False)
         _add_missing_rows(tx.connection())
 
@@ -67,9 +67,9 @@ class Store:
     def write(self) -> Iterator[Tx]:
         """Commits on normal exit, rolls back when the block raises.
 
-        On SQLite, this is the only one that writes. On PostgreSQL others write too, so whoever
-        reads something here to change it has to lock it first, with a function whose name begins
-        with `lock`.
+        On SQLite, this is the only one that writes. On PostgreSQL others write too, and each
+        statement sees what they have committed until then. So whatever is read here to be changed
+        comes from a function whose name begins with `lock`, which reads it once it has the lock.
         """
         with self._backend.turn(), Session(self._backend.writer) as tx, tx.begin():
             tx.connection()  # a session begins lazily, and SQLite needs its lock from the start

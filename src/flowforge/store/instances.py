@@ -36,7 +36,7 @@ from flowforge.store.backends import (
     upsert,
 )
 from flowforge.store.database import Tx
-from flowforge.store.outbox import insert_delivery
+from flowforge.store.outbox import insert_delivery_if_used
 from flowforge.store.processes import (
     VersionRecord,
     find_version,
@@ -76,6 +76,13 @@ class InstanceRecord:
     version: VersionRecord
     defn: ValidatedDefinition
     state: InstanceState
+
+
+@dataclass(frozen=True)
+class LockedInstance(InstanceRecord):
+    """A request that nobody else can change until the transaction ends, as it was read after that
+    began. Only `lock_instance` and `lock_instance_of_task` make one, and whoever changes a stored
+    request needs one, so nobody can change it from what they had read before."""
 
 
 @dataclass(frozen=True)
@@ -126,15 +133,24 @@ def next_instance_id(tx: Tx) -> InstanceId:
     return InstanceId(f"REQ-{tx.scalars(select(next_request_number())).one():04d}")
 
 
-def lock_instance(tx: Tx, instance_id: str) -> None:
-    """Before the first look at a request that is about to change, so that nobody else changes it
-    in between. Without such a request there is nothing to lock."""
-    lock_rows(tx, select(instances.c.id).where(instances.c.id == instance_id), instances)
+def lock_instance(tx: Tx, instance_id: str) -> LockedInstance:
+    """Raises NOT_FOUND."""
+    if not lock_rows(tx, select(instances.c.id).where(instances.c.id == instance_id), instances):
+        raise no_instance(instance_id)
+    return _read_locked(tx, InstanceId(instance_id))
 
 
-def lock_instance_of_task(tx: Tx, task_id: TaskId) -> None:
+def lock_instance_of_task(tx: Tx, task_id: TaskId) -> LockedInstance:
+    """Raises NOT_FOUND."""
     of_it = select(instances.c.id).join(tasks).where(tasks.c.id == task_id)
-    lock_rows(tx, of_it, instances)
+    if not lock_rows(tx, of_it, instances):
+        raise no_task(task_id)
+    return _read_locked(tx, instance_of_task(tx, task_id))
+
+
+def _read_locked(tx: Tx, instance_id: InstanceId) -> LockedInstance:
+    record = load_instance(tx, instance_id)
+    return LockedInstance(record.version, record.defn, record.state)
 
 
 def _instance_values(state: InstanceState) -> dict[str, Any]:
@@ -162,16 +178,11 @@ def insert_instance(tx: Tx, version_id: int, state: InstanceState) -> None:
     _save_tasks(tx, state, [])
 
 
-def save_instance(tx: Tx, state: InstanceState) -> None:
-    """Make the stored rows equal to `state`. The instance must exist."""
-    updated = tx.scalar(
-        update(instances)
-        .where(instances.c.id == state.id)
-        .values(_instance_values(state))
-        .returning(instances.c.id)
-    )
-    if updated is None:
-        raise no_instance(state.id)
+def save_instance(tx: Tx, locked: LockedInstance, state: InstanceState) -> None:
+    """Make the stored rows of the locked request equal to `state`."""
+    if state.id != locked.state.id:
+        raise ValueError(f"{locked.state.id} is locked, but the state is of {state.id}")
+    tx.execute(update(instances).where(instances.c.id == state.id).values(_instance_values(state)))
     save_text(tx, state.id, state.form)
     _save_route(tx, state)
     _save_tokens(tx, state, _load_tokens(tx, [state.id])[state.id])
@@ -361,10 +372,10 @@ def no_task(task_id: str) -> DomainError:
 
 
 def insert_notifications(tx: Tx, instance_id: InstanceId, events: Iterable[Notified]) -> None:
-    """With what an outside system has to hear of them."""
+    """With what an outside system has to hear of them, if there is one."""
     for notified in events:
         if notified.recipients:
-            insert_delivery(tx, instance_id, notified)
+            insert_delivery_if_used(tx, instance_id, notified)
         for recipient in sorted(notified.recipients):
             tx.execute(
                 insert(notifications).values(
@@ -400,11 +411,11 @@ def load_notifications(
 
 
 def insert_reminder(
-    tx: Tx, instance_id: InstanceId, at: datetime, pending: Iterable[Task]
+    tx: Tx, locked: LockedInstance, at: datetime, pending: Iterable[Task]
 ) -> Reminder:
-    """One reminder for everyone who holds one of these tasks."""
+    """One reminder for everyone who holds one of these tasks of the request."""
     reminder_id = tx.scalar(
-        insert(reminders).values(instance_id=instance_id, at=at).returning(reminders.c.id)
+        insert(reminders).values(instance_id=locked.state.id, at=at).returning(reminders.c.id)
     )
     held = [(task.id, user_id) for task in pending for user_id in sorted(task.candidates)]
     for task_id, user_id in held:

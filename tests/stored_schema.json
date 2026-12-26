@@ -39,5 +39,6 @@
   "audit_log_stats": "CREATE TABLE audit_log_stats (\n\taudit_id INTEGER NOT NULL, \n\tstages JSON NOT NULL, \n\tprotocol_version VARCHAR, \n\ttransport VARCHAR NOT NULL, \n\tclient_name VARCHAR, \n\tresult_bytes INTEGER NOT NULL, \n\tPRIMARY KEY (audit_id), \n\tFOREIGN KEY(audit_id) REFERENCES audit_log (id)\n)",
   "instance_routes": "CREATE TABLE instance_routes (\n\tinstance_id VARCHAR NOT NULL, \n\tpath_from_round INTEGER NOT NULL, \n\tPRIMARY KEY (instance_id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
   "outbox": "CREATE TABLE outbox (\n\tid VARCHAR NOT NULL, \n\tinstance_id VARCHAR NOT NULL, \n\tnode_id VARCHAR NOT NULL, \n\trecipient_ids JSON NOT NULL, \n\tcreated_at DATETIME NOT NULL, \n\tfailures INTEGER NOT NULL, \n\tnext_try_at DATETIME, \n\tdelivered_at DATETIME, \n\tlast_error VARCHAR, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(instance_id) REFERENCES instances (id)\n)",
-  "outbox_undelivered": "CREATE INDEX outbox_undelivered ON outbox (next_try_at) WHERE delivered_at IS NULL"
+  "outbox_undelivered": "CREATE INDEX outbox_undelivered ON outbox (next_try_at) WHERE delivered_at IS NULL",
+  "outbox_use": "CREATE TABLE outbox_use (\n\tid INTEGER NOT NULL, \n\tsince DATETIME NOT NULL, \n\tPRIMARY KEY (id)\n)"
 }

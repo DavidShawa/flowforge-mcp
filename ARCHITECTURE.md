@@ -126,7 +126,7 @@ src/flowforge/
 		stream.py        事件流：先发整块内容，再只发变化
 		static/          页面本身，没有构建步骤。app.js 是流程和单据，board.js 把变化并进页面手里的内容，calls.js 是调用列表，steps.js 是单据的逐步回放，checks.js 是流程的发布前检查，player.js 是两者共用的滑块和播放按钮，place.js 决定地址里的第几步算不算数，answers.js 记住已经读过的答案，load.js 是负载与规模，views.js 在三个视图之间切换，feed.js 接收事件流，format.js 写时间和数字，diagram.js 画流程图，geometry.js 算图上每样东西的位置，words.js 放两种语言的全部文字
 	http.py              一个进程、一个端口：MCP、REST 和页面
-	__main__.py          flowforge serve | serve-http | worker | deliveries | resend | watch | set-password | sign-ins | verify | reset
+	__main__.py          flowforge serve | serve-http | worker | deliveries | resend | discard-deliveries | watch | set-password | sign-ins | verify | reset | copy-to-postgres
 tests/
 README.md                英文说明
 docs/demo.md             手动演示步骤，有测试照着跑
@@ -695,7 +695,7 @@ README 写明了这两点。
 下面这些不是重放的产物，改了它们 `verify` 不会发现：
 
 - 催办：`reminders`、`reminder_recipients`。
-- 发件箱：`outbox`。
+- 发件箱：`outbox`、`outbox_use`。
 - 检索用的 `instance_texts`，以及 `idempotency_keys`、`audit_log_stats`。
 - 审计行里重放用不到的部分：时间、重新提交的 `changes`、查询、被拒绝和失败的调用、对流程的操作。
 - 重放所依据的流程定义、用户和部门。改了它们，只有让某笔单走法不同时才看得出来，而且说的是那笔单不一致或无法验证。
@@ -814,6 +814,7 @@ README 写明了这两点。
 | `task_handovers` | `task_id` 加 `position` 为主键、`from_user`、`to_user`、`comment` |
 | `notifications` | `id`、`instance_id`、`node_id`、`recipient_id` |
 | `outbox` | `id`（随机）、`instance_id`、`node_id`、`recipient_ids`、`created_at`、`failures`、`next_try_at`、`delivered_at`、`last_error`，见 7.3 节 |
+| `outbox_use` | `id`、`since`。有了一行，就是有过一个知道往哪里发的 worker，见 7.3 节 |
 | `reminders` | `id`、`instance_id`、`at` |
 | `reminder_recipients` | `reminder_id`、`task_id`、`user_id`，三列合起来是主键 |
 | `idempotency_keys` | `user_id` 加 `key` 为主键、`process_key`、`form`（第一次提交的）、`instance_id` |
@@ -839,12 +840,15 @@ README 写明了这两点。
 **PostgreSQL。** 设了 `FLOWFORGE_DATABASE_URL` 就用它，驱动 psycopg 在可选依赖 `postgres` 里。两种库的差别都在 `store/backends.py`，`store` 的其余文件只写两边都懂的 SQL。
 
 - **锁哪一行**：改一笔单，先锁它在 `instances` 里的那一行（`FOR NO KEY UPDATE`），再读。发布和改草稿锁流程那一行。带幂等键的发起还没有行可锁，就按用户和键拿一把事务级的 advisory lock。改不同单据的调用互不等待，读的人谁也不等。登录相关的写入共用一把 advisory lock，因为它们很少，又互相依赖。
-- **顺序**：幂等键、流程、单据。`store` 里拿锁的函数都以 `lock` 开头，新的写用例必须先调它，再读要改的东西。SQLite 上这些函数什么也不做。
-- **等不到**：`lock_timeout` 和 SQLite 的忙等超时一样长。超时、死锁和串行化失败都变成 `StoreBusy`，agent 看到的是 `BUSY`。
+- **锁到了才算读到**：`READ COMMITTED` 下每条语句都会看到刚提交的行，所以拿锁之前读到的东西都不可信。锁语句没找到行，就是什么也没锁住，下一条语句却可能看到刚提交的那一行。所以 `lock_instance()`、`lock_instance_of_task()` 和 `lock_process()` 先拿锁再读，返回 `LockedInstance` 或 `LockedProcess`。没找到就是 `NOT_FOUND`，不再看第二眼。`save_instance()`、`insert_reminder()`、`insert_draft()`、`replace_draft()` 和 `publish_draft()` 只收这两种类型，拿锁之前读到的记录传不进去，mypy 会报错。有一条测试检查别处没有自己构造它们。
+- **已发布的版本写不到**：改版本只有一条 `UPDATE`，条件里写着状态是草稿。不管调用者读到过什么，它都碰不到已发布的版本。
+- **重复的发起**：带用过的键再来一次，也先锁那笔单再读，否则答案可能一半是批准之前、一半是批准之后的。
+- **顺序**：幂等键、流程、单据、发件箱是否启用（见 7.3 节）。SQLite 上拿锁不用多查一次库，因为写事务本来就只有一个。
+- **等不到**：`lock_timeout` 和 SQLite 的忙等超时一样长。超时、死锁、串行化失败和连接用完都变成 `StoreBusy`，agent 看到的是 `BUSY`。
 - **隔离级别**：写事务是 `READ COMMITTED`，所以拿到锁以后读到的是前一个人提交的结果。读事务是只读的 `REPEATABLE READ`，从头到尾看到同一个状态。
 - **单号**：来自序列 `request_numbers`。事务回滚后那个号就空着，SQLite 上不会空。
-- **存法**：文字列用 `C` 排序规则，顺序和 SQLite 一样。表单仍是 `JSON`，不是 `JSONB`，所以字段顺序和数字写法不变。PostgreSQL 不收 NUL 字符，存的时候换成 U+FFFF，读出来再换回去。
-- **搬数据**：`flowforge copy-to-postgres` 只读地打开 SQLite 文件，在一个事务里按外键顺序拷每张表，重建检索文字，把序列移到最大编号之后，最后跑一遍 `flowforge verify`。目标库里有单据、流程或别人的表就拒绝。中途失败，目标库里不会留下拷来的行。
+- **存法**：文字列用 `C` 排序规则，顺序和 SQLite 一样。表单仍是 `JSON`，不是 `JSONB`，所以字段顺序和数字写法不变。PostgreSQL 不收 NUL 字符，存的时候换成 U+FFFF 加 U+FFFE，原有的 U+FFFF 写成两个，读出来再换回去。
+- **搬数据**：`flowforge copy-to-postgres` 只读地打开 SQLite 文件，在一个事务里按外键顺序拷每张表，重建检索文字，把序列移到最大编号之后，最后跑一遍 `flowforge verify`。目标库里有单据、流程或别人的表就拒绝。建表也在这个事务里，中途失败，目标库里什么也不会留下。
 - **没解决的**：见 `docs/bench/postgres.md`。
 
 **建表和种子数据。** 进程启动时在一个事务里建表并插入种子数据，主键固定，已存在就跳过。五个进程同时启动，结果相同。`flowforge reset` 删库重建，密码和登录也一起清掉，演示前用。
@@ -866,7 +870,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 - **怎么知道有变化**：`store/feed.py` 的 `Watcher` 每 0.25 秒问一次 `Store.watch()`。SQLite 上读的是 `PRAGMA data_version`，别的连接提交过，这个数就会变。PostgreSQL 上比较 `pg_current_snapshot()`，同一台服务器上别的库有提交时它也会变，那就多读一次。没有用 `NOTIFY`：带它的提交要拿一把整台服务器共用的锁，实测写入慢了约四分之一，而且断线期间的通知会丢，位置还是得自己记。一个进程里打开的页面再多，也只有一个在看，大家轮流。没有页面打开就没有人看。MCP 订阅用的是同一个类，见 6.9 节。MCP server 不用为页面做任何事。
 - **推送什么**：`/events` 的第一帧是 `snapshot`，也就是整块内容：最多 100 张单据，最新的 200 条动态，再加上最新的 200 条不是查询的动态（最多往回找一万行），所以查询再多也挤不掉真正的操作。之后是 `delta`，只有变了的单据、流程里变了的版本和新的动态。
-- **读几次库**：一次改动只读一次库，读出的一帧发给所有连接，见 `web/stream.py`。每秒最多四帧，中间的提交合并成一帧。跟不上的连接下次也只收到一帧合并好的。谁都可以带任意一个 `Last-Event-ID` 来连，所以内存里最多只留最近用过的 8 帧，落后太多的连接共用同一份 `snapshot`。
+- **读几次库**：一次改动只读一次库，读出的一帧发给所有连接，见 `web/stream.py`。每秒最多四帧，中间的提交合并成一帧。跟不上的连接下次也只收到一帧合并好的。谁都可以带任意一个 `Last-Event-ID` 来连，所以内存里最多只留最近用过的 8 帧，落后太多的连接共用同一份 `snapshot`。PostgreSQL 上还可以编一个很旧的快照，让服务端从头翻审计记录，所以 `named_place()` 只认之后不超过 2,000 行的位置，查这一点本身也只看这么多行。别的一律重发 `snapshot`。
 - **读到哪里了**：位置是 `ReadUpTo`：编号最大的那一行，加上当时哪些事务已经提交。SQLite 只要前一半，因为编号就是提交的顺序。PostgreSQL 在插入时给编号，编号小的可能后提交，只按编号往后读会永远漏掉它。所以那边 `audit_log` 多一列 `transaction_id`，由数据库填，位置里记 `pg_current_snapshot()`。写入它的事务在那个快照里还没结束的行，才算新的，因此每行恰好在一次读取里是新的。晚到的行编号较小，页面按编号把它插回原处。这一列不在 `schema.py` 里，因为 SQLite 没有它。
 - **断线之后**：帧的 `id` 是上面说的位置，SQLite 上就是最新一行审计的编号。浏览器重连时带上 `Last-Event-ID`，就从那里接着发。错过 200 行以上，或者没有这个编号，就重发 `snapshot`。`delta` 的 `after` 是起点那一行的时间，和页面手里的对不上，说明数据库重置过，页面就重新开始。
 - **单据走过哪里**：取自审计记录里的 `FlowTaken` 事件，它和状态在同一个事务里写入。页面播放的是真实发生的流转，不是推算出来的。
@@ -884,7 +888,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **这个查询的成本**：从审计表的末尾往回读，读够就停，每行再按主键取一次阶段记录。不给总数，因为数一遍要读完整张表。实测取 100 行，库里有一千行和一百万行时中位数都是 0.7 毫秒，包括解析。
 - **负载从哪里来**：“负载”视图的实时数字都取自 `audit_log` 和 `audit_log_stats`，没有加表、列或索引，写入的一方也不多做事。每秒调用数按审计行的 `at` 数，它是写这一行之前的时刻，不是调用开始的时刻。用时是各阶段之和，不算 `confirmation`，因为它可能包含人考虑的时间，也不含 SDK、网络和提交。`INVALID_STATE` 多半是别人先办了，但日志分不出真的争抢和单纯的晚到。`BUSY` 只数得到后来写下了审计行的那些，所以是下限。
 - **负载怎么读**：`at` 没有索引，加一个会让每次调用都多写一次。所以 `telemetry.py` 的 `LoadMeter` 记住最近一分钟，每次只按主键读上次之后的行。第一次从表尾往回读，读到一分钟前就停。一次最多读 5000 行，更早的几秒就标为没读到，不当作零。审计行数取最大的编号，因为这张表从不删行，数一遍又要读完整张表。SQLite 的编号连续，所以这个数是准的。PostgreSQL 上回滚过的事务会用掉编号，所以它是上限，答案里的 `audit_rows_are_exact` 是 false，页面写“最多”。
-- **晚提交的调用**：PostgreSQL 上编号小的行可能比编号大的晚提交。`LoadMeter` 记下跳过的编号，一分钟之内每次都按主键再找一遍，所以这样的调用最迟在它提交后的下一次读取时计入。SQLite 不会跳号，也就不多查。
+- **晚提交的调用**：PostgreSQL 上编号小的行可能比编号大的晚提交。`LoadMeter` 记下跳过的编号，一分钟之内每次都按主键再找一遍，所以这样的调用最迟在它提交后的下一次读取时计入。最多记 10,000 个，再多就先忘掉最早看到的。SQLite 不会跳号，也就不多查。
 - **负载多久读一次**：答案只含整秒，在下一个整秒之前一直有效，所以打开的页面再多，一秒也只读一次库。页面在视图打开时和事件流说有变化时才问，之后每秒问一次，直到满一分钟没有调用。没人看就不读。
 - **压测的数字**：`runs.py` 只从 `docs/bench/` 的报告里取数，不自己算。没有报告的一栏显示“还没有测”。SQLite 和 PostgreSQL 两栏是同一天、同一份数据、同一种测法的 `phase4_sqlite.json` 和 `phase4_pg.json`。报告的 `database` 写明用的是哪种库、在哪里跑，页面照着写出两边条件不同。打包时这个目录会复制进 `flowforge/bench_reports`，所以容器里也有。
 - **谁能看**：页面不分身份，显示全部数据，所以 `flowforge watch` 只监听 127.0.0.1，没有改地址的选项。它还检查 Host 头，防止外部网站借域名解析读到它。`serve-http` 见 7.2 节。
@@ -925,7 +929,8 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 
 单据走到抄送节点时，可以告诉一个外部系统。保证是：**每条已提交的通知至少送达一次，并带一个去重用的键**。不是“恰好一次”：发出去和记下来是两个系统里的两件事，中间总可能崩溃。连续失败五次就停下，等人重发，这是“送达”的边界。
 
-- **同一个事务写入**：`insert_notifications()` 写通知时，每个 `Notified` 事件写一行 `outbox`。预演回滚，这一行也就没了。有没有配置外部系统都写，因为写的进程不知道别的进程有没有配置。所以第一次配置地址时，之前攒下的会全部发出去。
+- **同一个事务写入**：`insert_notifications()` 写通知时，每个 `Notified` 事件写一行 `outbox`。预演回滚，这一行也就没了。写的进程不知道别的进程有没有配置外部系统，所以由 worker 在库里留话，见下一条。
+- **第一个 worker 之前不写**：`delivering()` 开始时先在 `outbox_use` 里写一行，提交，然后才发送。没有这一行，通知就不进发件箱，从来没配置过外部系统的库也就不会越攒越多。有了这一行，所有进程都写，worker 停着的时候也写。PostgreSQL 上，没看到这一行的写事务共用一把 advisory lock 再看一次，写这一行的要独占它，所以会等它们都结束。因此在它提交之后才提交的通知一定有一行发件箱。这一行不会自己消失，`flowforge reset` 也留着它，因为 worker 可能还在跑。积压用 `flowforge discard-deliveries` 删掉。
 - **一行有三种状态**：`next_try_at` 有值是在等，`delivered_at` 有值是送到了，两个都空是彻底失败。
 - **认领就是推迟**：`claim_delivery()` 用一条 `UPDATE` 取到期最久的一行，把 `next_try_at` 推到 60 秒后，提交，然后才发送。进程死了不用清理，到时间自然又到期。两个 worker 不会拿到同一行：SQLite 同时只有一个写事务，PostgreSQL 上里层查询用 `FOR UPDATE SKIP LOCKED` 锁住找到的行，跳过别人正在认领的，见 `backends.py` 的 `only_free()`。
 - **一次只认领一行**：所以一个 worker 崩溃一次最多造成一次重复，代价是一个 worker 的速度受接收端快慢限制。要快就多起几个。
@@ -933,11 +938,11 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 - **数据库忙的时候**：发完之后记不下来就一直试到认领到期，因为丢了结果就等于多发一次。PostgreSQL 的连接在这时断开则不重试，这一条会在认领到期后再发一次（实测）。
 - **时钟**：到期与否按 worker 自己的时钟算。几台机器共用一个 PostgreSQL 时，时钟相差接近一分钟就可能多发。
 - **行的编号是随机的**：它就是 `Idempotency-Key`。用自增号的话，`flowforge reset` 之后又从 1 开始，接收端会把新通知当成重复的丢掉。
-- **重试**：失败后隔 10 秒、1 分钟、10 分钟、1 小时，第五次失败后停下。只有 2xx 算成功。崩溃不算失败。`flowforge deliveries` 列出没送到的，`flowforge resend` 重发彻底失败的。
+- **重试**：失败后隔 10 秒、1 分钟、10 分钟、1 小时，第五次失败后停下。只有 2xx 算成功。崩溃不算失败。查域名、连接、TLS、发送和读完回答的头，合起来只有 5 秒，回答最多读 64 KiB。套接字自己的超时每收到一个字节就重新算，所以期限在读的那一层自己算。整个交换在单独的线程里，因为查域名没有办法中途停下。`flowforge deliveries` 列出没送到的，`flowforge resend` 重发彻底失败的。
 - **地址只来自环境变量** `FLOWFORGE_WEBHOOK_URL` 和 `FLOWFORGE_WEBHOOK_SECRET`。流程定义和工具参数里没有渠道，因为现在只有一个外部系统。不是 http 或 https 的地址启动时就拒绝，不跟随重定向，也不用环境里的代理。日志和报错只写协议、主机和端口，因为路径也可能是密钥。
 - **内容只有编号**：`event_id`、`instance_id`、`node_id`、`recipient_ids`。签名是请求体的 HMAC-SHA256，`event_id` 在请求体里，所以去重的键也受签名保护。
-- **在哪里跑**：`flowforge worker` 单独跑，或者在配置了地址的 `serve-http` 里占一个线程。stdio 的 `serve` 只写不发。收到 SIGTERM 时先记下正在发的那一条再退出。uvicorn 停下后会把信号再发一遍，默认会直接结束进程，所以 `__main__` 换掉了它的处理函数。
-- **`open_world_hint`**：`start_process_instance`、`approve_request` 和 `resubmit_request` 是 true，因为只有它们能让单据走到抄送节点。没有配置时也是 true，理由和总是写入一样。
+- **在哪里跑**：`flowforge worker` 单独跑，或者在配置了地址的 `serve-http` 里占一个线程。stdio 的 `serve` 只写不发。收到 SIGTERM 时最多等 2 秒，让它记下正在发的那一条，然后退出。没等到的那一条在认领到期后再发。uvicorn 停下后会把信号再发一遍，默认会直接结束进程，所以 `__main__` 换掉了它的处理函数。
+- **`open_world_hint`**：`start_process_instance`、`approve_request` 和 `resubmit_request` 是 true，因为只有它们能让单据走到抄送节点。没有配置时也是 true，因为写的进程不知道别的进程有没有配置。
 
 `bench/outbox.py` 用真的进程验证：600 条通知，两个 worker 被 SIGKILL 十次，一半在接收端回答之前，一半在回答之后，另有 100 次只预演不确认的批准。2026-12-26 在一台机器上跑了四次（实测）：每次 600 条全部送到，9 或 10 条到了两次，键和内容都与第一次相同，预演一条也没有发出。同一天加上 `--url` 在 PostgreSQL 16.16 上跑了两次（实测）：每次 600 条全部送到，10 条到了两次，没有更多次的。
 
@@ -952,7 +957,7 @@ def save_instance(tx: Tx, state: InstanceState) -> None
 | `delivery` | 测试自己在 127.0.0.1 上起一个接收端，时钟由测试拨动。停止和日志用真的进程测 | 空闲端口 |
 | `signin` | 同上。用 SDK 自带的 OAuth 客户端走完整流程，测试代替人去提交登录页，其余规则用手写的请求一条一条试 | 空闲端口。时间靠改库里的过期时间，或者给 `SignIn` 一个假的时钟 |
 
-**两种库。** 要用数据库的测试都从 fixture `new_database` 拿到它。平时是临时的 SQLite 文件。`pytest --postgres` 时是 `FLOWFORGE_TEST_POSTGRES_URL` 那个库里的一个新 schema，每个测试一个，用完删掉。只在一种库上有意义的测试带标记 `sqlite` 或 `postgres`，并写明原因。`tests/test_feed.py` 让事务按编号的反序提交。`tests/test_concurrency.py` 先占住锁，等所有调用都在等了再放开，所以不靠运气碰出竞争。
+**两种库。** 要用数据库的测试都从 fixture `new_database` 拿到它。平时是临时的 SQLite 文件。`pytest --postgres` 时是 `FLOWFORGE_TEST_POSTGRES_URL` 那个库里的一个新 schema，每个测试一个，用完删掉。只在一种库上有意义的测试带标记 `sqlite` 或 `postgres`，并写明原因。`tests/test_feed.py` 让事务按编号的反序提交。`tests/test_concurrency.py` 先占住锁，等所有调用都在等了再放开，所以不靠运气碰出竞争。`tests/test_interleavings.py` 让一个调用停在指定的语句上，别人在那时提交，然后它再往下走。
 
 几个测试文件共用的东西只有一份：`tests/conftest.py` 放 fixture，`tests/databases.py` 是两种库在测试里的差别，`tests/definitions.py` 造采购流程，`tests/office.py` 的 `Office` 让人经过真的 server 调工具。页面数据的测试也用 `Office`，所以走的是真的包装函数。每一步的状态在 `tests/test_web.py` 里按页面收到的数据测，页面自己没有规则要测。
 

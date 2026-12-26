@@ -12,12 +12,15 @@ SQLite lets one transaction write at a time. PostgreSQL has many, so every chang
 | --- | --- | --- | --- |
 | `Store.write()` and `Store.preview()` | `BEGIN IMMEDIATE` is a syntax error. | A write is `READ COMMITTED` and takes row locks. A read is `REPEATABLE READ` and read-only, so it sees one state. | Tested |
 | Every tool that changes a request | Two transactions both read a task as `pending` and both approve it. | It locks the row of the request before its first read. The second approval gets `INVALID_STATE`. Changes of other requests do not wait. | Tested |
+| A lock on a row that is not there yet | It locks nothing. The next statement could see the row, committed meanwhile, and the tool changed it without a lock. | No row means `NOT_FOUND`, and nobody looks again. A lock returns what it read once it was held, and the functions that write take only that. The `UPDATE` of a version also asks for its status, so a published one is never written. | Tested for each of the eight tools |
+| A start that is repeated with its key | It read the request in several statements, and could show half of an approval. | It locks the request too. | Tested |
 | `start_process_instance` with an `idempotency_key` | There is no row to lock yet. | An advisory lock on the user and the key. A hundred starts with one key make one request and 99 replays. | Tested, 40 at a time |
 | `publish_process` and the drafts | Two could change one draft. | They lock the row of the process. The lock is `FOR NO KEY UPDATE`, so it does not hold up those who start a request. | Tested |
 | Refresh tokens | The code looked first and marked then. | One `UPDATE` with a condition, on both databases. | Tested |
 | Other writes of sign-in | They depend on rows that another could be adding. | One advisory lock for all of them, because they are rare. | Tested |
+| The first worker that has a receiver | A notification whose transaction had already seen that there was none could commit later, without its message. | Such transactions share an advisory lock, and the worker waits for them before it begins. | Tested |
 | `claim_delivery()` | Two delivery workers claimed one row, and the message went out twice. | It locks the row with `FOR UPDATE SKIP LOCKED`, so each worker gets another row and none waits. | Tested, 40 at a time |
-| `BUSY` | The error codes were those of SQLite, and PostgreSQL waits without a limit. | `lock_timeout` is five seconds, as for SQLite. A timeout, a deadlock and a serialization failure all become `BUSY`. | Tested, except the serialization failure |
+| `BUSY` | The error codes were those of SQLite, and PostgreSQL waits without a limit. | `lock_timeout` is five seconds, as for SQLite. A timeout, a deadlock, a serialization failure and a server without a free connection all become `BUSY`. | Tested, except the serialization failure |
 | `_Turns` | It lets one writer of a process in at a time. | Only SQLite uses it. | Tested |
 
 ## Ids
@@ -47,6 +50,7 @@ The live page and the MCP subscriptions read the audit log as it grows. On SQLit
 - **The column.** `audit_log.transaction_id` is the `pg_current_xact_id()` of the transaction that wrote the row. Only PostgreSQL has it, and the database fills it in.
 - **The place of a follower.** It is the `pg_current_snapshot()` of the transaction in which the follower last read. New are the rows whose transaction had not ended in that snapshot. Each row is therefore new in exactly one read, whatever its id is.
 - **After a lost connection.** The place is with the follower and not in the connection to the database, so nothing is lost when that ends. The page gets the place as the id of each event, and the browser sends it back when it reconnects.
+- **A place from the network.** Anyone can send one. The server reads on from it only when at most 2,000 rows have been written since the oldest transaction that it names, and it looks at no more than that to find out. Otherwise the page gets the whole board. An MCP client sends no place.
 - **What it costs.** An index on the column, of 9 MB for 1,000,000 rows from one transaction. While a transaction stays open for long, each read also passes over the rows that were written since it began.
 - **After a dump is restored on another server.** Its transaction numbers mean nothing there. The next start of flowforge gives the rows that lie in the future a new number.
 
@@ -71,7 +75,7 @@ Others used the server at the same time, so the difference between the first two
 | `unindexed()` | It hides a column from the planner, because SQLite has no statistics. | On PostgreSQL it does nothing. | Read |
 | JSON columns | `json` has no `=` and no `DISTINCT`. `jsonb` has both but forgets the order of the keys. | They stay `json`. The code uses neither. | Tested |
 | `audit_log.id` and other row numbers | 32 bits. | `bigint`. | Read |
-| Text with a NUL character | It is refused. | It is stored as U+FFFF and comes back as NUL. A text that already has a U+FFFF comes back with a NUL there. | Tested |
+| Text with a NUL character | It is refused. | It is stored as U+FFFF and U+FFFE, and a U+FFFF as two of them. Both come back as they were. | Tested |
 | Times | Nothing. | A column with a time zone. | Tested |
 | Order of texts | `en_US.utf8` sorts `a B ita it_b`, and SQLite sorts `B a it_b ita`. | All text columns have the collation `C`, whatever the database has. That also makes the range over the task ids of a request safe. | Tested |
 
@@ -82,7 +86,7 @@ Others used the server at the same time, so the difference between the first two
 - **New indexes on a database in use.** `CREATE INDEX` blocks every write to its table until it is done. This is open, and it is read, not seen.
 - **Moving the data.** `flowforge copy-to-postgres` does it, see [The copy of a full dataset](#the-copy-of-a-full-dataset). This is tested.
 - **A database from before `transaction_id`.** The first start adds the column and its index. The old rows are not rewritten. This is tested, but only on a small table.
-- **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `INTERNAL_ERROR` and not in `BUSY`, because the driver gives no code for it. This is open. The error was seen, the number is read.
+- **Connections.** A server runs up to 40 calls at once, and each has its own connection, which stays open. PostgreSQL allows 100 in total at first. When none is left, a call ends in `BUSY`. The driver gives no code for it, so the server recognizes the English text. With another `lc_messages` it is still `INTERNAL_ERROR`. This is tested, but the number is read.
 - **The checks of this project.** `tests/stored_schema.json` and `tests/test_query_plans.py` are only about SQLite. Nothing watches the plans of PostgreSQL.
 
 - **A connection that PostgreSQL closes.** A delivery worker tries again when the database is busy, but not when its connection is gone. When that happens between the send and the record, the message goes out a second time after a minute, with the same key. This is open. It was seen once, with `pg_terminate_backend`.
@@ -96,8 +100,8 @@ What the numbers of `/api/telemetry` mean on PostgreSQL:
 | --- | --- |
 | `requests` | Exact. It counts the index or the table of the requests, once a second at most. |
 | `audit_rows` | At most so many. It is higher than the truth by the numbers that rolled back transactions and a crash of the database have used up, and by the calls that are not committed yet. |
-| `calls`, `calls_of_each_second`, `tools`, `invalid_state` | Exact for what is committed. A call that commits late is added to its second at the next look, as long as that second is shown. |
-| `busy` | At least so many, as on SQLite. A lock timeout and a deadlock count. A call that got no connection ends in `INTERNAL_ERROR` and does not. |
+| `calls`, `calls_of_each_second`, `tools`, `invalid_state` | Exact for what is committed. A call that commits late is added to its second at the next look, as long as that second is shown. When more than 10,000 numbers were skipped in a minute, only the newest of them are looked up again. |
+| `busy` | At least so many, as on SQLite. A lock timeout and a deadlock count. A call that got no connection only counts when its audit row got one. |
 
 After more than 5,000 new calls in one look, the oldest second that is shown can lack a few calls, because ids and times are not in quite the same order.
 

@@ -165,14 +165,21 @@ def test_only_the_server_boundary_imports_the_mcp_sdk() -> None:
     assert users == MAY_IMPORT_THE_MCP_SDK
 
 
-def test_only_validation_and_publishing_make_a_definition_that_can_run() -> None:
-    makers = {
+def makers_of(name: str) -> set[str]:
+    return {
         path.relative_to(ROOT).as_posix()
         for paths in FILES.values()
         for path in paths
         for node in ast.walk(ast.parse(path.read_text("utf-8")))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "ValidatedDefinition"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
     }
-    assert makers == {"core/validation.py", "store/processes.py"}
+
+
+def test_only_validation_and_publishing_make_a_definition_that_can_run() -> None:
+    assert makers_of("ValidatedDefinition") == {"core/validation.py", "store/processes.py"}
+
+
+def test_only_the_functions_that_lock_make_what_a_change_needs() -> None:
+    """Or a change could be made from something that was read before the lock."""
+    assert makers_of("LockedInstance") == {"store/instances.py"}
+    assert makers_of("LockedProcess") == {"store/processes.py"}

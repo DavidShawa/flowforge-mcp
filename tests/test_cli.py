@@ -6,7 +6,7 @@ from typing import Any
 
 import anyio
 import pytest
-from databases import Location, environment, execute
+from databases import Location, environment, execute, held
 from mcp import Client, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
@@ -193,3 +193,11 @@ async def test_the_operator_can_force_tokens(path: Location) -> None:
             await data(client, "create_process", definition=load_example("purchase_approval"))
             answer = await call(client, "publish_process", process_key="purchase_approval")
     assert answer["error"]["code"] == "CONFIRMATION_REQUIRED"
+
+
+def test_a_command_that_finds_the_database_locked_says_so(path: Location, tmp_path: Path) -> None:
+    Store(path).initialize()
+    with held(path):
+        result = flowforge(tmp_path, "reset", **environment(path))
+    assert result.returncode == 1 and "is busy, so try again" in result.stderr
+    assert "Traceback" not in result.stderr

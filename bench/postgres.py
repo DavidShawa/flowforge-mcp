@@ -41,8 +41,8 @@ def questions(tx: Tx) -> dict[str, Callable[[Tx], object]]:
         return lambda tx: store.find_instances(tx, by, viewer, **(anything() | more), limit=20)
 
     def saved(tx: Tx) -> object:
-        record = store.load_instance(tx, own)
-        store.save_instance(tx, replace(record.state, form={"item": "Straße"}))
+        locked = store.lock_instance(tx, own)
+        store.save_instance(tx, locked, replace(locked.state, form={"item": "Straße"}))
         return store.load_instance(tx, own).state
 
     return {

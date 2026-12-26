@@ -22,7 +22,7 @@ from sqlalchemy import (
     literal_column,
 )
 
-from flowforge.store.backends import REQUEST_NUMBERS, RowNumber, Text, any_case
+from flowforge.store.backends import REQUEST_NUMBERS, SURVIVES_RESET, RowNumber, Text, any_case
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -202,6 +202,16 @@ outbox = Table(
     Column("next_try_at", UtcDateTime, default=_now),
     Column("delivered_at", UtcDateTime),
     Column("last_error", Text),
+)
+
+# One row from the moment on at which a worker first had an outside system to tell. Until then, no
+# notification leaves anything in the outbox. A reset keeps it, because the worker may still run.
+outbox_use = Table(
+    "outbox_use",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("since", UtcDateTime, nullable=False, default=_now),
+    info={SURVIVES_RESET: True},
 )
 
 reminders = Table(

@@ -28,6 +28,7 @@ from flowforge.web.fitting import those_that_fit
 WINDOW_SECONDS = 60
 RECENT_SECONDS = 5
 MAX_NEW_CALLS = 5_000  # in one update, which bounds what it can cost
+MAX_SKIPPED = 10_000  # ids that an update looks up again. A statement takes 65,535 parameters
 # The row of a call that found the database busy says when the call failed, and is then written up
 # to two busy timeouts later. So rows can be this much out of order.
 LATEST = timedelta(seconds=10)
@@ -130,6 +131,8 @@ class LoadMeter:
         for id_ in _missing(new, read_after):
             self._skipped[id_] = end
         self._skipped = {id_: seen for id_, seen in self._skipped.items() if seen >= start}
+        for id_ in list(self._skipped)[:-MAX_SKIPPED]:  # those that were seen first
+            del self._skipped[id_]
         for call in (*new, *late):
             self._seconds.setdefault(int(call.at.timestamp()), _Second()).add(call)
         first = max(start, self._read_from)

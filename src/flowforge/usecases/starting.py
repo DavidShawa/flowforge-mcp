@@ -20,8 +20,8 @@ from flowforge.store import (
     insert_key,
     insert_notifications,
     load_directory,
-    load_instance,
     lock_and_find_key,
+    lock_instance,
     next_instance_id,
     published_definition,
 )
@@ -98,7 +98,8 @@ def _replay(
             f"earlier one, call get_instance with {used.instance_id}."
         )
         raise invalid_argument("idempotency_key", message, instance_id=used.instance_id)
-    view = instance_view(tx, load_instance(tx, used.instance_id), load_directory(tx))
+    # Locked, or an approval that is committed between two statements would be in one half of it.
+    view = instance_view(tx, lock_instance(tx, used.instance_id), load_directory(tx))
     note = (
         f"This idempotency_key was used before, so no new request was created. This is "
         f"{used.instance_id}, which the first call created, as it is now."

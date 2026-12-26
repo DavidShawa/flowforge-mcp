@@ -34,7 +34,7 @@ from bench.callers import Caller, Server, callers, serving
 from bench.dataset import Dataset, deleted_afterwards, new_dataset, refusals_as_exit
 from flowforge.core.directory import UserId
 from flowforge.examples import load_example
-from flowforge.store import Store, database_name, undelivered
+from flowforge.store import Store, begin_to_use_outbox, database_name, undelivered
 from flowforge.store.schema import notifications, outbox
 
 NOTIFICATIONS, ONLY_REHEARSED, KILLS = 600, 100, 10
@@ -205,6 +205,9 @@ def outbox_report(
         store = Store(url)
         store.reset()
         database = {"FLOWFORGE_DATABASE_URL": url.render_as_string(hide_password=False)}
+    # The first worker does this, but it can start later than the server.
+    with store.write() as tx:
+        begin_to_use_outbox(tx)
     # In the first sixth, so that the claims of the dead run out while the rest is still sent.
     kill_at = [confirmed * (number + 1) // (kills * 6) for number in range(kills)]
     began = time.perf_counter()

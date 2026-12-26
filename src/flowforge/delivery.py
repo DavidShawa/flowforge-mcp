@@ -7,12 +7,17 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection
+from io import BufferedReader, RawIOBase
+from socket import socket
 from threading import Event, Thread
+from typing import Any, cast
 from urllib.parse import SplitResult, urlsplit
 
 from flowforge.store import (
@@ -20,6 +25,7 @@ from flowforge.store import (
     Store,
     StoreBusy,
     Tx,
+    begin_to_use_outbox,
     claim_delivery,
     mark_delivered,
     mark_failed,
@@ -27,7 +33,9 @@ from flowforge.store import (
 
 logger = logging.getLogger(__name__)
 
-SECONDS_TO_ANSWER = 5.0  # to connect, and then again to answer
+SECONDS_TO_ANSWER = 5.0  # for all of it: the name, the connection, TLS, the message, the answer
+MAX_ANSWER_BYTES = 64 * 1024  # of the head of an answer. Its body is not read
+SECONDS_TO_FINISH = 2.0  # that a worker which is told to stop still has for its last message
 CLAIM = timedelta(seconds=60)  # much longer than one try takes, or two workers could send one row
 WAITS = (  # after each failure but the last one
     timedelta(seconds=10),
@@ -145,10 +153,21 @@ def _post(receiver: Receiver, delivery: Delivery) -> str | None:
     url = receiver.url
     connect = HTTPSConnection if url.scheme == "https" else HTTPConnection
     target = (url.path or "/") + (f"?{url.query}" if url.query else "")
-    try:
+    deadline = time.monotonic() + SECONDS_TO_ANSWER
+
+    def exchange() -> int:
         with closing(connect(url.hostname or "", url.port, timeout=SECONDS_TO_ANSWER)) as conn:
+            conn.connect()
+            conn.sock.settimeout(_left_until(deadline))
             conn.request("POST", target, body, headers)
-            status = conn.getresponse().status
+            answer = HTTPResponse(cast(socket, _Answer(conn.sock, deadline)), method="POST")
+            answer.begin()
+            return answer.status
+
+    try:
+        status = _within(SECONDS_TO_ANSWER, exchange)
+    except TimeoutError:
+        return f"no complete answer within {SECONDS_TO_ANSWER:g} seconds"
     except OSError as error:
         return str(error) or type(error).__name__
     except HTTPException as error:
@@ -156,17 +175,75 @@ def _post(receiver: Receiver, delivery: Delivery) -> str | None:
     return None if 200 <= status < 300 else f"the receiver answered {status}"
 
 
+def _within(seconds: float, exchange: Callable[[], int]) -> int:
+    """In a thread, because nothing else ends a look-up of a name, or a connection that is tried at
+    one address after the other. Whoever is late there sends nothing any more: the exchange has the
+    same deadline."""
+    result: Future[int] = Future()
+
+    def run() -> None:
+        try:
+            result.set_result(exchange())
+        except BaseException as error:
+            result.set_exception(error)
+
+    Thread(target=run, name="exchange", daemon=True).start()
+    return result.result(seconds)
+
+
+def _left_until(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+class _Answer(RawIOBase):
+    """What the receiver sends, until the deadline and up to MAX_ANSWER_BYTES. The timeout of a
+    socket would begin again with every byte."""
+
+    def __init__(self, sock: socket, deadline: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._bytes_left = MAX_ANSWER_BYTES
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if not self._bytes_left:
+            raise OSError(f"the head of the answer is longer than {MAX_ANSWER_BYTES:,} bytes")
+        self._sock.settimeout(_left_until(self._deadline))
+        read = self._sock.recv_into(memoryview(buffer)[: self._bytes_left])
+        self._bytes_left -= read
+        return read
+
+    def makefile(self, _mode: str) -> BufferedReader:
+        """For HTTPResponse, which asks a socket for this."""
+        return BufferedReader(self)
+
+
 @contextmanager
 def delivering(store: Store, receiver: Receiver) -> Iterator[None]:
-    """A worker in a thread. The end waits until it has recorded what it is sending."""
+    """A worker in a thread. The end gives it a moment to record what it is sending, but does not
+    wait for the receiver. What is not recorded is sent again when the claim runs out.
+
+    Once this has begun, no committed notification is lost."""
+    with store.write() as tx:
+        begin_to_use_outbox(tx)
     stopping = Event()
-    worker = Thread(target=_work, args=(store, receiver, stopping), name="delivery")
+    worker = Thread(target=_work, args=(store, receiver, stopping), name="delivery", daemon=True)
     worker.start()
     try:
         yield
     finally:
         stopping.set()
-        worker.join()
+        worker.join(SECONDS_TO_FINISH)
+        if worker.is_alive():
+            logger.warning(
+                "Stopped while a message was being sent. It is sent again in at most %d seconds.",
+                CLAIM.total_seconds(),
+            )
 
 
 def _work(store: Store, receiver: Receiver, stopping: Event) -> None:

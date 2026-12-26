@@ -42,6 +42,7 @@ from flowforge.examples import load_example
 from flowforge.store import (
     AuditEntry,
     ConfirmationToken,
+    LockedProcess,
     Store,
     StoreBusy,
     Tx,
@@ -64,6 +65,8 @@ from flowforge.store import (
     load_instance,
     load_process,
     load_reminders,
+    lock_instance,
+    lock_process,
     mark_confirmation_used,
     next_instance_id,
     publish_draft,
@@ -71,6 +74,7 @@ from flowforge.store import (
     save_instance,
     search_audit,
     tasks_awaiting,
+    texts,
 )
 from flowforge.store.texts import SEPARATOR
 
@@ -89,9 +93,19 @@ def purchase(threshold: Scalar = 5000, name: str = "Purchase Approval") -> Proce
     return ProcessDefinition.model_validate(definitions.purchase(threshold) | {"name": name})
 
 
+def locked(tx: Tx, key: str = "purchase_approval") -> LockedProcess:
+    process = lock_process(tx, key)
+    assert process is not None
+    return process
+
+
+def save(tx: Tx, state: InstanceState) -> None:
+    save_instance(tx, lock_instance(tx, state.id), state)
+
+
 def publish(tx: Tx, definition: ProcessDefinition) -> int:
     insert_process(tx, definition)
-    return publish_draft(tx, definition.key).id
+    return publish_draft(tx, locked(tx, definition.key)).id
 
 
 def pending(task_id: str, *candidates: UserId, token: str = "K1") -> Task:
@@ -253,7 +267,7 @@ def test_reset_restores_the_seed_while_another_connection_is_open(store: Store, 
             pending("T3", INES), handovers=(Handover(MAYA, FRANK), Handover(FRANK, INES))
         )
         insert_instance(tx, version_id, running("REQ-0002", handed))
-        insert_reminder(tx, InstanceId("REQ-0002"), NOW, [handed])
+        insert_reminder(tx, lock_instance(tx, "REQ-0002"), NOW, [handed])
         insert_key(tx, DANA, "k1", UsedKey("purchase_approval", {}, InstanceId("REQ-0002")))
         insert_audit(tx, audit("old"))
 
@@ -304,7 +318,7 @@ def fill(store: Store) -> None:
     with store.write() as tx:
         handed = replace(pending("REQ-0001-T1", FRANK), handovers=(Handover(MAYA, FRANK),))
         insert_instance(tx, publish(tx, purchase()), running("REQ-0001", handed))
-        insert_reminder(tx, InstanceId("REQ-0001"), NOW, [handed])
+        insert_reminder(tx, lock_instance(tx, "REQ-0001"), NOW, [handed])
         insert_audit(tx, AuditEntry(NOW, DANA, "start", "instance", "REQ-0001", "ok"))
         insert_audit(tx, AuditEntry(NOW, DANA, "approve", "task", "REQ-0001-T1", "denied"))
 
@@ -554,7 +568,8 @@ def test_a_timeout_that_no_thread_can_wait_for_does_not_block_the_queue(
 
 
 def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Store) -> None:
-    everyone = threading.Barrier(64)
+    callers = 20  # the default is 15
+    everyone = threading.Barrier(callers)
 
     def read() -> int:
         with store.read() as tx:
@@ -562,8 +577,9 @@ def test_more_callers_than_any_pool_has_connections_can_read_at_once(store: Stor
             everyone.wait(10)  # so that all of them hold a connection now
             return found
 
-    with ThreadPoolExecutor(64) as pool:
-        assert [one.result(20) for one in [pool.submit(read) for _ in range(64)]] == [10] * 64
+    with ThreadPoolExecutor(callers) as pool:
+        found = [pool.submit(read) for _ in range(callers)]
+        assert [one.result(20) for one in found] == [10] * callers
 
 
 def test_another_database_error_is_not_busy(store: Store) -> None:
@@ -635,7 +651,7 @@ def test_a_new_process_is_a_draft_until_published(store: Store) -> None:
         record = load_process(tx, "purchase_approval")
         assert (record.name, record.current, record.draft) == ("Purchase Approval", None, draft)
 
-        published = publish_draft(tx, "purchase_approval")
+        published = publish_draft(tx, locked(tx))
         assert published == replace(draft, status="published")
     with store.read() as tx:
         record = load_process(tx, "purchase_approval")
@@ -645,20 +661,20 @@ def test_a_new_process_is_a_draft_until_published(store: Store) -> None:
 def test_the_next_draft_leaves_the_current_version_alone_until_published(store: Store) -> None:
     with store.write() as tx:
         insert_process(tx, purchase())
-        first = publish_draft(tx, "purchase_approval")
-        second = insert_draft(tx, purchase(7000, "Renamed"))
+        first = publish_draft(tx, locked(tx))
+        second = insert_draft(tx, locked(tx), purchase(7000, "Renamed"))
         record = load_process(tx, "purchase_approval")
         assert second.version_no == 2
         assert (record.name, record.current, record.draft) == ("Purchase Approval", first, second)
 
-        replaced = replace_draft(tx, purchase(10000, "Renamed twice"))
+        replaced = replace_draft(tx, locked(tx), purchase(10000, "Renamed twice"))
         assert replaced == replace(second, definition=purchase(10000, "Renamed twice"))
         assert load_process(tx, "purchase_approval").current == first
 
-        published = publish_draft(tx, "purchase_approval")
+        published = publish_draft(tx, locked(tx))
         record = load_process(tx, "purchase_approval")
         assert (record.name, record.current, record.draft) == ("Renamed twice", published, None)
-        assert insert_draft(tx, purchase()).version_no == 3
+        assert insert_draft(tx, locked(tx), purchase()).version_no == 3
 
 
 def test_definitions_keep_int_float_and_bool_apart(store: Store) -> None:
@@ -673,28 +689,45 @@ def test_definitions_keep_int_float_and_bool_apart(store: Store) -> None:
 
 def test_draft_and_publish_rules(store: Store) -> None:
     with store.write() as tx:
-        for missing in (
-            lambda: load_process(tx, "purchase_approval"),
-            lambda: insert_draft(tx, purchase()),
-            lambda: replace_draft(tx, purchase()),
-            lambda: publish_draft(tx, "purchase_approval"),
-        ):
-            with raises(ErrorCode.NOT_FOUND):
-                missing()
+        with raises(ErrorCode.NOT_FOUND):
+            load_process(tx, "purchase_approval")
+        assert lock_process(tx, "purchase_approval") is None
 
         insert_process(tx, purchase())
         with raises(ErrorCode.INVALID_STATE):
             insert_process(tx, purchase())
         with raises(ErrorCode.INVALID_STATE):
-            insert_draft(tx, purchase())
+            insert_draft(tx, locked(tx), purchase())
 
-        publish_draft(tx, "purchase_approval")
+        publish_draft(tx, locked(tx))
         with raises(ErrorCode.INVALID_STATE):
             insert_process(tx, purchase())
         with raises(ErrorCode.INVALID_STATE):
-            replace_draft(tx, purchase(1))
+            replace_draft(tx, locked(tx), purchase(1))
         with raises(ErrorCode.INVALID_STATE):
-            publish_draft(tx, "purchase_approval")
+            publish_draft(tx, locked(tx))
+
+
+def test_a_published_version_is_not_written_whatever_the_caller_has_read(store: Store) -> None:
+    with store.write() as tx:
+        insert_process(tx, purchase())
+        read_before = locked(tx)
+        published = publish_draft(tx, read_before)
+        assert read_before.draft is not None
+        with raises(ErrorCode.INVALID_STATE):
+            replace_draft(tx, read_before, purchase(1))
+        with raises(ErrorCode.INVALID_STATE):
+            publish_draft(tx, read_before)
+        assert load_process(tx, "purchase_approval").current == published
+
+
+def test_the_state_of_one_request_is_not_saved_under_the_lock_of_another(store: Store) -> None:
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        for number in (1, 2):
+            insert_instance(tx, version_id, running(f"REQ-000{number}"))
+        with pytest.raises(ValueError, match="REQ-0001 is locked"):
+            save_instance(tx, lock_instance(tx, "REQ-0001"), running("REQ-0002"))
 
 
 def test_the_database_itself_refuses_a_second_draft_or_a_repeated_version(
@@ -702,7 +735,7 @@ def test_the_database_itself_refuses_a_second_draft_or_a_repeated_version(
 ) -> None:
     with store.write() as tx:
         publish(tx, purchase())
-        insert_draft(tx, purchase())
+        insert_draft(tx, locked(tx), purchase())
     row = "INSERT INTO process_versions (process_key, version_no, status, definition) VALUES "
     for refused in ("3, 'draft'", "1, 'published'"):
         with pytest.raises(Exception, match="(?i)unique"):
@@ -739,7 +772,7 @@ def test_an_instance_survives_a_round_trip_and_every_later_save(store: Store) ->
         insert_instance(tx, version_id, first)
     for state in (first, later, completed):
         with store.write() as tx:
-            save_instance(tx, state)
+            save(tx, state)
         with store.read() as tx:
             record = load_instance(tx, state.id)
         assert record.state == state
@@ -754,12 +787,12 @@ def test_two_instances_stay_on_the_version_they_started_with(store: Store) -> No
         old = publish(tx, purchase(5000))
         insert_instance(tx, old, running("REQ-0001", pending("T1", MAYA)))
     with store.write() as tx:
-        insert_draft(tx, purchase(10000))
-        new = publish_draft(tx, "purchase_approval").id
+        insert_draft(tx, locked(tx), purchase(10000))
+        new = publish_draft(tx, locked(tx)).id
         # Token ids are unique per instance only, so both instances use K1.
         insert_instance(tx, new, running("REQ-0002", pending("T2", MAYA)))
     with store.write() as tx:
-        save_instance(tx, running("REQ-0001", pending("T1", MAYA), tokens=()))
+        save(tx, running("REQ-0001", pending("T1", MAYA), tokens=()))
     with store.read() as tx:
         first = load_instance(tx, InstanceId("REQ-0001"))
         second = load_instance(tx, InstanceId("REQ-0002"))
@@ -783,7 +816,7 @@ def test_unknown_instances_and_tasks_are_not_found(store: Store) -> None:
         with raises(ErrorCode.NOT_FOUND):
             load_instance(tx, InstanceId("REQ-0001"))
         with raises(ErrorCode.NOT_FOUND):
-            save_instance(tx, running("REQ-0001"))
+            save(tx, running("REQ-0001"))
         with raises(ErrorCode.NOT_FOUND):
             instance_of_task(tx, TaskId("T1"))
 
@@ -814,10 +847,10 @@ def test_a_save_writes_only_the_task_that_changed(store: Store, path: Path) -> N
     )
     approved = replace(first, status="approved", acted_by=MAYA, candidates=frozenset({MAYA}))
     with store.write() as tx:
-        save_instance(tx, replace(state, tasks=(approved, second)))
+        save(tx, replace(state, tasks=(approved, second)))
         assert load_instance(tx, state.id).state.tasks == (approved, second)
     with pytest.raises(IntegrityError, match="T2 was written"), store.write() as tx:
-        save_instance(tx, replace(state, tasks=(approved, replace(second, status="cancelled"))))
+        save(tx, replace(state, tasks=(approved, replace(second, status="cancelled"))))
 
 
 @pytest.mark.sqlite(reason="RAISE in a trigger")
@@ -832,12 +865,12 @@ def test_a_save_writes_the_start_of_the_path_only_when_it_changed(store: Store, 
         f"CREATE TRIGGER route_delete BEFORE DELETE ON instance_routes {refuse}",
     )
     with store.write() as tx:
-        save_instance(tx, replace(state, round=3))
+        save(tx, replace(state, round=3))
         assert load_instance(tx, state.id).state.path_from_round == 2
 
     execute(path, "DROP TRIGGER route_update", "DROP TRIGGER route_delete")
     with store.write() as tx:
-        save_instance(tx, replace(state, round=4, path_from_round=4))
+        save(tx, replace(state, round=4, path_from_round=4))
         assert load_instance(tx, state.id).state.path_from_round == 4
 
 
@@ -846,7 +879,7 @@ def test_a_state_that_lost_a_task_is_refused(store: Store) -> None:
     with store.write() as tx:
         insert_instance(tx, publish(tx, purchase()), state)
     with pytest.raises(ValueError, match="T1"), store.write() as tx:
-        save_instance(tx, replace(state, tasks=()))
+        save(tx, replace(state, tasks=()))
     with store.read() as tx:
         assert load_instance(tx, state.id).state == state
 
@@ -927,6 +960,19 @@ def test_a_search_finds_any_part_of_an_id_or_of_one_value_in_any_case(
     assert find(store, text) == expected
 
 
+def test_every_text_that_is_missing_is_added_however_many_there_are(
+    store: Store, path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with store.write() as tx:
+        version_id = publish(tx, purchase())
+        for number in range(1, 8):
+            insert_instance(tx, version_id, running(f"REQ-{number:04d}", form={"item": "Desk"}))
+    execute(path, "DELETE FROM instance_texts WHERE instance_id <> 'REQ-0004'")
+    monkeypatch.setattr(texts, "ADDED_AT_ONCE", 2)
+    store.initialize()
+    assert len(find(store, "desk")) == 7
+
+
 def test_no_folded_text_has_the_separator() -> None:
     assert [c for c in map(chr, range(sys.maxunicode + 1)) if SEPARATOR in c.casefold()] == []
 
@@ -937,7 +983,7 @@ def test_a_search_follows_the_form_when_it_changes(store: Store) -> None:
         insert_instance(tx, publish(tx, purchase()), state)
     assert (find(store, "desk"), find(store, "chair")) == (["1"], [])
     with store.write() as tx:
-        save_instance(tx, replace(state, form={"item": "Chair"}))
+        save(tx, replace(state, form={"item": "Chair"}))
     assert (find(store, "desk"), find(store, "chair")) == ([], ["1"])
 
 
@@ -975,7 +1021,7 @@ def test_a_returned_instance_can_be_continued_after_a_round_trip(store: Store) -
     ):
         state, _ = apply(defn, directory, state, command)
         with store.write() as tx:
-            save_instance(tx, state)
+            save(tx, state)
         with store.read() as tx:
             state = load_instance(tx, state.id).state
             waiting, _ = tasks_awaiting(tx, FIONA, 9)
@@ -1002,7 +1048,7 @@ def test_a_transferred_task_survives_a_round_trip_and_the_next_round(store: Stor
     ):
         state, _ = apply(defn, directory, state, command)
         with store.write() as tx:
-            save_instance(tx, state)
+            save(tx, state)
         with store.read() as tx:
             assert load_instance(tx, state.id).state == state
     path_of_the_task = (Handover(MAYA, FRANK, "Yours"), Handover(FRANK, INES))
@@ -1018,7 +1064,8 @@ def test_reminders_come_back_with_their_tasks_and_people(store: Store) -> None:
         insert_instance(tx, version_id, running(first, *both))
         insert_instance(tx, version_id, running(second, pending("T3", INES)))
         # Two at the same moment are still two.
-        sent = [insert_reminder(tx, first, NOW, both), insert_reminder(tx, first, NOW, both[:1])]
+        request = lock_instance(tx, first)
+        sent = [insert_reminder(tx, request, NOW, tasks) for tasks in (both, both[:1])]
     with store.read() as tx:
         assert load_reminders(tx, first) == sent
         assert load_reminders(tx, second) == []

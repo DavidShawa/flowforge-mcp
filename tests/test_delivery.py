@@ -9,10 +9,11 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import repeat
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any
@@ -20,11 +21,13 @@ from urllib.parse import urlsplit
 
 import pytest
 from databases import environment, execute
+from definitions import purchase
 from office import Office
 from test_cli import flowforge
 
+from flowforge import delivery
 from flowforge.delivery import CLAIM, Receiver, deliver_next, delivering, read_receiver
-from flowforge.store import Store, claim_delivery, mark_failed, undelivered
+from flowforge.store import Store, begin_to_use_outbox, claim_delivery, mark_failed, undelivered
 
 SECRET = "fake-webhook-secret"
 
@@ -87,8 +90,19 @@ def clock(office: Office) -> Clock:
     return Clock()
 
 
+def there_is_a_receiver(office: Office) -> None:
+    """As after the first start of a worker."""
+    with office.store.write() as tx:
+        begin_to_use_outbox(tx)
+
+
 def notify(office: Office, count: int = 1) -> list[str]:
     """Below the threshold, the approval of the manager leads straight to the notification."""
+    there_is_a_receiver(office)
+    return notify_nobody_outside(office, count)
+
+
+def notify_nobody_outside(office: Office, count: int = 1) -> list[str]:
     made = [office.buy(100) for _ in range(count)]
     for instance_id in made:
         office.approve("maya", instance_id)
@@ -111,7 +125,53 @@ def wait_until(done: Callable[[], bool]) -> None:
 # --- What is written, and when ---
 
 
+def test_nothing_is_stored_until_someone_has_a_receiver(
+    office: Office, outside: Outside, tmp_path: Path
+) -> None:
+    notify_nobody_outside(office)
+    assert waiting(office.store) == (0, 0)
+    env = environment(office.path)
+    assert "no message was stored" in flowforge(tmp_path, "deliveries", **env).stdout
+
+    with delivering(office.store, outside.receiver):
+        pass
+    [second] = notify_nobody_outside(office)
+    assert waiting(office.store) == (0, 1), "also while no worker runs"
+    with delivering(office.store, outside.receiver):
+        wait_until(lambda: waiting(office.store) == (0, 0))
+    assert outside.requests == [second], "and not what came before the first worker"
+
+
+def test_a_reset_beside_a_worker_does_not_lose_what_comes_after_it(
+    office: Office, outside: Outside
+) -> None:
+    with delivering(office.store, outside.receiver):
+        office.store.reset()
+        office.publish(purchase())
+        made = notify_nobody_outside(office)
+        assert made == ["REQ-0001"]
+        wait_until(lambda: outside.requests == made)
+
+
+def test_a_backlog_can_be_discarded(office: Office, outside: Outside, tmp_path: Path) -> None:
+    [failed, _] = notify(office, 2)
+    execute(
+        office.path, f"UPDATE outbox SET next_try_at = NULL WHERE instance_id = '{failed}'"
+    )  # fmt: skip
+    assert waiting(office.store) == (1, 1)
+    env = environment(office.path)
+    assert "Discarded: 2." in flowforge(tmp_path, "discard-deliveries", **env).stdout
+    assert waiting(office.store) == (0, 0)
+    assert office.show("dana", failed)["notifications"], "the request keeps its notification"
+
+    [later] = notify_nobody_outside(office)
+    with delivering(office.store, outside.receiver):
+        wait_until(lambda: waiting(office.store) == (0, 0))
+    assert outside.requests == [later]
+
+
 def test_only_a_committed_change_leaves_something_to_send(office: Office) -> None:
+    there_is_a_receiver(office)
     office.buy(100)
     office.ok("dana", "simulate_request", process_key="purchase_approval",
               form={"item": "Oscilloscope", "amount": 100})  # fmt: skip
@@ -282,6 +342,73 @@ def test_a_result_is_kept_when_the_database_is_busy_for_a_while(
     assert waiting(office.store) == (0, 0)
 
 
+# --- A receiver that is slow on purpose, or broken ---
+
+
+@contextmanager
+def answering(parts: Iterable[bytes], pause: float) -> Iterator[Outside]:
+    """Sends one part after the other for as long as someone listens."""
+    system = Outside()
+    over = Event()
+
+    def drip(handler: Any) -> None:
+        handler.rfile.read(int(handler.headers["Content-Length"]))
+        system.got.append((dict(handler.headers), b""))
+        try:
+            for part in parts:
+                handler.wfile.write(part)
+                if over.wait(pause):
+                    break
+        except OSError:
+            pass  # nobody listens any more
+        handler.close_connection = True
+
+    system.server.RequestHandlerClass.do_POST = drip  # type: ignore[attr-defined]
+    thread = Thread(target=system.server.serve_forever, args=(0.02,))
+    thread.start()
+    try:
+        yield system
+    finally:
+        over.set()
+        system.server.shutdown()
+        thread.join()
+        system.server.server_close()
+
+
+CONTINUE = repeat(b"HTTP/1.1 100 Continue\r\n\r\n")
+SLOWLY_OK = (b"HTTP/1.1 200 OK\r\n", *[b"X-More: 1\r\n"] * 20, b"\r\n")
+
+
+def seconds_until_it_failed(office: Office, outside: Outside, error: str) -> float:
+    notify(office)
+    began = time.monotonic()
+    worker = Thread(target=deliver_next, args=(office.store, outside.receiver), daemon=True)
+    worker.start()
+    worker.join(5)
+    seconds = time.monotonic() - began
+    assert not worker.is_alive(), "the receiver holds the worker"
+    assert waiting(office.store) == (0, 1), "it does not count as delivered"
+    with office.store.read() as tx:
+        [row], _, _ = undelivered(tx, 1)
+    assert row.failures == 1 and error in (row.last_error or "")
+    return seconds
+
+
+@pytest.mark.parametrize("answer", [SLOWLY_OK, CONTINUE], ids=["200", "100"])
+def test_one_deadline_holds_for_the_whole_answer(
+    office: Office, monkeypatch: pytest.MonkeyPatch, answer: Iterable[bytes]
+) -> None:
+    monkeypatch.setattr(delivery, "SECONDS_TO_ANSWER", 0.5)
+    with answering(answer, pause=0.05) as outside:
+        assert 0.5 <= seconds_until_it_failed(office, outside, "within 0.5 seconds") < 2
+
+
+def test_an_answer_without_an_end_is_not_read_for_long(office: Office) -> None:
+    endless = [b"X-More: " + b"1" * 60_000 + b"\r\n"] * 90
+    with answering([b"HTTP/1.1 200 OK\r\n", *endless], pause=0) as outside:
+        assert seconds_until_it_failed(office, outside, "longer than") < 4
+
+
 # --- Where it is sent ---
 
 
@@ -385,6 +512,22 @@ def test_a_stopped_process_first_records_what_it_is_sending(
     assert waiting(office.store) == (0, 1)
     assert f"to http://127.0.0.1:{outside.server.server_port}." in output
     assert SECRET not in output and "fake-path" not in output
+
+
+@COMMANDS
+def test_a_receiver_cannot_hold_a_process_that_is_stopped(
+    office: Office, command: tuple[str, ...]
+) -> None:
+    notify(office)
+    with answering(CONTINUE, pause=0.2) as outside:
+        with running(office, outside, *command) as process:
+            wait_until(lambda: bool(outside.got))
+            process.send_signal(signal.SIGTERM)
+            began = time.monotonic()
+            output, _ = process.communicate(timeout=15)
+        assert time.monotonic() - began < delivery.SECONDS_TO_ANSWER
+    assert "sent again in at most 60 seconds" in output
+    assert waiting(office.store) == (0, 1)
 
 
 @COMMANDS
