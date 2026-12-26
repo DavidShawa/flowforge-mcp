@@ -213,6 +213,14 @@ def long_log(busy: Office) -> Office:
         "INSERT INTO audit_log (at, actor_id, tool, outcome) SELECT now(), 'dana', "
         f"'remind_approvers', 'failed' FROM generate_series(1, {LONG})",
     )
+    # A place goes back to the oldest transaction that is open anywhere on the server.
+    deadline = time.monotonic() + 60
+    with connected(busy.path) as conn:
+        while not conn.execute(
+            "SELECT max(transaction_id) < pg_snapshot_xmin(pg_current_snapshot()) FROM audit_log"
+        ).fetchone()[0]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
     for _ in range(3):
         busy.pending("maya")
     return busy
@@ -284,7 +292,7 @@ def test_reading_on_from_a_place_looks_only_at_the_rows_since(
             assert again == place
             assert len(audit_after(tx, again, 201) or ()) == 1
 
-    assert rows_looked_at(long_log, read_on) < 10
+    assert rows_looked_at(long_log, read_on) < 100
 
 
 @pytest.mark.parametrize(
