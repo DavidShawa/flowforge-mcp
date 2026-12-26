@@ -113,7 +113,7 @@ function throughput() {
     s("line", { x1: 0, x2: "100%", y1: percent(share), y2: percent(share) }),
   );
   const chart = s("svg", { role: "img", "aria-label": t.callsChart(perSecond, number(most)) }, lines, bars);
-  const summary = load.calls ? t.inTheMinute(number(load.calls), number(most)) : t.noLoad;
+  const summary = load.calls ? t.inTheLast(known.length, number(load.calls), number(most)) : t.noLoad;
   const said = h("p", { class: "said" });
   const say = () => {
     const count = counts[pointed];
