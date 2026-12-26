@@ -50,6 +50,7 @@ from flowforge.store.history import (
 from flowforge.store.instances import (
     TASK_ID,
     InstanceRecord,
+    LockedInstance,
     Reminder,
     UsedKey,
     all_instances,
@@ -85,6 +86,7 @@ from flowforge.store.outbox import (
     undelivered,
 )
 from flowforge.store.processes import (
+    LockedProcess,
     ProcessRecord,
     VersionRecord,
     draft_of,
@@ -143,6 +145,8 @@ __all__ = [
     "History",
     "InstanceRecord",
     "Involvement",
+    "LockedInstance",
+    "LockedProcess",
     "LogPlace",
     "NotCopied",
     "Outcome",

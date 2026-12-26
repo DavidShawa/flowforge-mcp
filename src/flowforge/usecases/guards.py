@@ -1,6 +1,6 @@
 """Checks that several use cases share: who may see what, and which arguments make sense."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from flowforge.core.definition import ValidatedDefinition
 from flowforge.core.directory import Directory, Principal, Role, UserId
@@ -9,6 +9,8 @@ from flowforge.core.state import InstanceId, TaskId
 from flowforge.core.validation import validate
 from flowforge.store import (
     InstanceRecord,
+    LockedInstance,
+    LockedProcess,
     ProcessRecord,
     Tx,
     VersionRecord,
@@ -17,6 +19,9 @@ from flowforge.store import (
     load_directory,
     load_instance,
     load_process,
+    lock_instance,
+    lock_instance_of_task,
+    lock_process,
     no_instance,
     no_task,
     process_names,
@@ -52,6 +57,21 @@ def instance_with_task(tx: Tx, principal: Principal, task_id: TaskId) -> Instanc
     return load_instance(tx, check_task_visible(tx, principal, task_id))
 
 
+def instance_to_change(tx: Tx, principal: Principal, instance_id: str) -> LockedInstance:
+    """As visible_instance, for whoever changes it."""
+    locked = lock_instance(tx, instance_id)
+    check_instance_visible(tx, principal, instance_id)
+    return locked
+
+
+def instance_with_task_to_change(tx: Tx, principal: Principal, task_id: TaskId) -> LockedInstance:
+    """As instance_with_task, for whoever changes it."""
+    locked = lock_instance_of_task(tx, task_id)
+    if not is_visible(tx, locked.state.id, viewer_of(principal)):
+        raise no_task(task_id)
+    return locked
+
+
 def sees_drafts(principal: Principal) -> bool:
     return Role.ADMIN in principal.roles
 
@@ -71,17 +91,31 @@ def visible_process(tx: Tx, principal: Principal, key: str) -> ProcessRecord:
     return load_process(tx, key)
 
 
+def process_to_change(tx: Tx, principal: Principal, key: str) -> LockedProcess:
+    """As visible_process, for whoever changes its versions."""
+    locked = lock_process(tx, key)
+    if locked is None or not (locked.current or sees_drafts(principal)):
+        known = visible_processes(tx, principal)
+        known.pop(key, None)  # created since the look for the lock
+        raise _no_process(key, known)
+    return locked
+
+
 def check_process_visible(tx: Tx, principal: Principal, key: str) -> None:
-    """NOT_FOUND lists what the caller can see. For anyone but an admin, a process that has only a
-    draft is not in that list, so it cannot be told from one that does not exist."""
     known = visible_processes(tx, principal)
     if key not in known:
-        hint = f"The known keys are: {', '.join(known)}." if known else "None is published yet."
-        raise DomainError(
-            ErrorCode.NOT_FOUND,
-            f"No process with key '{key}'. {hint}",
-            {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
-        )
+        raise _no_process(key, known)
+
+
+def _no_process(key: str, known: Mapping[str, str]) -> DomainError:
+    """NOT_FOUND lists what the caller can see. For anyone but an admin, a process that has only a
+    draft is not in that list, so it cannot be told from one that does not exist."""
+    hint = f"The known keys are: {', '.join(known)}." if known else "None is published yet."
+    return DomainError(
+        ErrorCode.NOT_FOUND,
+        f"No process with key '{key}'. {hint}",
+        {"known_processes": [{"key": k, "name": name} for k, name in known.items()]},
+    )
 
 
 def check_version_visible(tx: Tx, principal: Principal, process_key: str, version_no: str) -> int:

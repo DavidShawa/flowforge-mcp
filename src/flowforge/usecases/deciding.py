@@ -1,7 +1,7 @@
 """What people do with a request that is under way: its approvers, and its applicant."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
@@ -30,14 +30,13 @@ from flowforge.core.state import (
 from flowforge.core.text import is_blank
 from flowforge.store import (
     InstanceRecord,
+    LockedInstance,
     Tx,
     insert_notifications,
     insert_reminder,
     load_directory,
     load_instances,
     load_reminders_of,
-    lock_instance,
-    lock_instance_of_task,
     recent_decisions,
     save_instance,
     tasks_awaiting,
@@ -47,10 +46,11 @@ from flowforge.usecases.guards import (
     check_limit,
     check_task_visible,
     how_to_continue,
+    instance_to_change,
     instance_with_task,
+    instance_with_task_to_change,
     invalid_argument,
     viewer_of,
-    visible_instance,
     visible_process,
 )
 from flowforge.views import InstanceView, OpenStep, instance_view, last_resubmission, open_steps
@@ -316,8 +316,7 @@ class _Acted:
 
 
 def _act_on_task(tx: Tx, principal: Principal, command: Approve | Reject | Transfer) -> _Acted:
-    lock_instance_of_task(tx, command.task_id)
-    record = instance_with_task(tx, principal, command.task_id)
+    record = instance_with_task_to_change(tx, principal, command.task_id)
     instance, events = _applied(tx, record, command)
     return _Acted(
         instance=instance,
@@ -338,12 +337,11 @@ def remind_approvers(
     tx: Tx, principal: Principal, instance_id: str, now: Callable[[], datetime]
 ) -> Done[ReminderSentView]:
     """One reminder for everyone who holds a pending task of this request."""
-    lock_instance(tx, instance_id)
-    record = visible_instance(tx, principal, instance_id)
+    record = instance_to_change(tx, principal, instance_id)
     state = record.state
     _check_reminder(state, principal)
     pending = [task for task in state.tasks if task.status == "pending"]
-    sent = insert_reminder(tx, state.id, now(), pending)
+    sent = insert_reminder(tx, record, now(), pending)
     view = ReminderSentView(
         instance_id=state.id,
         reminded_at=sent.at,
@@ -389,8 +387,7 @@ def resubmit_request(
     tx: Tx, principal: Principal, instance_id: str, form: Mapping[str, Any]
 ) -> Done[InstanceView]:
     """The form is checked against the version that the request runs on."""
-    lock_instance(tx, instance_id)
-    record = visible_instance(tx, principal, instance_id)
+    record = instance_to_change(tx, principal, instance_id)
     # First, so that nobody is told to correct a form that could not be sent anyway.
     engine.check_resubmission(record.state, principal.user_id)
     parsed = parse_form(record.version.definition.form_fields, form)
@@ -415,13 +412,14 @@ def _changes(resubmitted: InstanceResubmitted) -> dict[str, Change]:
 
 
 def _applied(
-    tx: Tx, record: InstanceRecord, command: Command
+    tx: Tx, locked: LockedInstance, command: Command
 ) -> tuple[InstanceView, tuple[Event, ...]]:
     directory = load_directory(tx)
-    state, events = engine.apply(record.defn, directory, record.state, command)
-    save_instance(tx, state)
+    state, events = engine.apply(locked.defn, directory, locked.state, command)
+    save_instance(tx, locked, state)
     insert_notifications(tx, state.id, notified_in(events))
-    return instance_view(tx, replace(record, state=state), directory), events
+    changed = InstanceRecord(locked.version, locked.defn, state)
+    return instance_view(tx, changed, directory), events
 
 
 def get_comment_context(tx: Tx, principal: Principal, task_id: str) -> Done[CommentContextView]:

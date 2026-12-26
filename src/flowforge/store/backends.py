@@ -411,14 +411,19 @@ def _is_postgres(tx: Session) -> bool:
     return tx.get_bind().dialect.name == "postgresql"
 
 
-def lock_rows(tx: Session, rows: Select[Any], table: Table) -> None:
+def lock_rows(tx: Session, rows: Select[Any], table: Table) -> bool:
     """Until the transaction ends, nobody else can lock or change these rows of the table.
 
+    False when there were none. Then nothing is locked, and the next statement can find one that was
+    committed meanwhile, so the caller must not look again. Always true on SQLite, where the
+    transaction already is the only one that writes, and whatever it reads next is final.
+
     Rows that refer to them can still be added, so a publication does not hold up those who start a
-    request. On SQLite, the transaction already is the only one that writes.
+    request.
     """
-    if _is_postgres(tx):
-        tx.execute(rows.with_for_update(of=table, key_share=True))
+    if not _is_postgres(tx):
+        return True
+    return tx.execute(rows.with_for_update(of=table, key_share=True)).first() is not None
 
 
 def only_free(tx: Session, rows: Select[Any], table: Table) -> Select[Any]:

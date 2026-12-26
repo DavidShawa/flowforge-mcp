@@ -1,4 +1,5 @@
-"""Processes and their versions. No function changes a published version."""
+"""Processes and their versions. No function changes a published version, whatever its caller has
+read before."""
 
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -30,6 +31,12 @@ class ProcessRecord:
     draft: VersionRecord | None
 
 
+@dataclass(frozen=True)
+class LockedProcess(ProcessRecord):
+    """A process whose versions nobody else can change until the transaction ends, as it was read
+    after that began. Only `lock_process` makes one, and whoever changes a version needs one."""
+
+
 def version_from(row: Row[Any]) -> VersionRecord:
     return VersionRecord(
         id=row.id,
@@ -59,17 +66,26 @@ def process_names(tx: Tx, *, unpublished: bool) -> dict[str, str]:
     return {row.key: row.name for row in tx.execute(query)}
 
 
-def lock_process(tx: Tx, key: str) -> None:
-    """Before the first look at a process whose versions are about to change. Without such a process
-    there is nothing to lock."""
-    lock_rows(tx, select(processes.c.key).where(processes.c.key == key), processes)
+def lock_process(tx: Tx, key: str) -> LockedProcess | None:
+    """None when there is no such process."""
+    if not lock_rows(tx, select(processes.c.key).where(processes.c.key == key), processes):
+        return None
+    found = _find_process(tx, key)
+    return LockedProcess(found.key, found.name, found.current, found.draft) if found else None
 
 
 def load_process(tx: Tx, key: str) -> ProcessRecord:
     """Raises NOT_FOUND."""
+    found = _find_process(tx, key)
+    if found is None:
+        raise DomainError(ErrorCode.NOT_FOUND, f"No process with key '{key}'.")
+    return found
+
+
+def _find_process(tx: Tx, key: str) -> ProcessRecord | None:
     row = tx.execute(select(processes).where(processes.c.key == key)).one_or_none()
     if row is None:
-        raise DomainError(ErrorCode.NOT_FOUND, f"No process with key '{key}'.")
+        return None
     return ProcessRecord(
         key=row.key,
         name=row.name,
@@ -126,11 +142,15 @@ def versions_of(tx: Tx, key: str) -> list[VersionRecord]:
 def draft_of(process: ProcessRecord) -> VersionRecord:
     """Raises INVALID_STATE without a draft."""
     if process.draft is None:
-        raise DomainError(
-            ErrorCode.INVALID_STATE,
-            f"Process '{process.key}' has no draft. Call create_draft_from_published first.",
-        )
+        raise _no_draft(process.key)
     return process.draft
+
+
+def _no_draft(key: str) -> DomainError:
+    return DomainError(
+        ErrorCode.INVALID_STATE,
+        f"Process '{key}' has no draft. Call create_draft_from_published first.",
+    )
 
 
 def _insert_version(tx: Tx, definition: ProcessDefinition, version_no: int) -> VersionRecord:
@@ -159,55 +179,51 @@ def insert_process(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
     return _insert_version(tx, definition, 1)
 
 
-def insert_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
+def insert_draft(tx: Tx, process: LockedProcess, definition: ProcessDefinition) -> VersionRecord:
     """Next version as a draft. Raises INVALID_STATE when a draft already exists."""
-    key = definition.key
-    if load_process(tx, key).draft:
+    if process.draft:
         raise DomainError(
             ErrorCode.INVALID_STATE,
-            f"Process '{key}' already has a draft. Change it with update_process_draft.",
+            f"Process '{process.key}' already has a draft. Change it with update_process_draft.",
         )
     versions = select(func.max(process_versions.c.version_no)).where(
-        process_versions.c.process_key == key
+        process_versions.c.process_key == process.key
     )
     return _insert_version(tx, definition, tx.scalars(versions).one() + 1)
 
 
-def replace_draft(tx: Tx, definition: ProcessDefinition) -> VersionRecord:
-    """An unpublished process takes the name of its draft.
-
-    Raises NOT_FOUND without a process, INVALID_STATE without a draft.
-    """
-    draft = draft_of(load_process(tx, definition.key))
+def replace_draft(tx: Tx, process: LockedProcess, definition: ProcessDefinition) -> VersionRecord:
+    """An unpublished process takes the name of its draft. Raises INVALID_STATE without a draft."""
+    replaced = _change_draft(tx, process, definition=definition.model_dump(mode="json"))
     tx.execute(
         update(processes)
-        .where(processes.c.key == definition.key, processes.c.current_version_id.is_(None))
+        .where(processes.c.key == process.key, processes.c.current_version_id.is_(None))
         .values(name=definition.name)
     )
-    row = tx.execute(
-        update(process_versions)
-        .where(process_versions.c.id == draft.id)
-        .values(definition=definition.model_dump(mode="json"))
-        .returning(process_versions)
-    ).one()
-    return version_from(row)
+    return replaced
 
 
-def publish_draft(tx: Tx, key: str) -> VersionRecord:
-    """Draft becomes the current version, and the process takes its name.
-
-    Raises NOT_FOUND without a process, INVALID_STATE without a draft.
-    """
-    draft = draft_of(load_process(tx, key))
-    row = tx.execute(
-        update(process_versions)
-        .where(process_versions.c.id == draft.id)
-        .values(status="published")
-        .returning(process_versions)
-    ).one()
+def publish_draft(tx: Tx, process: LockedProcess) -> VersionRecord:
+    """Draft becomes the current version, and the process takes its name. Raises INVALID_STATE
+    without a draft."""
+    published = _change_draft(tx, process, status="published")
     tx.execute(
         update(processes)
-        .where(processes.c.key == key)
-        .values(name=draft.definition.name, current_version_id=draft.id)
+        .where(processes.c.key == process.key)
+        .values(name=published.definition.name, current_version_id=published.id)
     )
+    return published
+
+
+def _change_draft(tx: Tx, process: LockedProcess, **values: Any) -> VersionRecord:
+    """The only UPDATE of a version. What it finds is the draft of this moment, so it can never
+    reach a version that is published."""
+    row = tx.execute(
+        update(process_versions)
+        .where(process_versions.c.process_key == process.key, is_draft)
+        .values(values)
+        .returning(process_versions)
+    ).one_or_none()
+    if row is None:
+        raise _no_draft(process.key)
     return version_from(row)
