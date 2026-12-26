@@ -178,6 +178,7 @@ def serving(dataset: Dataset, users: Iterable[str], **settings: str) -> Iterator
             env=os.environ
             | {
                 "FLOWFORGE_DB": str(dataset.database),
+                "FLOWFORGE_DATABASE_URL": "",  # or a server would write to the one of the shell
                 "FLOWFORGE_TOKENS": ",".join(f"{user}={token}" for user, token in tokens.items()),
             }
             | settings,
