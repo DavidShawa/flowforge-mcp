@@ -19,17 +19,16 @@ class NotCopied(Exception):
 def copy_all(source: Store, target: Store, tell: Callable[[str, int], None]) -> None:
     """Calls `tell` with each table and the number of its rows. Raises NotCopied.
 
-    All rows come from one state of the source and arrive in one transaction, so a copy that does
-    not reach its end leaves none behind.
+    All rows come from one state of the source. The tables and the rows arrive in one transaction,
+    so a copy that does not reach its end leaves nothing behind.
     """
     with source.read() as original:
         there = _tables(original)
         if not {"audit_log", "instances"} <= there:
             raise NotCopied("The file is not a database of flowforge.")
-        with target.read() as tx:
-            _check_empty(tx)
-        target.initialize()
         with target.write() as tx:
+            _check_empty(tx)
+            target.complete(tx)  # makes the tables
             tx.execute(text(f"LOCK TABLE {', '.join(metadata.tables)} IN EXCLUSIVE MODE"))
             _check_empty(tx)  # a server can have begun to use it in between
             for table in (users, departments):

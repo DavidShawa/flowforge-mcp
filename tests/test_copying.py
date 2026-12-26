@@ -116,6 +116,7 @@ def test_a_copy_that_fails_leaves_the_target_empty(
     result = copy(original, path, tmp_path)
     assert result.returncode == 1 and "Nothing was copied" in result.stderr
     assert "Traceback" not in result.stderr
+    assert tables(path) == 0
     execute(original.path, "DELETE FROM tokens WHERE instance_id = 'REQ-0404'")
     assert copy(original, path, tmp_path).returncode == 0, "and it can be tried again"
 

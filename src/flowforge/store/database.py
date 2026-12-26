@@ -58,8 +58,8 @@ class Store:
             _add_missing_rows(conn)
 
     def complete(self, tx: Tx) -> None:
-        """What initialize() does, in a transaction that has added rows in another way: the search
-        texts that are missing, and the numbers after the highest one."""
+        """What initialize() does, in the transaction of the caller. After rows were added in
+        another way, it adds the search texts that are missing, and goes on after their numbers."""
         self._backend.create_tables(tx.connection(), metadata, anew=False)
         _add_missing_rows(tx.connection())
 
