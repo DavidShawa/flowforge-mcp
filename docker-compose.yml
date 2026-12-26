@@ -1,8 +1,10 @@
+# `docker compose up` runs the server on an SQLite file, at http://127.0.0.1:8322.
+# `docker compose --profile scale up` also runs a second one on PostgreSQL 16, at port 8323.
 services:
   flowforge:
     build: .
     # Optional. .env.example says what can be in it.
-    env_file:
+    env_file: &settings
       - path: .env
         required: false
     ports:
@@ -11,12 +13,46 @@ services:
       - "127.0.0.1:8322:8322"
     volumes:
       - data:/data
-    healthcheck:
+    healthcheck: &health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8322/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       start_period: 20s
       retries: 3
 
+  flowforge-on-postgres:
+    profiles: [scale]
+    build: .
+    env_file: *settings
+    environment:
+      FLOWFORGE_DATABASE_URL: postgresql+psycopg://postgres:only-inside-compose@postgres/flowforge
+    # As in the Dockerfile, with the address at which this one is reached.
+    command: ["flowforge", "serve-http", "--host", "0.0.0.0", "--with-page", "--demo-passwords", "--public-url", "http://127.0.0.1:8323", "--port", "8322"]
+    ports:
+      - "127.0.0.1:8323:8322"
+    healthcheck: *health
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    profiles: [scale]
+    image: postgres:16
+    # Without `ports`, so only the containers here reach it, and the password protects nothing else.
+    environment:
+      POSTGRES_PASSWORD: only-inside-compose
+      POSTGRES_DB: flowforge
+    shm_size: 256mb # VACUUM and parallel queries of a big database need more than the 64 MB of Docker
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, because the server that only prepares a new volume listens on a socket alone.
+      test: pg_isready -h 127.0.0.1 -U postgres -d flowforge
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
 volumes:
   data:
+  postgres:

@@ -16,7 +16,7 @@ PLACES = (_HERE.parents[3] / "docs/bench", _HERE.parents[1] / "bench_reports")
 RunName = Literal["before", "sqlite", "postgres"]
 REPORTS: dict[RunName, str] = {
     "before": "baseline.json",
-    "sqlite": "after-1.6.json",
+    "sqlite": "phase4_sqlite.json",  # of the same day as the one below
     "postgres": "phase4_pg.json",
 }
 
@@ -36,6 +36,16 @@ class Machine(BaseModel):
     system: str
 
 
+class VirtualMachine(BaseModel):
+    cores: int
+    memory_gb: int
+
+
+class Database(BaseModel):
+    product: str
+    virtual_machine: VirtualMachine | None  # None when it ran on the machine itself
+
+
 class Dataset(BaseModel):
     requests: int
     audit_rows: int
@@ -46,6 +56,7 @@ class Measured(BaseModel):
 
     began: datetime
     machine: Machine
+    database: Database
     dataset: Dataset
     clients: int
     reads: float  # share of the calls
@@ -82,6 +93,7 @@ def _measured(path: Path) -> Measured | None:
         {
             "began": report["began"],
             "machine": report["machine"],
+            "database": report.get("database") or _file_of(report["machine"]),
             "dataset": report["dataset"],
             **{name: load[name] for name in ("clients", "reads", "seconds_of_each_run")},
             "successful_calls_per_second": load["successful_calls_per_second"],
@@ -89,3 +101,8 @@ def _measured(path: Path) -> Measured | None:
             "busy": every_call["by_code"].get("BUSY", 0),
         }
     )
+
+
+def _file_of(machine: dict[str, str]) -> dict[str, str | None]:
+    """The first reports are from when there was only SQLite, and do not name the database."""
+    return {"product": f"SQLite {machine['sqlite']}", "virtual_machine": None}

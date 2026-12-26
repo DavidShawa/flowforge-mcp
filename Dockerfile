@@ -6,10 +6,10 @@ ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
 WORKDIR /app
 # The dependencies change less often than the source, so they get a layer of their own.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-dev --extra postgres --no-install-project
 COPY src ./src
 COPY docs/bench ./docs/bench
-RUN uv sync --locked --no-dev --no-editable
+RUN uv sync --locked --no-dev --extra postgres --no-editable
 
 FROM python:3.11-slim-bookworm
 # A new volume takes over the owner of /data, so the server can write to it.

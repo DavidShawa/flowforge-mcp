@@ -286,6 +286,14 @@ This serves the same as `serve-http` at <http://127.0.0.1:8322>, with the databa
 
 Do not run the image with `docker run -p 8322:8322`. Without `127.0.0.1:` in front, Docker publishes the port to the network. Everyone there can then read every request and the whole audit log, and sign in as any user with the public password. Use `-p 127.0.0.1:8322:8322`.
 
+With the profile `scale`, a second server runs beside it on PostgreSQL 16:
+
+```sh
+docker compose --profile scale up --build
+```
+
+It is at <http://127.0.0.1:8323>, and the one on the SQLite file stays at port 8322. The two share nothing. The PostgreSQL of the profile publishes no port, so only the containers reach it, and it keeps its data in a volume of its own.
+
 Tested once by hand with Docker 29.5 on macOS: the image builds (325 MB), the container runs as a non-root user and reports healthy, a request went through it from start to approval, and the data was still there after `docker compose down` and `up`. That was before sign-in was added. `scripts/check-image` builds the image, starts it and asks for `/health`, and CI runs it on every pull request.
 
 ## PostgreSQL
@@ -300,7 +308,7 @@ uv run flowforge serve-http
 
 Every command then uses that database and ignores `FLOWFORGE_DB`. The server creates its tables at the first start. `flowforge reset` deletes every process and request there too.
 
-On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image does not have the driver. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
+On PostgreSQL, a call that changes a request locks only that request, so changes to different requests go on side by side. One server opens up to about 40 connections and keeps them. A new PostgreSQL server allows 100, so raise its `max_connections` before you start a third one. The Docker image has the driver. [docs/bench/postgres.md](docs/bench/postgres.md) has what is different and what is not solved.
 
 To move the data of an SQLite file, stop its servers and copy it into an empty database:
 
@@ -487,14 +495,17 @@ FLOWFORGE_TEST_POSTGRES_URL=postgresql+psycopg://postgres:PASSWORD@127.0.0.1/DAT
 
 ## Load tests
 
-`bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number. [docs/bench/phase1.md](docs/bench/phase1.md) compares them with the code of today.
+`bench/` measures the server on 100,000 requests and 1,000,000 audit rows of fictional data. [docs/bench/baseline.json](docs/bench/baseline.json) has the numbers of the code before any work on its speed, with the machine, the commands, the spread and what limits each number. [docs/bench/phase1.md](docs/bench/phase1.md) compares them with the code after that work. [docs/bench/phase4.md](docs/bench/phase4.md) measures SQLite and PostgreSQL on the same day.
 
 ```sh
 uv run python -m bench.baseline --out report.json                 # everything, about a quarter of an hour
 uv run python -m bench.baseline --out report.json --scale 0.01    # a quick try on a small dataset
 uv run python -m bench.load --mode http --clients 32 --reads 0.9 --seconds 20
 uv run python -m bench.race --mode http
+uv run python -m bench.race --mode http --dataset DIR --keep --url URL --approvals 200 --servers 5   # on PostgreSQL
 ```
+
+With `--url`, the tools measure a copy of a kept dataset in PostgreSQL, which `flowforge copy-to-postgres` makes. They write to that database.
 
 A dataset is made in a new directory under the temp directory and deleted when the run ends, unless you add `--keep`. The full one takes about 0.5 GB. Before it is made, a sample of 1% tells how big it will get, and the tool refuses more than 5 GB (`--max-gb`) or 10% of the free space. The tools take no database that they did not make, and no place inside a git checkout.
 
@@ -516,7 +527,7 @@ A dataset is made in a new directory under the temp directory and deleted when t
 - **A link to this server can lead elsewhere.** Anyone can register a client, and OAuth sends some errors straight to the address of the client. So look at the address bar before you type a password.
 - **Tokens in `FLOWFORGE_TOKENS` never expire.** Changing them needs a restart.
 - **An SQLite file has one writer at a time.** Look-ups run side by side, and writes happen one at a time. Every tool call and every read of a resource writes an audit row, so each has to wait for its turn. Inside one server the turns go in the order of arrival. Between servers that share the file, such as the five of the demo, SQLite decides, and its order is not fair. A call gets `BUSY` when its turn does not come within five seconds, or when another server then holds the file for five more. [docs/bench/phase1.md](docs/bench/phase1.md) has what one server managed with 100,000 requests.
-- **Nobody has looked for the limits of PostgreSQL.** Calls at the same moment do not lose or repeat a change, and the live page and the subscriptions hear of each one. That was measured with 24 clients. How many calls it stands is not known. [docs/bench/postgres.md](docs/bench/postgres.md) lists what is open.
+- **On PostgreSQL, one server answers fewer calls than on SQLite.** It gave 192 a second and SQLite 312, with 16 clients on 100,000 requests. PostgreSQL ran in a virtual machine there, so this says nothing about other hardware. It is ahead when several servers share one database and most calls write. 200 approvals of one task at the same moment end with one success and 199 clear refusals. With 300 on eight servers, some callers got `BUSY`. [docs/bench/phase4.md](docs/bench/phase4.md) has the numbers, and [docs/bench/postgres.md](docs/bench/postgres.md) lists what is open.
 - **Upgrades only add.** At its start, the server adds the tables, indexes and search texts that an older file lacks. It cannot change a table that exists. No version has needed that so far. One that does will need `reset`, which deletes every process and request. After an upgrade, restart every server that uses the file.
 - **People are seed data.** No tool adds or changes users, roles or departments. Only passwords can be set.
 - **Messages stay inside unless you name a receiver.** Notifications and reminders are records in the database. No email or chat message is sent. One outside system can be told of notifications, see [Telling an outside system](#telling-an-outside-system). There is one for the whole server, not one for each process.

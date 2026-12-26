@@ -145,7 +145,7 @@ uv run flowforge copy-to-postgres --from DIRECTORY/flowforge.db --to postgresql+
 | Committed after the page had heard of a higher id | 15 | 14 | 12 |
 | Requests that were reminded of, and told to the subscriber once | 96 of 96 | 200 of 200 | 97 of 97 |
 
-The calls in the fourth row are those that a reader of ids alone would have missed. The clients wait for each answer, so the 254 to 346 calls a second are no limit of the database.
+The calls in the fourth row are those that a reader of ids alone would have missed. The clients wait for each answer, so the 254 to 346 calls a second are no limit of the database. [phase4.md](phase4.md) looks for that.
 
 The page lists each call only while fewer than about 200 come between two looks, which is 800 a second. Above that it gets the whole board instead, with the newest 200 calls. Nobody has measured that on PostgreSQL.
 
@@ -155,4 +155,4 @@ uv run python -m bench.follow --url postgresql+psycopg://USER:PASSWORD@HOST/DATA
 
 ## The times of the 19 functions
 
-The times in the output are not a comparison. SQLite runs inside the Python process, while each statement for PostgreSQL goes through a virtual machine. Nobody has looked for the most that PostgreSQL stands, so nothing here says how many clients that is or that it is faster.
+The times in the output are not a comparison. SQLite runs inside the Python process, while each statement for PostgreSQL goes through a virtual machine. [phase4.md](phase4.md) has the load tests, with up to 300 callers at once.

@@ -1,0 +1,1022 @@
+{
+  "first SQLite baseline, HTTP": {
+    "clients": 16,
+    "reads": 0.8,
+    "seconds_of_each_run": 20.0,
+    "load_average": 4.884765625,
+    "successful_calls_per_second": {
+      "median": 320.99,
+      "min": 313.1,
+      "max": 354.82
+    },
+    "all": {
+      "runs": 5,
+      "calls": 32670,
+      "median_ms": 39.84,
+      "p99_ms": 160.43,
+      "max_ms": 205.13,
+      "median_ms_of_each_run": [
+        40.19,
+        40.97,
+        41.16,
+        40.38,
+        36.29
+      ],
+      "p99_ms_of_each_run": [
+        156.45,
+        161.91,
+        163.41,
+        164.87,
+        156.7
+      ],
+      "by_code": {
+        "ok": 32670
+      },
+      "by_code_of_each_run": [
+        {
+          "ok": 6439
+        },
+        {
+          "ok": 6274
+        },
+        {
+          "ok": 6345
+        },
+        {
+          "ok": 6493
+        },
+        {
+          "ok": 7119
+        }
+      ],
+      "median_answer_bytes": 876,
+      "median_result_bytes": 2050
+    },
+    "operations": {
+      "approve_request": {
+        "runs": 5,
+        "calls": 1928,
+        "median_ms": 113.6,
+        "p99_ms": 149.88,
+        "max_ms": 164.41,
+        "median_ms_of_each_run": [
+          113.08,
+          115.43,
+          116.34,
+          115.12,
+          102.38
+        ],
+        "p99_ms_of_each_run": [
+          150.44,
+          149.88,
+          153.48,
+          150.47,
+          136.44
+        ],
+        "by_code": {
+          "ok": 1928
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 458
+          },
+          {
+            "ok": 448
+          },
+          {
+            "ok": 339
+          },
+          {
+            "ok": 310
+          },
+          {
+            "ok": 373
+          }
+        ],
+        "median_answer_bytes": 1106,
+        "median_result_bytes": 2558
+      },
+      "get_audit_log": {
+        "runs": 5,
+        "calls": 4016,
+        "median_ms": 40.8,
+        "p99_ms": 72.74,
+        "max_ms": 132.39,
+        "median_ms_of_each_run": [
+          39.3,
+          41.21,
+          42.53,
+          42.56,
+          38.52
+        ],
+        "p99_ms_of_each_run": [
+          80.05,
+          75.25,
+          71.85,
+          70.13,
+          70.42
+        ],
+        "by_code": {
+          "ok": 4016
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 791
+          },
+          {
+            "ok": 754
+          },
+          {
+            "ok": 765
+          },
+          {
+            "ok": 809
+          },
+          {
+            "ok": 897
+          }
+        ],
+        "median_answer_bytes": 3862,
+        "median_result_bytes": 8515
+      },
+      "get_instance": {
+        "runs": 5,
+        "calls": 10552,
+        "median_ms": 37.46,
+        "p99_ms": 66.2,
+        "max_ms": 128.44,
+        "median_ms_of_each_run": [
+          38.16,
+          38.6,
+          38.65,
+          38.04,
+          34.06
+        ],
+        "p99_ms_of_each_run": [
+          71.8,
+          66.04,
+          67.18,
+          65.3,
+          60.11
+        ],
+        "by_code": {
+          "ok": 10552
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1983
+          },
+          {
+            "ok": 2012
+          },
+          {
+            "ok": 2052
+          },
+          {
+            "ok": 2169
+          },
+          {
+            "ok": 2336
+          }
+        ],
+        "median_answer_bytes": 857,
+        "median_result_bytes": 2010
+      },
+      "list_pending_approvals": {
+        "runs": 5,
+        "calls": 8064,
+        "median_ms": 40.33,
+        "p99_ms": 82.4,
+        "max_ms": 134.83,
+        "median_ms_of_each_run": [
+          40.84,
+          41.69,
+          41.63,
+          40.95,
+          36.49
+        ],
+        "p99_ms_of_each_run": [
+          85.47,
+          81.83,
+          81.73,
+          90.64,
+          74.44
+        ],
+        "by_code": {
+          "ok": 8064
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1618
+          },
+          {
+            "ok": 1515
+          },
+          {
+            "ok": 1558
+          },
+          {
+            "ok": 1658
+          },
+          {
+            "ok": 1715
+          }
+        ],
+        "median_answer_bytes": 74,
+        "median_result_bytes": 346
+      },
+      "search_requests": {
+        "runs": 5,
+        "calls": 4038,
+        "median_ms": 50.97,
+        "p99_ms": 184.91,
+        "max_ms": 205.13,
+        "median_ms_of_each_run": [
+          48.73,
+          50.57,
+          52.79,
+          54.32,
+          46.41
+        ],
+        "p99_ms_of_each_run": [
+          185.31,
+          182.48,
+          183.67,
+          188.77,
+          182.74
+        ],
+        "by_code": {
+          "ok": 4038
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 758
+          },
+          {
+            "ok": 807
+          },
+          {
+            "ok": 822
+          },
+          {
+            "ok": 759
+          },
+          {
+            "ok": 892
+          }
+        ],
+        "median_answer_bytes": 5485,
+        "median_result_bytes": 11854
+      },
+      "start_process_instance": {
+        "runs": 5,
+        "calls": 4072,
+        "median_ms": 36.31,
+        "p99_ms": 63.38,
+        "max_ms": 78.07,
+        "median_ms_of_each_run": [
+          36.97,
+          37.43,
+          37.78,
+          36.82,
+          32.95
+        ],
+        "p99_ms_of_each_run": [
+          65.83,
+          64.05,
+          64.79,
+          63.14,
+          58.34
+        ],
+        "by_code": {
+          "ok": 4072
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 831
+          },
+          {
+            "ok": 738
+          },
+          {
+            "ok": 809
+          },
+          {
+            "ok": 788
+          },
+          {
+            "ok": 906
+          }
+        ],
+        "median_answer_bytes": 886,
+        "median_result_bytes": 2072
+      }
+    },
+    "generator_cpu_of_each_run": [
+      0.39,
+      0.37,
+      0.38,
+      0.38,
+      0.39
+    ],
+    "server_cpu_of_each_run": [
+      2.57,
+      2.72,
+      2.85,
+      2.98,
+      3.02
+    ],
+    "calls_without_an_audit_row_of_each_run": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "approvals_missed": 437,
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    }
+  },
+  "PostgreSQL": {
+    "clients": 16,
+    "reads": 0.8,
+    "seconds_of_each_run": 20.0,
+    "load_average": 10.34716796875,
+    "successful_calls_per_second": {
+      "median": 201.29,
+      "min": 195.52,
+      "max": 205.71
+    },
+    "all": {
+      "runs": 5,
+      "calls": 20204,
+      "median_ms": 63.41,
+      "p99_ms": 287.04,
+      "max_ms": 608.56,
+      "median_ms_of_each_run": [
+        62.12,
+        62.75,
+        63.44,
+        64.49,
+        64.07
+      ],
+      "p99_ms_of_each_run": [
+        278.2,
+        295.6,
+        283.98,
+        289.69,
+        284.5
+      ],
+      "by_code": {
+        "ok": 20204
+      },
+      "by_code_of_each_run": [
+        {
+          "ok": 4128
+        },
+        {
+          "ok": 4040
+        },
+        {
+          "ok": 4005
+        },
+        {
+          "ok": 3926
+        },
+        {
+          "ok": 4105
+        }
+      ],
+      "median_answer_bytes": 1194,
+      "median_result_bytes": 2735
+    },
+    "operations": {
+      "approve_request": {
+        "runs": 5,
+        "calls": 1394,
+        "median_ms": 256.12,
+        "p99_ms": 428.91,
+        "max_ms": 608.56,
+        "median_ms_of_each_run": [
+          252.89,
+          253.34,
+          255.68,
+          262.18,
+          256.96
+        ],
+        "p99_ms_of_each_run": [
+          412.44,
+          450.33,
+          415.94,
+          462.83,
+          437.46
+        ],
+        "by_code": {
+          "ok": 1394
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 279
+          },
+          {
+            "ok": 294
+          },
+          {
+            "ok": 289
+          },
+          {
+            "ok": 286
+          },
+          {
+            "ok": 246
+          }
+        ],
+        "median_answer_bytes": 1232,
+        "median_result_bytes": 2828
+      },
+      "get_audit_log": {
+        "runs": 5,
+        "calls": 2450,
+        "median_ms": 60.06,
+        "p99_ms": 89.28,
+        "max_ms": 159.78,
+        "median_ms_of_each_run": [
+          58.86,
+          59.53,
+          59.72,
+          60.81,
+          61.54
+        ],
+        "p99_ms_of_each_run": [
+          91.23,
+          93.65,
+          89.45,
+          89.28,
+          86.01
+        ],
+        "by_code": {
+          "ok": 2450
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 502
+          },
+          {
+            "ok": 506
+          },
+          {
+            "ok": 468
+          },
+          {
+            "ok": 477
+          },
+          {
+            "ok": 497
+          }
+        ],
+        "median_answer_bytes": 4482,
+        "median_result_bytes": 9872
+      },
+      "get_instance": {
+        "runs": 5,
+        "calls": 6372,
+        "median_ms": 59.9,
+        "p99_ms": 89.72,
+        "max_ms": 158.37,
+        "median_ms_of_each_run": [
+          59.01,
+          59.27,
+          59.82,
+          60.67,
+          60.79
+        ],
+        "p99_ms_of_each_run": [
+          91.45,
+          87.13,
+          88.36,
+          92.57,
+          89.89
+        ],
+        "by_code": {
+          "ok": 6372
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1274
+          },
+          {
+            "ok": 1268
+          },
+          {
+            "ok": 1269
+          },
+          {
+            "ok": 1234
+          },
+          {
+            "ok": 1327
+          }
+        ],
+        "median_answer_bytes": 1142,
+        "median_result_bytes": 2634
+      },
+      "list_pending_approvals": {
+        "runs": 5,
+        "calls": 4947,
+        "median_ms": 59.81,
+        "p99_ms": 94.98,
+        "max_ms": 154.57,
+        "median_ms_of_each_run": [
+          58.66,
+          59.48,
+          59.46,
+          61.35,
+          60.46
+        ],
+        "p99_ms_of_each_run": [
+          92.59,
+          91.42,
+          94.23,
+          103.1,
+          94.12
+        ],
+        "by_code": {
+          "ok": 4947
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1055
+          },
+          {
+            "ok": 988
+          },
+          {
+            "ok": 960
+          },
+          {
+            "ok": 930
+          },
+          {
+            "ok": 1014
+          }
+        ],
+        "median_answer_bytes": 74,
+        "median_result_bytes": 346
+      },
+      "search_requests": {
+        "runs": 5,
+        "calls": 2518,
+        "median_ms": 73.48,
+        "p99_ms": 146.11,
+        "max_ms": 242.23,
+        "median_ms_of_each_run": [
+          71.69,
+          71.33,
+          73.64,
+          75.48,
+          74.77
+        ],
+        "p99_ms_of_each_run": [
+          151.76,
+          144.86,
+          147.78,
+          146.11,
+          146.14
+        ],
+        "by_code": {
+          "ok": 2518
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 493
+          },
+          {
+            "ok": 471
+          },
+          {
+            "ok": 535
+          },
+          {
+            "ok": 494
+          },
+          {
+            "ok": 525
+          }
+        ],
+        "median_answer_bytes": 4410,
+        "median_result_bytes": 9598
+      },
+      "start_process_instance": {
+        "runs": 5,
+        "calls": 2523,
+        "median_ms": 70.18,
+        "p99_ms": 101.97,
+        "max_ms": 169.76,
+        "median_ms_of_each_run": [
+          69.09,
+          69.96,
+          70.31,
+          71.55,
+          70.56
+        ],
+        "p99_ms_of_each_run": [
+          99.46,
+          102.67,
+          100.27,
+          113.91,
+          100.75
+        ],
+        "by_code": {
+          "ok": 2523
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 525
+          },
+          {
+            "ok": 513
+          },
+          {
+            "ok": 484
+          },
+          {
+            "ok": 505
+          },
+          {
+            "ok": 496
+          }
+        ],
+        "median_answer_bytes": 885,
+        "median_result_bytes": 2070
+      }
+    },
+    "generator_cpu_of_each_run": [
+      0.31,
+      0.29,
+      0.3,
+      0.3,
+      0.3
+    ],
+    "server_cpu_of_each_run": [
+      1.26,
+      1.27,
+      1.26,
+      1.25,
+      1.25
+    ],
+    "calls_without_an_audit_row_of_each_run": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "approvals_missed": 51,
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    }
+  },
+  "SQLite": {
+    "clients": 16,
+    "reads": 0.8,
+    "seconds_of_each_run": 20.0,
+    "load_average": 7.09814453125,
+    "successful_calls_per_second": {
+      "median": 350.08,
+      "min": 305.49,
+      "max": 351.84
+    },
+    "all": {
+      "runs": 5,
+      "calls": 33662,
+      "median_ms": 38.13,
+      "p99_ms": 157.53,
+      "max_ms": 242.52,
+      "median_ms_of_each_run": [
+        40.82,
+        39.93,
+        36.93,
+        37.02,
+        37.06
+      ],
+      "p99_ms_of_each_run": [
+        167.81,
+        159.28,
+        150.52,
+        155.78,
+        152.41
+      ],
+      "by_code": {
+        "ok": 33662
+      },
+      "by_code_of_each_run": [
+        {
+          "ok": 6132
+        },
+        {
+          "ok": 6386
+        },
+        {
+          "ok": 7027
+        },
+        {
+          "ok": 7053
+        },
+        {
+          "ok": 7064
+        }
+      ],
+      "median_answer_bytes": 1174,
+      "median_result_bytes": 2708
+    },
+    "operations": {
+      "approve_request": {
+        "runs": 5,
+        "calls": 2020,
+        "median_ms": 107.57,
+        "p99_ms": 171.9,
+        "max_ms": 242.52,
+        "median_ms_of_each_run": [
+          114.07,
+          113.65,
+          104.56,
+          103.74,
+          104.2
+        ],
+        "p99_ms_of_each_run": [
+          225.13,
+          156.82,
+          133.66,
+          133.61,
+          136.31
+        ],
+        "by_code": {
+          "ok": 2020
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 434
+          },
+          {
+            "ok": 446
+          },
+          {
+            "ok": 435
+          },
+          {
+            "ok": 333
+          },
+          {
+            "ok": 372
+          }
+        ],
+        "median_answer_bytes": 1233,
+        "median_result_bytes": 2832
+      },
+      "get_audit_log": {
+        "runs": 5,
+        "calls": 4126,
+        "median_ms": 39.28,
+        "p99_ms": 74.11,
+        "max_ms": 130.47,
+        "median_ms_of_each_run": [
+          40.71,
+          40.21,
+          38.39,
+          39.12,
+          39.08
+        ],
+        "p99_ms_of_each_run": [
+          88.53,
+          74.99,
+          65.58,
+          66.89,
+          71.71
+        ],
+        "by_code": {
+          "ok": 4126
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 750
+          },
+          {
+            "ok": 784
+          },
+          {
+            "ok": 810
+          },
+          {
+            "ok": 856
+          },
+          {
+            "ok": 926
+          }
+        ],
+        "median_answer_bytes": 5675,
+        "median_result_bytes": 12436
+      },
+      "get_instance": {
+        "runs": 5,
+        "calls": 10885,
+        "median_ms": 36.11,
+        "p99_ms": 68.41,
+        "max_ms": 147.22,
+        "median_ms_of_each_run": [
+          38.58,
+          37.66,
+          35.02,
+          35.38,
+          35.15
+        ],
+        "p99_ms_of_each_run": [
+          92.48,
+          69.1,
+          61.31,
+          60.76,
+          60.5
+        ],
+        "by_code": {
+          "ok": 10885
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1891
+          },
+          {
+            "ok": 2022
+          },
+          {
+            "ok": 2284
+          },
+          {
+            "ok": 2336
+          },
+          {
+            "ok": 2352
+          }
+        ],
+        "median_answer_bytes": 1142,
+        "median_result_bytes": 2634
+      },
+      "list_pending_approvals": {
+        "runs": 5,
+        "calls": 8300,
+        "median_ms": 38.37,
+        "p99_ms": 87.97,
+        "max_ms": 155.51,
+        "median_ms_of_each_run": [
+          41.73,
+          40.6,
+          37.13,
+          37.09,
+          37.07
+        ],
+        "p99_ms_of_each_run": [
+          95.69,
+          85.42,
+          73.81,
+          92.52,
+          81.63
+        ],
+        "by_code": {
+          "ok": 8300
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 1531
+          },
+          {
+            "ok": 1556
+          },
+          {
+            "ok": 1708
+          },
+          {
+            "ok": 1815
+          },
+          {
+            "ok": 1690
+          }
+        ],
+        "median_answer_bytes": 74,
+        "median_result_bytes": 346
+      },
+      "search_requests": {
+        "runs": 5,
+        "calls": 4140,
+        "median_ms": 47.24,
+        "p99_ms": 183.36,
+        "max_ms": 238.56,
+        "median_ms_of_each_run": [
+          47.3,
+          48.35,
+          44.32,
+          49.06,
+          47.34
+        ],
+        "p99_ms_of_each_run": [
+          211.07,
+          181.24,
+          179.09,
+          177.27,
+          177.45
+        ],
+        "by_code": {
+          "ok": 4140
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 727
+          },
+          {
+            "ok": 821
+          },
+          {
+            "ok": 893
+          },
+          {
+            "ok": 854
+          },
+          {
+            "ok": 845
+          }
+        ],
+        "median_answer_bytes": 4939,
+        "median_result_bytes": 10720
+      },
+      "start_process_instance": {
+        "runs": 5,
+        "calls": 4191,
+        "median_ms": 34.4,
+        "p99_ms": 66.17,
+        "max_ms": 110.87,
+        "median_ms_of_each_run": [
+          36.41,
+          36.45,
+          33.62,
+          33.39,
+          33.27
+        ],
+        "p99_ms_of_each_run": [
+          80.67,
+          67.78,
+          57.91,
+          60.34,
+          61.22
+        ],
+        "by_code": {
+          "ok": 4191
+        },
+        "by_code_of_each_run": [
+          {
+            "ok": 799
+          },
+          {
+            "ok": 757
+          },
+          {
+            "ok": 897
+          },
+          {
+            "ok": 859
+          },
+          {
+            "ok": 879
+          }
+        ],
+        "median_answer_bytes": 886,
+        "median_result_bytes": 2072
+      }
+    },
+    "generator_cpu_of_each_run": [
+      0.37,
+      0.38,
+      0.38,
+      0.39,
+      0.4
+    ],
+    "server_cpu_of_each_run": [
+      2.46,
+      2.69,
+      2.7,
+      2.85,
+      2.74
+    ],
+    "calls_without_an_audit_row_of_each_run": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "approvals_missed": 438,
+    "logged": {
+      "calls_without_an_audit_row": 0,
+      "exceptions": {}
+    }
+  }
+}

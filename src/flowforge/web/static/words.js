@@ -381,7 +381,13 @@ const en = {
   },
   range: (least, most) => `${least} to ${most}`,
   shareOf: (part, whole) => `${part} of ${whole}`,
-  testColumns: ["Run", "Measured on", "Machine", "Dataset", "Load", "Report"],
+  testColumns: ["Run", "Measured on", "Database", "Machine", "Dataset", "Load", "Report"],
+  databaseOf: ({ product, virtual_machine: vm }) =>
+    vm ? `${product}, in a virtual machine with ${vm.cores} cores and ${vm.memory_gb} GB` : `${product}, in the server process`,
+  notEqual: ({ cores, memory_gb }) =>
+    "The two databases did not run on equal terms. SQLite runs inside the server process and can use every core. " +
+    `PostgreSQL ran in a virtual machine with ${cores} cores and ${memory_gb} GB, and every statement went through a ` +
+    "forwarded port. So the difference belongs to this setup and does not say which database is faster.",
   machine: ({ cpu, cores, memory_gb, system }) => `${cpu}, ${cores} cores, ${memory_gb} GB, ${system}`,
   datasetOf: (requests, rows) => `${requests} requests, ${rows} audit rows`,
   runsOf: (runs, seconds, clients, reads) =>
@@ -766,7 +772,13 @@ const zh = {
   },
   range: (least, most) => `${least} 到 ${most}`,
   shareOf: (part, whole) => `${whole} 次中的 ${part} 次`,
-  testColumns: ["压测", "测量时间", "机器", "数据量", "压力", "报告"],
+  testColumns: ["压测", "测量时间", "数据库", "机器", "数据量", "压力", "报告"],
+  databaseOf: ({ product, virtual_machine: vm }) =>
+    vm ? `${product}，在 ${vm.cores} 核 ${vm.memory_gb} GB 的虚拟机里` : `${product}，在 server 进程里`,
+  notEqual: ({ cores, memory_gb }) =>
+    "两种数据库的条件并不相同。SQLite 就在 server 进程里运行，能用上所有的核。" +
+    `PostgreSQL 在 ${cores} 核 ${memory_gb} GB 的虚拟机里，每条语句都要经过一次端口转发。` +
+    "所以这里的差距只属于这套环境，不能说明哪种数据库更快。",
   machine: ({ cpu, cores, memory_gb, system }) => `${cpu}，${cores} 核，${memory_gb} GB，${system}`,
   datasetOf: (requests, rows) => `${requests} 张单据，${rows} 条审计记录`,
   runsOf: (runs, seconds, clients, reads) =>

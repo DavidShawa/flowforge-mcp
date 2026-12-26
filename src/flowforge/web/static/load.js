@@ -233,6 +233,7 @@ function drawTests() {
       ],
     ],
   ];
+  const unequal = measured.find((test) => test.measured?.database.virtual_machine)?.measured.database.virtual_machine;
   render(
     tests,
     h("h2", {}, t.tests),
@@ -242,6 +243,7 @@ function drawTests() {
       { class: "metrics" },
       metrics.map(([name, valueOf, textOf]) => metric(name, valueOf, textOf)),
     ),
+    unequal ? h("p", { class: "aside-note" }, t.notEqual(unequal)) : null,
     origins(),
   );
 }
@@ -279,12 +281,13 @@ function origins() {
       (test
         ? [
             moment(new Date(test.began)),
+            t.databaseOf(test.database),
             t.machine(test.machine),
             t.datasetOf(number(test.dataset.requests), number(test.dataset.audit_rows)),
             t.runsOf(test.runs, number(test.seconds_of_each_run), test.clients, number(100 * test.reads)),
             h("code", {}, report),
           ]
-        : [t.notMeasuredYet, "", "", "", ""]
+        : [t.notMeasuredYet, "", "", "", "", ""]
       ).map((content) => h("td", {}, content)),
     );
   return h(

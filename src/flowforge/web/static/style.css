@@ -1610,7 +1610,7 @@ summary .took,
   height: 10px;
   border: 1.5px dashed var(--rule-strong);
 }
-.origins td:nth-child(3) {
+.origins :is(td:nth-child(3), td:nth-child(4)) {
   white-space: normal;
 }
 .origins code {

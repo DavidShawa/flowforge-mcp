@@ -245,6 +245,10 @@ def test_every_number_of_a_load_test_is_in_its_report(site: TestClient) -> None:
         load = report["mixed"]["http"]
         assert datetime.fromisoformat(shown["began"]) == datetime.fromisoformat(report["began"])
         assert shown["machine"].items() <= report["machine"].items()
+        if "database" in report:
+            assert shown["database"].items() <= report["database"].items()
+        else:
+            assert shown["database"]["product"] == f"SQLite {report['machine']['sqlite']}"
         assert shown["dataset"].items() <= report["dataset"].items()
         assert shown["successful_calls_per_second"] == load["successful_calls_per_second"]
         for name in ("clients", "reads", "seconds_of_each_run"):
