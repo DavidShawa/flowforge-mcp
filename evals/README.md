@@ -2,7 +2,7 @@
 
 They ask one question: does an agent get its work done with this server? The server calls no model. An eval is a client of it, with a model behind the client.
 
-One model has done these tasks, in one run on 2026-12-27: `deepseek-v4-pro` at effort `medium` passed 14 of 14 with 40 tool calls and 97,983 bytes read. The report is [../docs/evals/deepseek-v4-pro.json](../docs/evals/deepseek-v4-pro.json). No Claude model has done them yet. The runner and the scoring are also proven with scripts in place of a model.
+Two models have done these tasks, each in one run on 2026-12-27 at effort `medium`. `deepseek-v4-pro` passed 14 of 14 with 40 tool calls and 97,983 bytes read ([report](../docs/evals/deepseek-v4-pro.json)). `deepseek-flash` passed 14 of 14 with 45 tool calls and 97,543 bytes read ([report](../docs/evals/deepseek-flash.json)). No Claude model has done them yet. The runner and the scoring are also proven with scripts in place of a model.
 
 ## Run them with a model
 

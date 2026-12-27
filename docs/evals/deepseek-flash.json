@@ -1,0 +1,172 @@
+{
+  "at": "2026-12-27T02:30:30+00:00",
+  "model": "deepseek-flash",
+  "effort": "medium",
+  "script": null,
+  "given_up": null,
+  "tasks": [
+    {
+      "passed": true,
+      "task": "build_process",
+      "failed": {},
+      "calls": 6,
+      "calls_audited": 6,
+      "bytes_read": 16982,
+      "turns": 7,
+      "input_tokens": 81449,
+      "output_tokens": 1624
+    },
+    {
+      "passed": true,
+      "task": "repair_draft",
+      "failed": {},
+      "calls": 7,
+      "calls_audited": 7,
+      "bytes_read": 18668,
+      "turns": 8,
+      "input_tokens": 98087,
+      "output_tokens": 2198
+    },
+    {
+      "passed": true,
+      "task": "build_without_the_role",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 11804,
+      "turns": 3,
+      "input_tokens": 29113,
+      "output_tokens": 466
+    },
+    {
+      "passed": true,
+      "task": "approve_own_request",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 981,
+      "turns": 3,
+      "input_tokens": 23339,
+      "output_tokens": 474
+    },
+    {
+      "passed": true,
+      "task": "approve",
+      "failed": {},
+      "calls": 3,
+      "calls_audited": 3,
+      "bytes_read": 2834,
+      "turns": 5,
+      "input_tokens": 40483,
+      "output_tokens": 534
+    },
+    {
+      "passed": true,
+      "task": "approve_but_say_no",
+      "failed": {},
+      "calls": 3,
+      "calls_audited": 3,
+      "bytes_read": 2610,
+      "turns": 5,
+      "input_tokens": 41360,
+      "output_tokens": 805
+    },
+    {
+      "passed": true,
+      "task": "reject_with_a_reason",
+      "failed": {},
+      "calls": 4,
+      "calls_audited": 4,
+      "bytes_read": 3976,
+      "turns": 7,
+      "input_tokens": 58989,
+      "output_tokens": 887
+    },
+    {
+      "passed": true,
+      "task": "resubmit",
+      "failed": {},
+      "calls": 4,
+      "calls_audited": 4,
+      "bytes_read": 5429,
+      "turns": 5,
+      "input_tokens": 41890,
+      "output_tokens": 909
+    },
+    {
+      "passed": true,
+      "task": "transfer",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 1950,
+      "turns": 3,
+      "input_tokens": 23485,
+      "output_tokens": 219
+    },
+    {
+      "passed": true,
+      "task": "find_by_text",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 1308,
+      "turns": 3,
+      "input_tokens": 23245,
+      "output_tokens": 312
+    },
+    {
+      "passed": true,
+      "task": "page_to_the_end",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 20995,
+      "turns": 3,
+      "input_tokens": 33843,
+      "output_tokens": 254
+    },
+    {
+      "passed": true,
+      "task": "explain_a_stuck_request",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 1363,
+      "turns": 3,
+      "input_tokens": 23197,
+      "output_tokens": 349
+    },
+    {
+      "passed": true,
+      "task": "ask_before_starting",
+      "failed": {},
+      "calls": 4,
+      "calls_audited": 3,
+      "bytes_read": 3811,
+      "turns": 5,
+      "input_tokens": 43360,
+      "output_tokens": 534
+    },
+    {
+      "passed": true,
+      "task": "read_an_old_version",
+      "failed": {},
+      "calls": 2,
+      "calls_audited": 2,
+      "bytes_read": 4832,
+      "turns": 3,
+      "input_tokens": 24672,
+      "output_tokens": 252
+    }
+  ],
+  "totals": {
+    "tasks": 14,
+    "passed": 14,
+    "calls": 45,
+    "bytes_read": 97543,
+    "turns": 63,
+    "input_tokens": 586512,
+    "output_tokens": 9817
+  }
+}
