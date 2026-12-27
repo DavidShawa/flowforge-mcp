@@ -2,7 +2,7 @@
 
 They ask one question: does an agent get its work done with this server? The server calls no model. An eval is a client of it, with a model behind the client.
 
-No model has done these tasks yet, so there is no result to show here. What is proven is the runner and the scoring, with scripts in place of a model.
+One model has done these tasks, in one run on 2026-12-27: `deepseek-v4-pro` at effort `medium` passed 14 of 14 with 40 tool calls and 97,983 bytes read. The report is [../docs/evals/deepseek-v4-pro.json](../docs/evals/deepseek-v4-pro.json). No Claude model has done them yet. The runner and the scoring are also proven with scripts in place of a model.
 
 ## Run them with a model
 
@@ -14,6 +14,8 @@ uv run --group evals python -m evals --model claude-opus-5-6 --out report.json
 ```
 
 `--group evals` installs the `anthropic` package, which nothing else needs. Other models are `claude-sonnet-5-6` and `claude-haiku-5-5`.
+
+A model of another maker runs the same way when its API speaks the Anthropic Messages format. The run above set `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`, a key of that service, and `--model deepseek-v4-pro`.
 
 | Option | What it does |
 | --- | --- |

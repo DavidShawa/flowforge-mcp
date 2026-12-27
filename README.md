@@ -542,7 +542,9 @@ A dataset is made in a new directory under the temp directory and deleted when t
 
 ## Evals
 
-`evals/` checks whether an agent gets its work done with this server. It has 14 tasks in the words of a user, and judges the end by facts from the database and the audit log. [evals/README.md](evals/README.md) tells how to run them with a model and an API key. No model has done them yet.
+`evals/` checks whether an agent gets its work done with this server. It has 14 tasks in the words of a user, and judges the end by facts from the database and the audit log. [evals/README.md](evals/README.md) tells how to run them with a model and an API key.
+
+One model has done them, in one run on 2026-12-27: `deepseek-v4-pro` at effort `medium` passed 14 of 14 tasks with 40 tool calls. The report is [docs/evals/deepseek-v4-pro.json](docs/evals/deepseek-v4-pro.json). One run is one sample, and no Claude model has done the tasks yet.
 
 ## Known limits
 
